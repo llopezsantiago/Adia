@@ -1,0 +1,257 @@
+import flet as ft
+from src.database.database import inicializar_bd
+from src.core.session import SessionManager
+from src.services.auth_service import cerrar_sesion_activa
+from src.utils.feedback import mostrar_snackbar, cerrar_dialogo
+from src.components.navigation_bar import MobileBottomBar
+from src.views.auth_view import crear_vista_auth
+from src.views.form_view import crear_formulario_registro
+from src.views.dashboard_view import crear_vista_dashboard
+from src.views.business_view import crear_vista_negocio
+from src.views.reconciliation_view import crear_vista_conciliacion
+from src.views.staff_manage_view import crear_vista_gestion_personal
+from src.theme.colors import (
+    COLOR_BG,
+    COLOR_ACCENT,
+    COLOR_INCOME,
+    COLOR_EXPENSE,
+    COLOR_TEXT_MUTED,
+    COLOR_BORDER_SUBTLE,
+)
+
+
+def main(page: ft.Page):
+    # Polyfill de compatibilidad para APIs de diálogo en Flet 1.0.x
+    if not hasattr(page, "open"):
+        def _open(control):
+            if hasattr(page, "show_dialog"):
+                page.show_dialog(control)
+            else:
+                page.overlay.append(control)
+                control.open = True
+                page.update()
+        page.open = _open
+
+    if not hasattr(page, "close"):
+        def _close(control=None):
+            if hasattr(page, "pop_dialog"):
+                page.pop_dialog()
+            elif control is not None:
+                control.open = False
+                control.update()
+            else:
+                page.update()
+        page.close = _close
+
+    # Inicialización de la base de datos local SQLite y migraciones RBAC
+    inicializar_bd()
+
+    page.title = "Adia Mobile"
+    page.theme_mode = ft.ThemeMode.DARK
+    page.bgcolor = COLOR_BG
+    page.padding = 0
+
+    page.window.width = 412
+    page.window.height = 890
+    page.window.resizable = True
+
+    # Instancia de FilePicker (Service control en Flet 1.0+)
+    file_picker = ft.FilePicker()
+
+    # Diálogo de notificaciones del sistema
+    def mostrar_notificaciones(e):
+        es_admin = SessionManager.es_admin()
+        sesion = SessionManager.obtener_sesion() or {}
+        rol_desc = "Administrador del Negocio" if es_admin else f"Operador: {sesion.get('nombre_usuario', '')}"
+
+        dlg = ft.AlertDialog(
+            title=ft.Row(
+                [ft.Icon(ft.Icons.NOTIFICATIONS_ROUNDED, color=COLOR_ACCENT), ft.Text("Notificaciones")],
+                spacing=8,
+            ),
+            content=ft.Text(
+                f"• Perfil activo: {rol_desc}.\n"
+                "• Sistema OCR remoto enlazado vía Supabase y Cloudflare.\n"
+                "• Tasas oficiales BCV sincronizadas.\n"
+                "• Control de acceso basado en roles (RBAC) activo.\n"
+                "• Base de datos local SQLite en modo WAL.",
+                size=13,
+            ),
+            actions=[
+                ft.FilledButton(
+                    "Entendido",
+                    style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color="#0B0F19"),
+                    on_click=lambda _: cerrar_dialogo(page, dlg),
+                )
+            ],
+        )
+        if hasattr(page, "show_dialog"):
+            page.show_dialog(dlg)
+        else:
+            page.open(dlg)
+
+    # Contenedor dinámico del cuerpo de la aplicación
+    cuerpo = ft.Container(expand=True)
+
+    # Callbacks de ciclo de sesión
+    def al_cerrar_sesion():
+        cerrar_sesion_activa()
+        montar_interfaz()
+
+    def al_iniciar_sesion(sesion_datos):
+        montar_interfaz()
+
+    def confirmar_logout_rapido(e):
+        sesion = SessionManager.obtener_sesion() or {}
+        nombre_u = sesion.get("nombre_usuario", "Usuario")
+        modal_logout = ft.AlertDialog(
+            title=ft.Row([ft.Icon(ft.Icons.LOGOUT_ROUNDED, color=COLOR_EXPENSE), ft.Text("Cerrar Sesión")], spacing=8),
+            content=ft.Text(f"¿Deseas cerrar la sesión activa de '{nombre_u}'?", size=13),
+            actions=[
+                ft.TextButton("Cancelar", on_click=lambda _: cerrar_dialogo(page, modal_logout)),
+                ft.FilledButton(
+                    "Cerrar Sesión",
+                    style=ft.ButtonStyle(bgcolor=COLOR_EXPENSE, color=ft.Colors.WHITE),
+                    on_click=lambda _: (cerrar_dialogo(page, modal_logout), al_cerrar_sesion()),
+                ),
+            ],
+        )
+        if hasattr(page, "show_dialog"):
+            page.show_dialog(modal_logout)
+        else:
+            page.open(modal_logout)
+
+    # Función de navegación centralizada con UI Guard para RBAC
+    def ir_a_pestana(indice: int):
+        es_empleado = SessionManager.es_empleado()
+
+        # UI Guard: Si es operador/empleado, bloquear acceso a configuración de negocio, personal y conciliación
+        if es_empleado and indice in (1, 4, 5):
+            mostrar_snackbar(
+                page,
+                "⚠️ Acceso restringido. Esta sección es exclusiva para el Administrador del negocio.",
+                es_exito=False,
+            )
+            indice = 0
+
+        if indice == 0:
+            cuerpo.content = crear_formulario_registro(page, file_picker, ir_a_pestana)
+        elif indice == 1:
+            cuerpo.content = crear_vista_negocio(page, file_picker, ir_a_pestana, on_logout=al_cerrar_sesion)
+        elif indice in (2, 3):
+            cuerpo.content = crear_vista_dashboard(page, file_picker, ir_a_pestana, on_logout=al_cerrar_sesion)
+        elif indice == 4:
+            cuerpo.content = crear_vista_conciliacion(page, file_picker, ir_a_pestana)
+        elif indice == 5:
+            cuerpo.content = crear_vista_gestion_personal(page, on_volver=lambda: ir_a_pestana(1))
+
+        # Sincronización visual garantizada de la barra inferior
+        indice_visual = 1 if indice in (1, 4, 5) else (2 if indice in (2, 3) else indice)
+        bottom_bar.actualizar_pestana_visual(indice_visual)
+        page.update()
+
+    # Barra inferior con botón central elevado
+    bottom_bar = MobileBottomBar(on_change_tab=ir_a_pestana)
+
+    # Constructor dinámico de la barra superior según rol
+    def construir_app_bar():
+        sesion = SessionManager.obtener_sesion() or {}
+        es_admin = SessionManager.es_admin()
+        nombre_negocio = sesion.get("nombre_negocio", "ADIA")
+        nombre_usuario = sesion.get("nombre_usuario", "Usuario")
+        rol_tag = "ADMIN" if es_admin else f"TURNO: {nombre_usuario.upper()}"
+        color_badge = COLOR_ACCENT if es_admin else COLOR_INCOME
+
+        return ft.Container(
+            padding=ft.Padding.symmetric(horizontal=16, vertical=10),
+            border=ft.Border(bottom=ft.BorderSide(1, COLOR_BORDER_SUBTLE)),
+            content=ft.Row(
+                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[
+                    ft.Row(
+                        spacing=8,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        controls=[
+                            ft.Icon(ft.Icons.WALLET, color=COLOR_ACCENT, size=24),
+                            ft.Column(
+                                spacing=1,
+                                controls=[
+                                    ft.Text("ADIA", size=15, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE),
+                                    ft.Text(nombre_negocio[:20], size=10, color=COLOR_TEXT_MUTED),
+                                ],
+                            ),
+                            ft.Container(
+                                content=ft.Text(rol_tag[:18], size=9, weight=ft.FontWeight.BOLD, color=color_badge),
+                                bgcolor=ft.Colors.with_opacity(0.12, color_badge),
+                                padding=ft.Padding.symmetric(horizontal=6, vertical=2),
+                                border_radius=ft.BorderRadius.all(4),
+                            ),
+                        ],
+                    ),
+                    ft.Row(
+                        spacing=2,
+                        controls=[
+                            ft.IconButton(
+                                ft.Icons.NOTIFICATIONS_OUTLINED,
+                                icon_color=COLOR_TEXT_MUTED,
+                                icon_size=20,
+                                tooltip="Notificaciones del Sistema",
+                                on_click=mostrar_notificaciones,
+                            ),
+                            ft.IconButton(
+                                ft.Icons.LOGOUT_ROUNDED,
+                                icon_color=COLOR_TEXT_MUTED,
+                                icon_size=20,
+                                tooltip="Cerrar Sesión",
+                                on_click=confirmar_logout_rapido,
+                            ),
+                        ],
+                    ),
+                ],
+            ),
+        )
+
+    # Montaje condicional según estado de autenticación (Router Principal)
+    def montar_interfaz():
+        page.controls.clear()
+
+        if not SessionManager.esta_autenticado():
+            # Usuario no autenticado: Renderizar Onboarding / Auth View sin barras de navegación
+            page.add(
+                ft.SafeArea(
+                    expand=True,
+                    content=crear_vista_auth(page, on_login_success=al_iniciar_sesion),
+                )
+            )
+        else:
+            # Usuario autenticado: Renderizar Shell Principal con navegación adaptada por RBAC
+            es_emp = SessionManager.es_empleado()
+            bottom_bar.configurar_para_rol(es_emp)
+            app_bar = construir_app_bar()
+
+            page.add(
+                ft.SafeArea(
+                    expand=True,
+                    content=ft.Column(
+                        expand=True,
+                        spacing=0,
+                        controls=[
+                            app_bar,
+                            cuerpo,
+                            bottom_bar,
+                        ],
+                    ),
+                )
+            )
+            # Cargar vista inicial (Escanear Comprobantes)
+            ir_a_pestana(0)
+
+        page.update()
+
+    # Iniciar la aplicación evaluando sesión persistida
+    montar_interfaz()
+
+
+if __name__ == "__main__":
+    ft.run(main)

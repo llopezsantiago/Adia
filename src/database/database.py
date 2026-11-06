@@ -1,0 +1,1214 @@
+# src/database/database.py
+import os
+import re
+import sqlite3
+from datetime import datetime
+
+# Ruta absoluta canónica para evitar bases de datos huérfanas si cambia el directorio de trabajo
+DB_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+DB_PATH = os.path.join(DB_DIR, "transacciones_local.db")
+
+_bd_inicializada = False
+
+
+def obtener_conexion_bd(row_factory: bool = False) -> sqlite3.Connection:
+  """Crea una conexión SQLite segura con timeout extendido (30s), modo WAL y claves foráneas activas."""
+  conn = sqlite3.connect(DB_PATH, timeout=30.0)
+  if row_factory:
+    conn.row_factory = sqlite3.Row
+  conn.execute("PRAGMA journal_mode = WAL;")
+  conn.execute("PRAGMA synchronous = NORMAL;")
+  conn.execute("PRAGMA foreign_keys = ON;")
+  return conn
+
+
+def limpiar_monto(valor) -> float:
+  """Normaliza de forma estricta cualquier representación numérica o monetaria a float."""
+  if valor is None:
+    return 0.0
+  if isinstance(valor, (int, float)):
+    return float(valor)
+  s = str(valor).strip()
+  if not s:
+    return 0.0
+
+  for token in ["Bs.", "Bs", "US$", "$", "€", "EUR", "USD", "VES", "VEF"]:
+    s = s.replace(token, "")
+  s = s.strip()
+
+  es_negativo = False
+  if s.startswith("(") and s.endswith(")"):
+    es_negativo = True
+    s = s[1:-1].strip()
+  elif s.endswith("-"):
+    es_negativo = True
+    s = s[:-1].strip()
+  elif s.startswith("-"):
+    es_negativo = True
+    s = s[1:].strip()
+
+  if "." in s and "," in s:
+    if s.rfind(",") > s.rfind("."):
+      # Formato venezolano: 1.250,50 -> 1250.50
+      s = s.replace(".", "").replace(",", ".")
+    else:
+      # Formato americano: 1,250.50 -> 1250.50
+      s = s.replace(",", "")
+  elif "," in s:
+    s = s.replace(",", ".")
+
+  s = re.sub(r"[^\d.]", "", s)
+  try:
+    num = float(s)
+    return -num if es_negativo else num
+  except ValueError:
+    return 0.0
+
+
+def extraer_sufijo_referencia(referencia: str, longitud: int = 6) -> str:
+  """Extrae los últimos dígitos de la referencia para matching por sufijo."""
+  if not referencia:
+    return ""
+  s = str(referencia).strip()
+  if s.endswith(".0"):
+    s = s[:-2]
+  solo_digitos = re.sub(r"\D", "", s)
+  if not solo_digitos:
+    return ""
+  return (
+      solo_digitos[-longitud:] if len(solo_digitos) >= longitud else solo_digitos
+  )
+
+
+def inicializar_bd(forzar: bool = False):
+  """Ejecuta las migraciones DDL una sola vez en el ciclo de vida de la aplicación."""
+  global _bd_inicializada
+  if _bd_inicializada and not forzar:
+    return
+
+  conn = None
+  try:
+    conn = obtener_conexion_bd()
+    cursor = conn.cursor()
+
+    # 1. Tabla de comprobantes / transacciones (Vía A)
+    cursor.execute("""
+            CREATE TABLE IF NOT EXISTS transacciones (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                fecha TEXT,
+                referencia TEXT,
+                referencia_sufijo TEXT DEFAULT '',
+                origen TEXT,
+                monto_bs REAL,
+                monto_usd REAL,
+                banco TEXT,
+                tipo TEXT,
+                categoria TEXT,
+                moneda TEXT DEFAULT 'USD',
+                descripcion TEXT DEFAULT '',
+                estado_conciliacion TEXT DEFAULT 'PENDIENTE',
+                banco_movimiento_id INTEGER,
+                fecha_conciliado TEXT
+            )
+        """)
+
+    # 2. Tabla de configuración persistente
+    cursor.execute("""
+            CREATE TABLE IF NOT EXISTS configuracion (
+                clave TEXT PRIMARY KEY,
+                valor TEXT
+            )
+        """)
+
+    # 3. Tabla de movimientos bancarios oficiales (Vía B)
+    cursor.execute("""
+            CREATE TABLE IF NOT EXISTS movimientos_banco (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                fecha TEXT,
+                referencia TEXT,
+                referencia_sufijo TEXT DEFAULT '',
+                descripcion TEXT DEFAULT '',
+                monto_bs REAL,
+                tipo TEXT,
+                banco TEXT,
+                saldo_posterior REAL DEFAULT NULL,
+                es_comision INTEGER DEFAULT 0,
+                conciliado INTEGER DEFAULT 0,
+                transaccion_id INTEGER,
+                fecha_carga TEXT,
+                FOREIGN KEY (transaccion_id) REFERENCES transacciones(id)
+            )
+        """)
+
+    # Migraciones para columnas nuevas en movimientos_banco
+    cursor.execute("PRAGMA table_info(movimientos_banco)")
+    cols_mb = [col[1] for col in cursor.fetchall()]
+    if "saldo_posterior" not in cols_mb:
+      cursor.execute(
+          "ALTER TABLE movimientos_banco ADD COLUMN saldo_posterior REAL DEFAULT NULL"
+      )
+    if "es_comision" not in cols_mb:
+      cursor.execute(
+          "ALTER TABLE movimientos_banco ADD COLUMN es_comision INTEGER DEFAULT 0"
+      )
+
+    # Migraciones para tabla transacciones
+    cursor.execute("PRAGMA table_info(transacciones)")
+    cols_t = [col[1] for col in cursor.fetchall()]
+    if "referencia_sufijo" not in cols_t:
+      cursor.execute(
+          "ALTER TABLE transacciones ADD COLUMN referencia_sufijo TEXT DEFAULT ''"
+      )
+    if "estado_conciliacion" not in cols_t:
+      cursor.execute(
+          "ALTER TABLE transacciones ADD COLUMN estado_conciliacion TEXT DEFAULT 'PENDIENTE'"
+      )
+    if "banco_movimiento_id" not in cols_t:
+      cursor.execute(
+          "ALTER TABLE transacciones ADD COLUMN banco_movimiento_id INTEGER"
+      )
+    if "fecha_conciliado" not in cols_t:
+      cursor.execute(
+          "ALTER TABLE transacciones ADD COLUMN fecha_conciliado TEXT"
+      )
+    if "negocio_id" not in cols_t:
+      cursor.execute(
+          "ALTER TABLE transacciones ADD COLUMN negocio_id INTEGER DEFAULT NULL"
+      )
+    if "creado_por_id" not in cols_t:
+      cursor.execute(
+          "ALTER TABLE transacciones ADD COLUMN creado_por_id INTEGER DEFAULT NULL"
+      )
+    if "creado_por_rol" not in cols_t:
+      cursor.execute(
+          "ALTER TABLE transacciones ADD COLUMN creado_por_rol TEXT DEFAULT 'ADMIN'"
+      )
+    if "fecha_registro" not in cols_t:
+      cursor.execute(
+          "ALTER TABLE transacciones ADD COLUMN fecha_registro TEXT DEFAULT ''"
+      )
+    cursor.execute(
+        "UPDATE transacciones SET fecha_registro = fecha WHERE fecha_registro IS NULL OR fecha_registro = ''"
+    )
+
+    # 4. Tabla de negocios / comercios
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS negocios (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            nombre_comercio TEXT NOT NULL,
+            rif TEXT NOT NULL UNIQUE,
+            codigo_vinculacion TEXT NOT NULL UNIQUE,
+            direccion TEXT DEFAULT '',
+            telefono TEXT DEFAULT '',
+            creado_en TEXT NOT NULL
+        )
+    """)
+
+    # 5. Tabla de administradores / dueños de negocio
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS usuarios_admin (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            negocio_id INTEGER NOT NULL,
+            nombre TEXT NOT NULL,
+            email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            password_hash TEXT NOT NULL,
+            rol TEXT NOT NULL DEFAULT 'ADMIN',
+            activo INTEGER DEFAULT 1,
+            creado_en TEXT NOT NULL,
+            ultimo_acceso TEXT,
+            FOREIGN KEY (negocio_id) REFERENCES negocios(id) ON DELETE CASCADE
+        )
+    """)
+
+    # 6. Tabla de empleados / operadores
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS empleados (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            negocio_id INTEGER NOT NULL,
+            nombre TEXT NOT NULL,
+            pin_hash TEXT NOT NULL,
+            rol TEXT NOT NULL DEFAULT 'EMPLEADO',
+            activo INTEGER DEFAULT 1,
+            creado_en TEXT NOT NULL,
+            ultimo_acceso TEXT,
+            FOREIGN KEY (negocio_id) REFERENCES negocios(id) ON DELETE CASCADE
+        )
+    """)
+
+    # 7. Tabla de sesión activa persistente local (Singleton)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS sesion_activa (
+            token_sesion TEXT PRIMARY KEY,
+            tipo_usuario TEXT NOT NULL,
+            usuario_id INTEGER NOT NULL,
+            negocio_id INTEGER NOT NULL,
+            nombre_usuario TEXT NOT NULL,
+            email_o_alias TEXT,
+            codigo_negocio TEXT NOT NULL,
+            nombre_negocio TEXT NOT NULL,
+            rol TEXT NOT NULL,
+            fecha_inicio TEXT NOT NULL,
+            fecha_expiracion TEXT,
+            FOREIGN KEY (negocio_id) REFERENCES negocios(id) ON DELETE CASCADE
+        )
+    """)
+
+    # Índices optimizados
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_trans_sufijo ON transacciones(referencia_sufijo)"
+    )
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_trans_monto ON transacciones(monto_bs)"
+    )
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_trans_fecha ON transacciones(fecha)"
+    )
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_trans_negocio ON transacciones(negocio_id)"
+    )
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_trans_creador ON transacciones(creado_por_id)"
+    )
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_trans_fecha_reg ON transacciones(fecha_registro)"
+    )
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_banco_sufijo ON movimientos_banco(referencia_sufijo)"
+    )
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_banco_monto ON movimientos_banco(monto_bs)"
+    )
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_banco_fecha ON movimientos_banco(fecha)"
+    )
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_banco_inst ON movimientos_banco(banco)"
+    )
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_negocios_cod ON negocios(codigo_vinculacion)"
+    )
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_admin_email ON usuarios_admin(email)"
+    )
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_empleados_neg ON empleados(negocio_id)"
+    )
+
+    conn.commit()
+    _bd_inicializada = True
+  except Exception as e:
+    print(f"⚠️ Error al inicializar BD: {e}")
+  finally:
+    if conn:
+      conn.close()
+
+
+def obtener_configuracion(clave: str, default: str = "") -> str:
+  inicializar_bd()
+  conn = obtener_conexion_bd()
+  cursor = conn.cursor()
+  try:
+    cursor.execute("SELECT valor FROM configuracion WHERE clave = ?", (clave,))
+    fila = cursor.fetchone()
+    return fila[0] if fila else default
+  except Exception:
+    return default
+  finally:
+    conn.close()
+
+
+def guardar_configuracion(clave: str, valor: str) -> bool:
+  inicializar_bd()
+  conn = obtener_conexion_bd()
+  cursor = conn.cursor()
+  try:
+    cursor.execute(
+        """
+        INSERT INTO configuracion (clave, valor) VALUES (?, ?)
+        ON CONFLICT(clave) DO UPDATE SET valor=excluded.valor
+    """,
+        (clave, str(valor)),
+    )
+    conn.commit()
+    return True
+  except Exception as e:
+    conn.rollback()
+    print(f"⚠️ Error al guardar configuración: {e}")
+    return False
+  finally:
+    conn.close()
+
+
+def guardar_transaccion(datos: dict) -> tuple[bool, str]:
+  """Inserta un comprobante o transacción con validación financiera de duplicados blindada."""
+  inicializar_bd()
+  ref_ingresada = str(datos.get("referencia", "")).strip()
+  if not ref_ingresada:
+    return False, "⚠️ La referencia no puede estar vacía."
+
+  monto_bs = limpiar_monto(datos.get("monto_bs", 0))
+  if monto_bs <= 0:
+    return False, "⚠️ El monto en Bs debe ser mayor a cero."
+
+  monto_usd = limpiar_monto(datos.get("monto_usd", 0))
+  fecha = (
+      str(datos.get("fecha") or "").strip()
+      or datetime.now().strftime("%Y-%m-%d")
+  )
+  banco = str(datos.get("banco", "Banco de Venezuela")).strip()
+  tipo = str(datos.get("tipo", "Ingreso")).strip()
+  categoria = str(datos.get("categoria", "General")).strip()
+  moneda = str(datos.get("moneda", "USD")).upper().strip()
+  descripcion = str(datos.get("descripcion", "")).strip()
+  origen = str(datos.get("origen", "No especificado")).strip()
+  sufijo = extraer_sufijo_referencia(ref_ingresada)
+
+  # Criterio financiero de unicidad:
+  # Solo validar unicidad estricta si la referencia es un número significativo (no '0', '-', 'S/R', etc.)
+  ref_digits = re.sub(r"\D", "", ref_ingresada)
+  es_ref_significativa = bool(
+      ref_digits
+      and set(ref_digits) != {"0"}
+      and ref_ingresada not in ["0", "-", "N/A", "S/R", "000000000000000"]
+  )
+
+  conn = obtener_conexion_bd()
+  cursor = conn.cursor()
+  try:
+    if es_ref_significativa:
+      # Si tiene dígitos significativos, verificar si ya fue registrada para el mismo banco
+      # o si coincide exactamente en referencia, monto y fecha
+      cursor.execute(
+          """SELECT id FROM transacciones 
+             WHERE referencia = ? AND (banco = ? OR (abs(monto_bs - ?) < 0.001 AND fecha = ?))""",
+          (ref_ingresada, banco, monto_bs, fecha),
+      )
+      if cursor.fetchone():
+        return (
+            False,
+            f"⚠️ ¡Rechazado! La referencia '{ref_ingresada}' de {banco} ya fue registrada"
+            " previamente para este comprobante.",
+        )
+    else:
+      # Para referencias genéricas (efectivo, ceros), evitar duplicados por colisión de concepto, fecha y monto
+      cursor.execute(
+          """SELECT id FROM transacciones 
+             WHERE abs(monto_bs - ?) < 0.001 AND fecha = ? AND descripcion = ? AND tipo = ?""",
+          (monto_bs, fecha, descripcion, tipo),
+      )
+      if cursor.fetchone():
+        return (
+            False,
+            f"⚠️ ¡Rechazado! Ya existe un registro de {tipo} por Bs. {monto_bs:,.2f} en fecha {fecha} con la misma descripción.",
+        )
+
+    negocio_id = datos.get("negocio_id")
+    creado_por_id = datos.get("creado_por_id")
+    creado_por_rol = str(datos.get("creado_por_rol", "ADMIN")).strip().upper()
+    fecha_reg = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    cursor.execute(
+        """
+            INSERT INTO transacciones (
+                fecha, referencia, referencia_sufijo, origen, monto_bs, monto_usd,
+                banco, tipo, categoria, moneda, descripcion, estado_conciliacion,
+                negocio_id, creado_por_id, creado_por_rol, fecha_registro
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDIENTE', ?, ?, ?, ?)
+        """,
+        (
+            fecha,
+            ref_ingresada,
+            sufijo,
+            origen,
+            monto_bs,
+            monto_usd,
+            banco,
+            tipo,
+            categoria,
+            moneda,
+            descripcion,
+            negocio_id,
+            creado_por_id,
+            creado_por_rol,
+            fecha_reg,
+        ),
+    )
+    conn.commit()
+    return True, "✅ Transacción guardada con éxito."
+  except Exception as e:
+    conn.rollback()
+    return False, f"⚠️ Error al guardar en BD: {e}"
+  finally:
+    conn.close()
+
+
+def obtener_todas_las_transacciones(negocio_id: int | None = None):
+  inicializar_bd()
+  conn = obtener_conexion_bd(row_factory=True)
+  cursor = conn.cursor()
+  try:
+    if negocio_id:
+      cursor.execute(
+          "SELECT * FROM transacciones WHERE negocio_id = ? OR negocio_id IS NULL ORDER BY id DESC",
+          (negocio_id,),
+      )
+    else:
+      cursor.execute("SELECT * FROM transacciones ORDER BY id DESC")
+    return [dict(f) for f in cursor.fetchall()]
+  except Exception as e:
+    print(f"⚠️ Error al consultar transacciones: {e}")
+    return []
+  finally:
+    conn.close()
+
+
+def insertar_movimientos_banco_lote(movimientos: list) -> int:
+  """Inserta una lista de movimientos bancarios evitando duplicados de forma estricta,
+  desacoplando la identidad de la transacción de la etiqueta de texto del banco."""
+  if not movimientos:
+    return 0
+  inicializar_bd()
+  conn = obtener_conexion_bd()
+  cursor = conn.cursor()
+  nuevos = 0
+  fecha_actual = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+  try:
+    for m in movimientos:
+      ref = str(m.get("referencia", "")).strip()
+      monto = limpiar_monto(m.get("monto_bs", 0))
+      fecha = str(m.get("fecha", "")).strip()
+      banco = str(m.get("banco", "")).strip()
+      tipo = str(m.get("tipo", "CREDITO")).upper()
+      desc = str(m.get("descripcion", "")).strip()
+      suf = m.get("referencia_sufijo") or extraer_sufijo_referencia(ref)
+      saldo_post = m.get("saldo_posterior")
+      es_com = 1 if m.get("es_comision") else 0
+
+      if monto <= 0:
+        continue
+
+      # FILTRO ANTI-DUPLICADOS BLINDADO:
+      ref_digits = re.sub(r"\D", "", ref)
+      es_significativa = bool(
+          ref
+          and ref_digits
+          and set(ref_digits) != {"0"}
+          and ref not in ["0", "000000000000000", "-", "N/A"]
+      )
+
+      if es_significativa:
+        cursor.execute(
+            """SELECT id FROM movimientos_banco
+               WHERE referencia = ? AND abs(monto_bs - ?) < 0.001 AND fecha = ?""",
+            (ref, monto, fecha),
+        )
+      else:
+        cursor.execute(
+            """SELECT id FROM movimientos_banco
+               WHERE abs(monto_bs - ?) < 0.001 AND fecha = ? AND descripcion = ?""",
+            (monto, fecha, desc),
+        )
+
+      if cursor.fetchone():
+        continue
+
+      cursor.execute(
+          """INSERT INTO movimientos_banco (
+              fecha, referencia, referencia_sufijo, descripcion, monto_bs, tipo, banco,
+              saldo_posterior, es_comision, conciliado, fecha_carga
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)""",
+          (fecha, ref, suf, desc, monto, tipo, banco, saldo_post, es_com, fecha_actual),
+      )
+      nuevos += 1
+
+    conn.commit()
+    return nuevos
+  except Exception as e:
+    conn.rollback()
+    print(f"⚠️ Error al insertar extracto en lote: {e}")
+    return 0
+  finally:
+    conn.close()
+
+
+def purgar_movimientos_banco_duplicados() -> int:
+  """Elimina registros duplicados existentes en movimientos_banco conservando el id más antiguo (MIN(id))."""
+  inicializar_bd()
+  conn = obtener_conexion_bd()
+  cursor = conn.cursor()
+  try:
+    # 1. Borra duplicados que compartan referencia válida, fecha y monto
+    cursor.execute("""
+        DELETE FROM movimientos_banco
+        WHERE id NOT IN (
+            SELECT MIN(id)
+            FROM movimientos_banco
+            WHERE COALESCE(referencia, '') NOT IN ('', '0', '000000000000000', '-', 'N/A')
+              AND TRIM(REPLACE(REPLACE(COALESCE(referencia, ''), '0', ''), '-', '')) != ''
+            GROUP BY referencia, monto_bs, fecha
+        )
+        AND COALESCE(referencia, '') NOT IN ('', '0', '000000000000000', '-', 'N/A')
+        AND TRIM(REPLACE(REPLACE(COALESCE(referencia, ''), '0', ''), '-', '')) != ''
+    """)
+    eliminados_ref = cursor.rowcount
+
+    # 2. Borra duplicados de saldo o sin referencia que tengan misma fecha, monto y descripción
+    cursor.execute("""
+        DELETE FROM movimientos_banco
+        WHERE id NOT IN (
+            SELECT MIN(id)
+            FROM movimientos_banco
+            WHERE COALESCE(referencia, '') IN ('', '0', '000000000000000', '-', 'N/A')
+               OR TRIM(REPLACE(REPLACE(COALESCE(referencia, ''), '0', ''), '-', '')) = ''
+            GROUP BY fecha, monto_bs, descripcion
+        )
+        AND (
+            COALESCE(referencia, '') IN ('', '0', '000000000000000', '-', 'N/A')
+            OR TRIM(REPLACE(REPLACE(COALESCE(referencia, ''), '0', ''), '-', '')) = ''
+        )
+    """)
+    eliminados_desc = cursor.rowcount
+
+    conn.commit()
+    return max(0, eliminados_ref) + max(0, eliminados_desc)
+  except Exception as e:
+    conn.rollback()
+    print(f"⚠️ Error al purgar duplicados: {e}")
+    return 0
+  finally:
+    conn.close()
+
+
+def compactar_y_limpiar_base_datos() -> bool:
+  """Ejecuta VACUUM en la base de datos SQLite para defragmentar y liberar espacio físico en disco."""
+  try:
+    conn = sqlite3.connect(DB_PATH, timeout=30.0)
+    conn.isolation_level = None
+    conn.execute("VACUUM")
+    conn.close()
+    return True
+  except Exception as e:
+    print(f"⚠️ Error al compactar base de datos: {e}")
+    return False
+
+
+def obtener_detalles_conciliacion_todos(banco_filtro: str = None) -> dict:
+  """Obtiene comprobantes conciliados, no acreditados y créditos huérfanos, con soporte para filtro por banco."""
+  inicializar_bd()
+  conn = obtener_conexion_bd(row_factory=True)
+  cursor = conn.cursor()
+  try:
+    filtrar_banco = bool(
+        banco_filtro and banco_filtro not in ["Autodetectar", "Todos", "Todos los Bancos", ""]
+    )
+
+    query_conc = """
+        SELECT t.id, t.fecha, t.referencia, t.referencia_sufijo, t.origen, t.monto_bs, t.banco,
+               t.categoria, t.descripcion, t.estado_conciliacion, t.fecha_conciliado,
+               b.id as b_id, b.fecha as b_fecha, b.referencia as b_ref, b.banco as b_banco,
+               b.descripcion as b_desc, b.monto_bs as b_monto
+        FROM transacciones t
+        LEFT JOIN movimientos_banco b ON t.banco_movimiento_id = b.id
+        WHERE t.estado_conciliacion = 'CONCILIADO'
+    """
+    params_conc = []
+    if filtrar_banco:
+      query_conc += " AND (t.banco = ? OR b.banco = ?)"
+      params_conc.extend([banco_filtro, banco_filtro])
+    query_conc += " ORDER BY t.fecha_conciliado DESC, t.id DESC"
+    cursor.execute(query_conc, params_conc)
+    conciliados = [dict(r) for r in cursor.fetchall()]
+
+    query_no_acred = """
+        SELECT * FROM transacciones
+        WHERE (estado_conciliacion = 'NO_ACREDITADO' OR estado_conciliacion IS NULL) AND tipo = 'Ingreso'
+    """
+    params_no_acred = []
+    if filtrar_banco:
+      query_no_acred += " AND banco = ?"
+      params_no_acred.append(banco_filtro)
+    query_no_acred += " ORDER BY fecha DESC, id DESC"
+    cursor.execute(query_no_acred, params_no_acred)
+    no_acreditados = [dict(r) for r in cursor.fetchall()]
+
+    query_huerfanos = """
+        SELECT * FROM movimientos_banco
+        WHERE (conciliado = 0 OR conciliado IS NULL) AND tipo = 'CREDITO'
+    """
+    params_huerfanos = []
+    if filtrar_banco:
+      query_huerfanos += " AND banco = ?"
+      params_huerfanos.append(banco_filtro)
+    query_huerfanos += " ORDER BY fecha DESC, id DESC"
+    cursor.execute(query_huerfanos, params_huerfanos)
+    abonos_huerfanos = [dict(r) for r in cursor.fetchall()]
+
+    return {
+        "conciliados": conciliados,
+        "no_acreditados": no_acreditados,
+        "abonos_huerfanos": abonos_huerfanos,
+    }
+  except Exception as e:
+    print(f"⚠️ Error al obtener detalles de conciliación: {e}")
+    return {"conciliados": [], "no_acreditados": [], "abonos_huerfanos": []}
+  finally:
+    conn.close()
+
+
+def obtener_balance_bancario_y_comisiones(banco_filtro: str = None) -> dict:
+  """Calcula comisiones reales, débitos, créditos y saldo final certificado, soportando filtro por banco."""
+  inicializar_bd()
+  conn = obtener_conexion_bd()
+  cursor = conn.cursor()
+  try:
+    filtrar_banco = bool(
+        banco_filtro and banco_filtro not in ["Autodetectar", "Todos", "Todos los Bancos", ""]
+    )
+
+    # 1. Total Comisiones Reales Débitadas
+    query_com = "SELECT COALESCE(SUM(monto_bs), 0.0), COUNT(*) FROM movimientos_banco WHERE es_comision = 1"
+    params_com = []
+    if filtrar_banco:
+      query_com += " AND banco = ?"
+      params_com.append(banco_filtro)
+    cursor.execute(query_com, params_com)
+    total_comisiones, cant_comisiones = cursor.fetchone()
+
+    # 2. Total Otros Débitos / Egresos bancarios (no comisiones)
+    query_deb = "SELECT COALESCE(SUM(monto_bs), 0.0) FROM movimientos_banco WHERE tipo = 'DEBITO' AND es_comision = 0"
+    params_deb = []
+    if filtrar_banco:
+      query_deb += " AND banco = ?"
+      params_deb.append(banco_filtro)
+    cursor.execute(query_deb, params_deb)
+    total_otros_debitos = cursor.fetchone()[0]
+
+    # 3. Total Créditos que entraron a la cuenta
+    query_cred = "SELECT COALESCE(SUM(monto_bs), 0.0) FROM movimientos_banco WHERE tipo = 'CREDITO'"
+    params_cred = []
+    if filtrar_banco:
+      query_cred += " AND banco = ?"
+      params_cred.append(banco_filtro)
+    cursor.execute(query_cred, params_cred)
+    total_creditos_banco = cursor.fetchone()[0]
+
+    # 4. Saldo Final Certificado del último movimiento con saldo (específico por banco si hay filtro)
+    query_saldo = "SELECT saldo_posterior FROM movimientos_banco WHERE saldo_posterior IS NOT NULL"
+    params_saldo = []
+    if filtrar_banco:
+      query_saldo += " AND banco = ?"
+      params_saldo.append(banco_filtro)
+    query_saldo += " ORDER BY fecha DESC, id DESC LIMIT 1"
+    cursor.execute(query_saldo, params_saldo)
+    fila_saldo = cursor.fetchone()
+    saldo_banco_real = float(fila_saldo[0]) if fila_saldo and fila_saldo[0] is not None else None
+
+    # 5. Comprobantes conciliados
+    query_conc = "SELECT COALESCE(SUM(monto_bs), 0.0), COUNT(*) FROM transacciones WHERE estado_conciliacion = 'CONCILIADO'"
+    params_conc = []
+    if filtrar_banco:
+      query_conc += " AND banco = ?"
+      params_conc.append(banco_filtro)
+    cursor.execute(query_conc, params_conc)
+    monto_conc, cant_conc = cursor.fetchone()
+
+    # 6. Comprobantes No Acreditados
+    query_no_acred = "SELECT COALESCE(SUM(monto_bs), 0.0), COUNT(*) FROM transacciones WHERE (estado_conciliacion = 'NO_ACREDITADO' OR estado_conciliacion IS NULL) AND tipo = 'Ingreso'"
+    params_no_acred = []
+    if filtrar_banco:
+      query_no_acred += " AND banco = ?"
+      params_no_acred.append(banco_filtro)
+    cursor.execute(query_no_acred, params_no_acred)
+    monto_no_acred, cant_no_acred = cursor.fetchone()
+
+    # 7. Abonos sin soporte (Huérfanos)
+    query_huerfanos = "SELECT COALESCE(SUM(monto_bs), 0.0), COUNT(*) FROM movimientos_banco WHERE (conciliado = 0 OR conciliado IS NULL) AND tipo = 'CREDITO'"
+    params_huerfanos = []
+    if filtrar_banco:
+      query_huerfanos += " AND banco = ?"
+      params_huerfanos.append(banco_filtro)
+    cursor.execute(query_huerfanos, params_huerfanos)
+    monto_huerfanos, cant_huerfanos = cursor.fetchone()
+
+    return {
+        "total_comisiones": float(total_comisiones),
+        "cant_comisiones": cant_comisiones,
+        "total_otros_debitos": float(total_otros_debitos),
+        "total_creditos_banco": float(total_creditos_banco),
+        "saldo_banco_real": saldo_banco_real,
+        "monto_conciliado": float(monto_conc),
+        "cant_conciliado": cant_conc,
+        "monto_no_acreditado": float(monto_no_acred),
+        "cant_no_acreditado": cant_no_acred,
+        "monto_huerfanos": float(monto_huerfanos),
+        "cant_huerfanos": cant_huerfanos,
+    }
+  except Exception as e:
+    print(f"⚠️ Error al calcular balances bancarios: {e}")
+    return {
+        "total_comisiones": 0.0,
+        "cant_comisiones": 0,
+        "total_otros_debitos": 0.0,
+        "total_creditos_banco": 0.0,
+        "saldo_banco_real": None,
+        "monto_conciliado": 0.0,
+        "cant_conciliado": 0,
+        "monto_no_acreditado": 0.0,
+        "cant_no_acreditado": 0,
+        "monto_huerfanos": 0.0,
+        "cant_huerfanos": 0,
+    }
+  finally:
+    conn.close()
+
+
+def obtener_metricas_conciliacion(banco_filtro: str = None) -> dict:
+  """Función de compatibilidad que mapea al nuevo cálculo consolidado."""
+  b = obtener_balance_bancario_y_comisiones(banco_filtro)
+  return {
+      "conciliados_count": b["cant_conciliado"],
+      "conciliados_monto": b["monto_conciliado"],
+      "no_acreditados_count": b["cant_no_acreditado"],
+      "no_acreditados_monto": b["monto_no_acreditado"],
+      "abonos_huerfanos_count": b["cant_huerfanos"],
+      "abonos_huerfanos_monto": b["monto_huerfanos"],
+      "total_comisiones": b["total_comisiones"],
+      "saldo_banco_real": b["saldo_banco_real"],
+  }
+
+
+# ==============================================================================
+# SUBSISTEMA DE NEGOCIOS, AUTENTICACIÓN Y SESIONES RBAC
+# ==============================================================================
+
+def guardar_sesion_activa_db(sesion_datos: dict) -> bool:
+  """Inserta o reemplaza la única sesión activa en SQLite (Singleton local)."""
+  inicializar_bd()
+  conn = obtener_conexion_bd()
+  cursor = conn.cursor()
+  try:
+    cursor.execute("DELETE FROM sesion_activa")
+    cursor.execute(
+        """
+        INSERT INTO sesion_activa (
+            token_sesion, tipo_usuario, usuario_id, negocio_id,
+            nombre_usuario, email_o_alias, codigo_negocio, nombre_negocio,
+            rol, fecha_inicio, fecha_expiracion
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            sesion_datos.get("token_sesion", ""),
+            sesion_datos.get("tipo_usuario", "ADMIN"),
+            sesion_datos.get("usuario_id", 0),
+            sesion_datos.get("negocio_id", 0),
+            sesion_datos.get("nombre_usuario", ""),
+            sesion_datos.get("email_o_alias", ""),
+            sesion_datos.get("codigo_negocio", ""),
+            sesion_datos.get("nombre_negocio", ""),
+            sesion_datos.get("rol", "ADMIN"),
+            sesion_datos.get("fecha_inicio", datetime.now().isoformat()),
+            sesion_datos.get("fecha_expiracion"),
+        ),
+    )
+    conn.commit()
+    return True
+  except Exception as e:
+    print(f"⚠️ Error al guardar sesión activa en BD: {e}")
+    return False
+  finally:
+    conn.close()
+
+
+def obtener_sesion_activa_db() -> dict | None:
+  """Recupera la sesión activa actual desde SQLite."""
+  inicializar_bd()
+  conn = obtener_conexion_bd(row_factory=True)
+  cursor = conn.cursor()
+  try:
+    cursor.execute("SELECT * FROM sesion_activa LIMIT 1")
+    row = cursor.fetchone()
+    return dict(row) if row else None
+  except Exception as e:
+    print(f"⚠️ Error al consultar sesión activa: {e}")
+    return None
+  finally:
+    conn.close()
+
+
+def eliminar_sesion_activa_db() -> bool:
+  """Elimina la sesión activa de la BD (Logout local)."""
+  inicializar_bd()
+  conn = obtener_conexion_bd()
+  cursor = conn.cursor()
+  try:
+    cursor.execute("DELETE FROM sesion_activa")
+    conn.commit()
+    return True
+  except Exception as e:
+    print(f"⚠️ Error al eliminar sesión activa: {e}")
+    return False
+  finally:
+    conn.close()
+
+
+def crear_negocio_db(
+    nombre_comercio: str,
+    rif: str,
+    codigo_vinculacion: str,
+    direccion: str = "",
+    telefono: str = "",
+) -> int | None:
+  """Crea una nueva entidad de Negocio y retorna su ID."""
+  inicializar_bd()
+  conn = obtener_conexion_bd()
+  cursor = conn.cursor()
+  try:
+    cursor.execute(
+        """
+        INSERT INTO negocios (
+            nombre_comercio, rif, codigo_vinculacion, direccion, telefono, creado_en
+        ) VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (
+            nombre_comercio.strip(),
+            rif.strip(),
+            codigo_vinculacion.strip().upper(),
+            direccion.strip(),
+            telefono.strip(),
+            datetime.now().isoformat(),
+        ),
+    )
+    conn.commit()
+    return cursor.lastrowid
+  except Exception as e:
+    print(f"⚠️ Error al crear negocio en BD: {e}")
+    return None
+  finally:
+    conn.close()
+
+
+def obtener_negocio_por_codigo(codigo: str) -> dict | None:
+  """Busca un negocio por su código único de vinculación (ej: ADIA-XXXX)."""
+  inicializar_bd()
+  conn = obtener_conexion_bd(row_factory=True)
+  cursor = conn.cursor()
+  try:
+    cursor.execute(
+        "SELECT * FROM negocios WHERE codigo_vinculacion = ? COLLATE NOCASE",
+        (codigo.strip().upper(),),
+    )
+    row = cursor.fetchone()
+    return dict(row) if row else None
+  except Exception as e:
+    print(f"⚠️ Error al buscar negocio por código: {e}")
+    return None
+  finally:
+    conn.close()
+
+
+def obtener_negocio_por_id(negocio_id: int) -> dict | None:
+  """Busca un negocio por su ID primario."""
+  inicializar_bd()
+  conn = obtener_conexion_bd(row_factory=True)
+  cursor = conn.cursor()
+  try:
+    cursor.execute("SELECT * FROM negocios WHERE id = ?", (negocio_id,))
+    row = cursor.fetchone()
+    return dict(row) if row else None
+  except Exception as e:
+    print(f"⚠️ Error al buscar negocio por ID: {e}")
+    return None
+  finally:
+    conn.close()
+
+
+def actualizar_codigo_negocio_db(negocio_id: int, nuevo_codigo: str) -> bool:
+  """Actualiza el código de vinculación de un negocio y sincroniza la sesión activa."""
+  inicializar_bd()
+  conn = obtener_conexion_bd()
+  cursor = conn.cursor()
+  try:
+    cursor.execute(
+        "UPDATE negocios SET codigo_vinculacion = ? WHERE id = ?",
+        (nuevo_codigo.strip().upper(), negocio_id),
+    )
+    cursor.execute(
+        "UPDATE sesion_activa SET codigo_negocio = ? WHERE negocio_id = ?",
+        (nuevo_codigo.strip().upper(), negocio_id),
+    )
+    conn.commit()
+    return True
+  except Exception as e:
+    print(f"⚠️ Error al actualizar código de negocio: {e}")
+    return False
+  finally:
+    conn.close()
+
+
+def crear_usuario_admin_db(
+    negocio_id: int,
+    nombre: str,
+    email: str,
+    password_hash: str,
+) -> int | None:
+  """Crea una cuenta de Dueño / Admin asociada a un negocio."""
+  inicializar_bd()
+  conn = obtener_conexion_bd()
+  cursor = conn.cursor()
+  try:
+    cursor.execute(
+        """
+        INSERT INTO usuarios_admin (
+            negocio_id, nombre, email, password_hash, rol, activo, creado_en
+        ) VALUES (?, ?, ?, ?, 'ADMIN', 1, ?)
+        """,
+        (negocio_id, nombre.strip(), email.strip().lower(), password_hash, datetime.now().isoformat()),
+    )
+    conn.commit()
+    return cursor.lastrowid
+  except Exception as e:
+    print(f"⚠️ Error al crear usuario admin: {e}")
+    return None
+  finally:
+    conn.close()
+
+
+def obtener_admin_por_email(email: str) -> dict | None:
+  """Busca un administrador por correo electrónico con datos de su negocio."""
+  inicializar_bd()
+  conn = obtener_conexion_bd(row_factory=True)
+  cursor = conn.cursor()
+  try:
+    cursor.execute(
+        """
+        SELECT u.*, n.nombre_comercio, n.rif, n.codigo_vinculacion
+        FROM usuarios_admin u
+        JOIN negocios n ON u.negocio_id = n.id
+        WHERE u.email = ? COLLATE NOCASE
+        """,
+        (email.strip().lower(),),
+    )
+    row = cursor.fetchone()
+    return dict(row) if row else None
+  except Exception as e:
+    print(f"⚠️ Error al consultar admin por email: {e}")
+    return None
+  finally:
+    conn.close()
+
+
+def actualizar_ultimo_acceso_admin_db(admin_id: int) -> bool:
+  """Actualiza la marca de tiempo de último acceso de un administrador."""
+  inicializar_bd()
+  conn = obtener_conexion_bd()
+  cursor = conn.cursor()
+  try:
+    cursor.execute(
+        "UPDATE usuarios_admin SET ultimo_acceso = ? WHERE id = ?",
+        (datetime.now().isoformat(), admin_id),
+    )
+    conn.commit()
+    return True
+  except Exception as e:
+    print(f"⚠️ Error al actualizar último acceso de admin: {e}")
+    return False
+  finally:
+    conn.close()
+
+
+def actualizar_ultimo_acceso_empleado_db(empleado_id: int) -> bool:
+  """Actualiza la marca de tiempo de último acceso de un empleado."""
+  inicializar_bd()
+  conn = obtener_conexion_bd()
+  cursor = conn.cursor()
+  try:
+    cursor.execute(
+        "UPDATE empleados SET ultimo_acceso = ? WHERE id = ?",
+        (datetime.now().isoformat(), empleado_id),
+    )
+    conn.commit()
+    return True
+  except Exception as e:
+    print(f"⚠️ Error al actualizar último acceso de empleado: {e}")
+    return False
+  finally:
+    conn.close()
+
+
+def crear_empleado_db(negocio_id: int, nombre: str, pin_hash: str) -> int | None:
+  """Registra o vincula a un operador/empleado con su PIN."""
+  inicializar_bd()
+  conn = obtener_conexion_bd()
+  cursor = conn.cursor()
+  try:
+    cursor.execute(
+        """
+        INSERT INTO empleados (
+            negocio_id, nombre, pin_hash, rol, activo, creado_en, ultimo_acceso
+        ) VALUES (?, ?, ?, 'EMPLEADO', 1, ?, ?)
+        """,
+        (
+            negocio_id,
+            nombre.strip(),
+            pin_hash,
+            datetime.now().isoformat(),
+            datetime.now().isoformat(),
+        ),
+    )
+    conn.commit()
+    return cursor.lastrowid
+  except Exception as e:
+    print(f"⚠️ Error al registrar empleado: {e}")
+    return None
+  finally:
+    conn.close()
+
+
+def obtener_empleado_por_nombre(negocio_id: int, nombre: str) -> dict | None:
+  """Busca a un empleado por nombre dentro del negocio dado."""
+  inicializar_bd()
+  conn = obtener_conexion_bd(row_factory=True)
+  cursor = conn.cursor()
+  try:
+    cursor.execute(
+        "SELECT * FROM empleados WHERE negocio_id = ? AND nombre = ? COLLATE NOCASE",
+        (negocio_id, nombre.strip()),
+    )
+    row = cursor.fetchone()
+    return dict(row) if row else None
+  except Exception as e:
+    print(f"⚠️ Error al buscar empleado por nombre: {e}")
+    return None
+  finally:
+    conn.close()
+
+
+def listar_empleados_negocio(negocio_id: int) -> list[dict]:
+  """Retorna la lista de empleados/operadores vinculados a un negocio."""
+  inicializar_bd()
+  conn = obtener_conexion_bd(row_factory=True)
+  cursor = conn.cursor()
+  try:
+    cursor.execute(
+        """
+        SELECT id, negocio_id, nombre, rol, activo, creado_en, ultimo_acceso
+        FROM empleados
+        WHERE negocio_id = ?
+        ORDER BY activo DESC, nombre ASC
+        """,
+        (negocio_id,),
+    )
+    return [dict(r) for r in cursor.fetchall()]
+  except Exception as e:
+    print(f"⚠️ Error al listar empleados: {e}")
+    return []
+  finally:
+    conn.close()
+
+
+def actualizar_estado_empleado_db(empleado_id: int, activo: bool) -> bool:
+  """Activa o desactiva el acceso de un operador."""
+  inicializar_bd()
+  conn = obtener_conexion_bd()
+  cursor = conn.cursor()
+  try:
+    cursor.execute(
+        "UPDATE empleados SET activo = ? WHERE id = ?",
+        (1 if activo else 0, empleado_id),
+    )
+    conn.commit()
+    return True
+  except Exception as e:
+    print(f"⚠️ Error al actualizar estado de empleado: {e}")
+    return False
+  finally:
+    conn.close()
+
+
+def eliminar_empleado_db(empleado_id: int) -> bool:
+  """Elimina permanentemente a un empleado."""
+  inicializar_bd()
+  conn = obtener_conexion_bd()
+  cursor = conn.cursor()
+  try:
+    cursor.execute("DELETE FROM empleados WHERE id = ?", (empleado_id,))
+    conn.commit()
+    return True
+  except Exception as e:
+    print(f"⚠️ Error al eliminar empleado: {e}")
+    return False
+  finally:
+    conn.close()
+
+
+def obtener_resumen_turno_empleado(empleado_id: int, fecha: str | None = None) -> dict:
+  """Calcula las métricas de turno para un operador. Si se especifica fecha, filtra por comprobante o registro."""
+  inicializar_bd()
+  conn = obtener_conexion_bd(row_factory=True)
+  cursor = conn.cursor()
+  try:
+    if fecha:
+      cursor.execute(
+          """
+          SELECT
+              COUNT(*) as total_comprobantes,
+              COALESCE(SUM(monto_bs), 0.0) as total_bs,
+              COALESCE(SUM(monto_usd), 0.0) as total_usd
+          FROM transacciones
+          WHERE creado_por_id = ? AND (fecha LIKE ? OR fecha_registro LIKE ?)
+          """,
+          (empleado_id, f"{fecha}%", f"{fecha}%"),
+      )
+    else:
+      cursor.execute(
+          """
+          SELECT
+              COUNT(*) as total_comprobantes,
+              COALESCE(SUM(monto_bs), 0.0) as total_bs,
+              COALESCE(SUM(monto_usd), 0.0) as total_usd
+          FROM transacciones
+          WHERE creado_por_id = ?
+          """,
+          (empleado_id,),
+      )
+    row = cursor.fetchone()
+    return dict(row) if row else {"total_comprobantes": 0, "total_bs": 0.0, "total_usd": 0.0}
+  except Exception as e:
+    print(f"⚠️ Error al consultar resumen de turno: {e}")
+    return {"total_comprobantes": 0, "total_bs": 0.0, "total_usd": 0.0}
+  finally:
+    conn.close()
+
+
+def obtener_transacciones_turno(empleado_id: int, fecha: str | None = None) -> list[dict]:
+  """Obtiene las transacciones registradas por el operador. Si se especifica fecha, filtra por comprobante o registro."""
+  inicializar_bd()
+  conn = obtener_conexion_bd(row_factory=True)
+  cursor = conn.cursor()
+  try:
+    if fecha:
+      cursor.execute(
+          """
+          SELECT * FROM transacciones
+          WHERE creado_por_id = ? AND (fecha LIKE ? OR fecha_registro LIKE ?)
+          ORDER BY id DESC
+          """,
+          (empleado_id, f"{fecha}%", f"{fecha}%"),
+      )
+    else:
+      cursor.execute(
+          """
+          SELECT * FROM transacciones
+          WHERE creado_por_id = ?
+          ORDER BY id DESC
+          """,
+          (empleado_id,),
+      )
+    return [dict(r) for r in cursor.fetchall()]
+  except Exception as e:
+    print(f"⚠️ Error al consultar transacciones de turno: {e}")
+    return []
+  finally:
+    conn.close()
+

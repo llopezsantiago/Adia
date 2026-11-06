@@ -1,0 +1,9 @@
+# Configuración del paquete para Android y metadatos de la aplicación
+product_name: "Adia"
+description: "Aplicación móvil para el escaneo de comprobantes OCR y gestión financiera."
+org: "com.adia.gestorcomprobantes"
+copyright: "Copyright © 2026 Adia"
+
+# Configuración de orientación y empaquetado
+# flutter:
+#   uses-material-design: true
