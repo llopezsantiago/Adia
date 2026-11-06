@@ -138,6 +138,126 @@ def crear_vista_negocio(
         else:
             page.open(modal_clave)
 
+    switch_tile_lock = ft.Switch(
+        value=SessionManager.es_bloqueo_habilitado(),
+        active_color=COLOR_ACCENT,
+    )
+
+    def modal_configurar_app_lock(e=None):
+        esta_activo = SessionManager.es_bloqueo_habilitado()
+        txt_pin_lock = ft.TextField(
+            label="PIN Rápido de Dueño (4 dígitos)",
+            password=True,
+            can_reveal_password=True,
+            max_length=4,
+            keyboard_type=ft.KeyboardType.NUMBER,
+            text_align=ft.TextAlign.CENTER,
+            border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
+        )
+        txt_pin_lock_confirm = ft.TextField(
+            label="Confirmar PIN (4 dígitos)",
+            password=True,
+            can_reveal_password=True,
+            max_length=4,
+            keyboard_type=ft.KeyboardType.NUMBER,
+            text_align=ft.TextAlign.CENTER,
+            border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
+        )
+        switch_lock_activo = ft.Switch(
+            label="Exigir bloqueo al entrar",
+            value=esta_activo,
+            active_color=COLOR_ACCENT,
+        )
+        switch_huella_admin = ft.Switch(
+            label="Permitir huella dactilar",
+            value=SessionManager.es_huella_habilitada(),
+            active_color=COLOR_ACCENT,
+        )
+
+        def guardar_config_lock(ev):
+            activo = switch_lock_activo.value
+            p1 = txt_pin_lock.value.strip()
+            p2 = txt_pin_lock_confirm.value.strip()
+
+            if activo:
+                if p1 or not obtener_configuracion("app_lock_pin_hash", ""):
+                    if len(p1) != 4 or not p1.isdigit():
+                        mostrar_snackbar(
+                            page,
+                            "⚠️ El PIN debe constar exactamente de 4 dígitos numéricos.",
+                            es_exito=False,
+                        )
+                        return
+                    if p1 != p2:
+                        mostrar_snackbar(
+                            page,
+                            "⚠️ Los PINs ingresados no coinciden.",
+                            es_exito=False,
+                        )
+                        return
+
+            SessionManager.establecer_bloqueo_habilitado(activo, p1 if p1 else None)
+            SessionManager.establecer_huella_habilitada(switch_huella_admin.value)
+            cerrar_dialogo(page, modal_lock)
+            switch_tile_lock.value = activo
+            try:
+                switch_tile_lock.update()
+            except Exception:
+                pass
+            mostrar_snackbar(
+                page,
+                "✅ Seguridad de App Lock actualizada correctamente",
+                es_exito=True,
+            )
+
+        modal_lock = ft.AlertDialog(
+            title=ft.Row(
+                [
+                    ft.Icon(ft.Icons.SECURITY_ROUNDED, color=COLOR_ACCENT),
+                    ft.Text("Bloqueo de Aplicación"),
+                ],
+                spacing=8,
+            ),
+            content=ft.Column(
+                [
+                    ft.Text(
+                        "Protege el acceso a la app exigiendo PIN o Huella cada vez que se reabre.",
+                        size=12,
+                        color=COLOR_TEXT_MUTED,
+                    ),
+                    switch_lock_activo,
+                    ft.Divider(height=1),
+                    ft.Text(
+                        "Definir PIN de Administrador (4 dígitos)",
+                        size=12,
+                        weight=ft.FontWeight.W_600,
+                    ),
+                    txt_pin_lock,
+                    txt_pin_lock_confirm,
+                    ft.Divider(height=1),
+                    switch_huella_admin,
+                ],
+                tight=True,
+                spacing=10,
+            ),
+            actions=[
+                ft.TextButton(
+                    "Cancelar", on_click=lambda _: cerrar_dialogo(page, modal_lock)
+                ),
+                ft.FilledButton(
+                    "Guardar",
+                    style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color="#0B0F19"),
+                    on_click=guardar_config_lock,
+                ),
+            ],
+        )
+        if hasattr(page, "show_dialog"):
+            page.show_dialog(modal_lock)
+        else:
+            page.open(modal_lock)
+
+    switch_tile_lock.on_change = lambda _: modal_configurar_app_lock()
+
     # Componentes reactivos del botón y estado del enlace OCR Supabase
     url_inicial = obtener_url_en_cache()
     ultimo_diagnostico = None
@@ -506,6 +626,15 @@ def crear_vista_negocio(
                             subtitle=txt_subtitulo_enlace,
                             trailing=btn_sync_enlace,
                             on_click=on_click_tile_enlace,
+                        ),
+                        ft.Divider(color=COLOR_BORDER_SUBTLE, height=1),
+                        ft.ListTile(
+                            content_padding=0,
+                            leading=ft.Icon(ft.Icons.LOCK_ROUNDED, color=COLOR_ACCENT if SessionManager.es_bloqueo_habilitado() else COLOR_TEXT_MUTED),
+                            title=ft.Text("Bloqueo de Pantalla (App Lock)", size=13, weight=ft.FontWeight.W_600),
+                            subtitle=ft.Text("Exigir PIN o Huella al reabrir la aplicación", size=11, color=COLOR_TEXT_MUTED),
+                            trailing=switch_tile_lock,
+                            on_click=modal_configurar_app_lock,
                         ),
                         ft.Divider(color=COLOR_BORDER_SUBTLE, height=1),
                         ft.ListTile(

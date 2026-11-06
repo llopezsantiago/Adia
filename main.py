@@ -1,10 +1,11 @@
 import flet as ft
 from src.database.database import inicializar_bd
 from src.core.session import SessionManager
-from src.services.auth_service import cerrar_sesion_activa
+from src.services.auth_service import cerrar_sesion_activa, cambiar_pin_empleado
 from src.utils.feedback import mostrar_snackbar, cerrar_dialogo
 from src.components.navigation_bar import MobileBottomBar
 from src.views.auth_view import crear_vista_auth
+from src.views.app_lock_view import crear_vista_app_lock
 from src.views.form_view import crear_formulario_registro
 from src.views.dashboard_view import crear_vista_dashboard
 from src.views.business_view import crear_vista_negocio
@@ -99,6 +100,14 @@ def main(page: ft.Page):
         montar_interfaz()
 
     def al_iniciar_sesion(sesion_datos):
+        SessionManager.desbloquear()
+        montar_interfaz()
+
+    def al_desbloquear_app():
+        montar_interfaz()
+
+    def bloquear_pantalla(e=None):
+        SessionManager.bloquear()
         montar_interfaz()
 
     def confirmar_logout_rapido(e):
@@ -157,10 +166,113 @@ def main(page: ft.Page):
     def construir_app_bar():
         sesion = SessionManager.obtener_sesion() or {}
         es_admin = SessionManager.es_admin()
+        es_empleado = SessionManager.es_empleado()
         nombre_negocio = sesion.get("nombre_negocio", "ADIA")
         nombre_usuario = sesion.get("nombre_usuario", "Usuario")
         rol_tag = "ADMIN" if es_admin else f"TURNO: {nombre_usuario.upper()}"
         color_badge = COLOR_ACCENT if es_admin else COLOR_INCOME
+
+        def modal_seguridad_operador(e=None):
+            emp_id = sesion.get("usuario_id", 0)
+            txt_pin_act = ft.TextField(
+                label="PIN Actual (4 dígitos)",
+                password=True,
+                can_reveal_password=True,
+                max_length=4,
+                keyboard_type=ft.KeyboardType.NUMBER,
+                text_align=ft.TextAlign.CENTER,
+                border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
+            )
+            txt_pin_nue = ft.TextField(
+                label="Nuevo PIN (4 dígitos)",
+                password=True,
+                can_reveal_password=True,
+                max_length=4,
+                keyboard_type=ft.KeyboardType.NUMBER,
+                text_align=ft.TextAlign.CENTER,
+                border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
+            )
+            switch_huella_op = ft.Switch(
+                label="Permitir huella dactilar",
+                value=SessionManager.es_huella_habilitada(),
+                active_color=COLOR_ACCENT,
+            )
+
+            def guardar_ajustes_operador(ev):
+                if txt_pin_act.value or txt_pin_nue.value:
+                    ok, msg = cambiar_pin_empleado(emp_id, txt_pin_act.value, txt_pin_nue.value)
+                    if not ok:
+                        mostrar_snackbar(page, msg, es_exito=False)
+                        return
+                SessionManager.establecer_huella_habilitada(switch_huella_op.value)
+                cerrar_dialogo(page, modal_op)
+                mostrar_snackbar(page, "✅ Seguridad de turno actualizada con éxito", es_exito=True)
+
+            modal_op = ft.AlertDialog(
+                title=ft.Row([ft.Icon(ft.Icons.SECURITY_ROUNDED, color=COLOR_ACCENT), ft.Text("Seguridad de Turno")], spacing=8),
+                content=ft.Column(
+                    [
+                        ft.Text(f"Operador: {nombre_usuario}", size=12, color=COLOR_TEXT_MUTED),
+                        ft.Container(height=4),
+                        txt_pin_act,
+                        txt_pin_nue,
+                        ft.Divider(height=1),
+                        switch_huella_op,
+                    ],
+                    tight=True,
+                    spacing=10,
+                ),
+                actions=[
+                    ft.TextButton("Cancelar", on_click=lambda _: cerrar_dialogo(page, modal_op)),
+                    ft.FilledButton(
+                        "Guardar Cambios",
+                        style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color="#0B0F19"),
+                        on_click=guardar_ajustes_operador,
+                    ),
+                ],
+            )
+            if hasattr(page, "show_dialog"):
+                page.show_dialog(modal_op)
+            else:
+                page.open(modal_op)
+
+        iconos_header = []
+        if SessionManager.es_bloqueo_habilitado():
+            iconos_header.append(
+                ft.IconButton(
+                    ft.Icons.LOCK_OUTLINE_ROUNDED,
+                    icon_color=COLOR_TEXT_MUTED,
+                    icon_size=20,
+                    tooltip="Bloquear Pantalla Ahora",
+                    on_click=bloquear_pantalla,
+                )
+            )
+        iconos_header.extend([
+            ft.IconButton(
+                ft.Icons.NOTIFICATIONS_OUTLINED,
+                icon_color=COLOR_TEXT_MUTED,
+                icon_size=20,
+                tooltip="Notificaciones del Sistema",
+                on_click=mostrar_notificaciones,
+            ),
+            ft.IconButton(
+                ft.Icons.LOGOUT_ROUNDED,
+                icon_color=COLOR_TEXT_MUTED,
+                icon_size=20,
+                tooltip="Cerrar Sesión",
+                on_click=confirmar_logout_rapido,
+            ),
+        ])
+
+        badge_rol = ft.Container(
+            content=ft.Text(rol_tag[:18], size=9, weight=ft.FontWeight.BOLD, color=color_badge),
+            bgcolor=ft.Colors.with_opacity(0.12, color_badge),
+            padding=ft.Padding.symmetric(horizontal=6, vertical=2),
+            border_radius=ft.BorderRadius.all(4),
+            ink=es_empleado,
+            on_click=modal_seguridad_operador if es_empleado else None,
+            tooltip="Toca para cambiar tu PIN o huella" if es_empleado else None,
+        )
 
         return ft.Container(
             padding=ft.Padding.symmetric(horizontal=16, vertical=10),
@@ -181,32 +293,12 @@ def main(page: ft.Page):
                                     ft.Text(nombre_negocio[:20], size=10, color=COLOR_TEXT_MUTED),
                                 ],
                             ),
-                            ft.Container(
-                                content=ft.Text(rol_tag[:18], size=9, weight=ft.FontWeight.BOLD, color=color_badge),
-                                bgcolor=ft.Colors.with_opacity(0.12, color_badge),
-                                padding=ft.Padding.symmetric(horizontal=6, vertical=2),
-                                border_radius=ft.BorderRadius.all(4),
-                            ),
+                            badge_rol,
                         ],
                     ),
                     ft.Row(
                         spacing=2,
-                        controls=[
-                            ft.IconButton(
-                                ft.Icons.NOTIFICATIONS_OUTLINED,
-                                icon_color=COLOR_TEXT_MUTED,
-                                icon_size=20,
-                                tooltip="Notificaciones del Sistema",
-                                on_click=mostrar_notificaciones,
-                            ),
-                            ft.IconButton(
-                                ft.Icons.LOGOUT_ROUNDED,
-                                icon_color=COLOR_TEXT_MUTED,
-                                icon_size=20,
-                                tooltip="Cerrar Sesión",
-                                on_click=confirmar_logout_rapido,
-                            ),
-                        ],
+                        controls=iconos_header,
                     ),
                 ],
             ),
@@ -224,8 +316,20 @@ def main(page: ft.Page):
                     content=crear_vista_auth(page, on_login_success=al_iniciar_sesion),
                 )
             )
+        elif SessionManager.requiere_desbloqueo():
+            # Usuario autenticado con sesión bloqueada por App Lock
+            page.add(
+                ft.SafeArea(
+                    expand=True,
+                    content=crear_vista_app_lock(
+                        page,
+                        on_unlock=al_desbloquear_app,
+                        on_logout=al_cerrar_sesion,
+                    ),
+                )
+            )
         else:
-            # Usuario autenticado: Renderizar Shell Principal con navegación adaptada por RBAC
+            # Usuario autenticado y desbloqueado: Renderizar Shell Principal con navegación adaptada por RBAC
             es_emp = SessionManager.es_empleado()
             bottom_bar.configurar_para_rol(es_emp)
             app_bar = construir_app_bar()

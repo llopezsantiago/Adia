@@ -26,7 +26,10 @@ from src.database.database import (
     obtener_empleado_por_nombre,
     actualizar_ultimo_acceso_admin_db,
     actualizar_ultimo_acceso_empleado_db,
+    obtener_empleado_por_id,
+    actualizar_pin_empleado_db,
     guardar_configuracion,
+    obtener_configuracion,
 )
 
 
@@ -242,3 +245,78 @@ def vincular_o_login_empleado(
 def cerrar_sesion_activa() -> bool:
     """Cierra la sesión activa actual."""
     return SessionManager.cerrar_sesion()
+
+
+def validar_pin_desbloqueo(pin: str) -> tuple[bool, str]:
+    """Valida el PIN de 4 dígitos para desbloquear la aplicación según el rol activo."""
+    pin_limpio = str(pin).strip()
+    if not pin_limpio or len(pin_limpio) != 4 or not pin_limpio.isdigit():
+        return False, "⚠️ Ingrese un PIN numérico de 4 dígitos."
+
+    sesion = SessionManager.obtener_sesion()
+    if not sesion:
+        return False, "⚠️ No hay una sesión activa registrada."
+
+    rol = sesion.get("rol", "ADMIN")
+
+    if rol == "EMPLEADO":
+        emp_id = sesion.get("usuario_id")
+        emp = obtener_empleado_por_id(emp_id)
+        if not emp:
+            return False, "⚠️ Operador no encontrado en el sistema."
+        if not emp.get("activo", 1):
+            return False, "⚠️ Este operador se encuentra inactivo."
+        if not verify_pin(pin_limpio, emp["pin_hash"]):
+            return False, "⚠️ PIN de operador incorrecto."
+
+        SessionManager.desbloquear()
+        actualizar_ultimo_acceso_empleado_db(emp_id)
+        return True, "✓ Acceso concedido."
+
+    # Rol ADMIN (Dueño de negocio)
+    pin_admin_hash = obtener_configuracion("app_lock_pin_hash", "")
+    if pin_admin_hash:
+        if not verify_pin(pin_limpio, pin_admin_hash):
+            return False, "⚠️ PIN de administrador incorrecto."
+    else:
+        # Si no tiene un PIN específico asignado al App Lock, registrarlo
+        guardar_configuracion("app_lock_pin_hash", hash_pin(pin_limpio))
+
+    SessionManager.desbloquear()
+    return True, "✓ Acceso concedido."
+
+
+def cambiar_pin_empleado(
+    empleado_id: int, pin_actual: str, nuevo_pin: str
+) -> tuple[bool, str]:
+    """Permite al operador actualizar su PIN numérico de 4 dígitos."""
+    pin_act_limpio = str(pin_actual).strip()
+    pin_nue_limpio = str(nuevo_pin).strip()
+
+    if not pin_act_limpio or not pin_nue_limpio:
+        return False, "⚠️ Todos los campos son obligatorios."
+
+    if len(pin_nue_limpio) != 4 or not pin_nue_limpio.isdigit():
+        return False, "⚠️ El nuevo PIN debe ser exactamente de 4 dígitos numéricos."
+
+    emp = obtener_empleado_por_id(empleado_id)
+    if not emp:
+        return False, "⚠️ Operador no encontrado."
+
+    if not verify_pin(pin_act_limpio, emp["pin_hash"]):
+        return False, "⚠️ El PIN actual ingresado es incorrecto."
+
+    nuevo_hash = hash_pin(pin_nue_limpio)
+    if actualizar_pin_empleado_db(empleado_id, nuevo_hash):
+        return True, "✅ PIN de operador actualizado correctamente."
+    return False, "⚠️ Error al guardar el nuevo PIN en la base de datos."
+
+
+def cambiar_pin_admin_app_lock(nuevo_pin: str) -> tuple[bool, str]:
+    """Permite al Dueño/Admin actualizar su PIN de desbloqueo rápido."""
+    pin_limpio = str(nuevo_pin).strip()
+    if len(pin_limpio) != 4 or not pin_limpio.isdigit():
+        return False, "⚠️ El PIN debe constar exactamente de 4 dígitos numéricos."
+
+    guardar_configuracion("app_lock_pin_hash", hash_pin(pin_limpio))
+    return True, "✅ PIN de desbloqueo de administrador actualizado con éxito."

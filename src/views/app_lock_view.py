@@ -1,0 +1,303 @@
+# src/views/app_lock_view.py
+"""Vista de Pantalla de Bloqueo de Aplicación (App Lock) para Adia Mobile.
+
+Protege la sesión persistida (Dueño o Empleado) exigiendo el PIN numérico de 4 dígitos
+o validación biométrica por huella dactilar al entrar a la app con cuenta ya iniciada.
+"""
+
+import asyncio
+import flet as ft
+from src.core.session import SessionManager
+from src.services.auth_service import validar_pin_desbloqueo, cerrar_sesion_activa
+from src.services.biometrics_service import autenticar_biometria
+from src.utils.feedback import mostrar_snackbar, cerrar_dialogo
+from src.theme.colors import (
+    COLOR_BG,
+    COLOR_SURFACE,
+    COLOR_SURFACE_HIGH,
+    COLOR_ACCENT,
+    COLOR_INCOME,
+    COLOR_EXPENSE,
+    COLOR_TEXT_MUTED,
+    COLOR_BORDER_SUBTLE,
+)
+
+
+def crear_vista_app_lock(page: ft.Page, on_unlock=None, on_logout=None):
+    """Genera la interfaz de desbloqueo rápido por PIN o Huella Dactilar."""
+
+    sesion = SessionManager.obtener_sesion() or {}
+    es_admin = SessionManager.es_admin()
+    nombre_usuario = sesion.get("nombre_usuario", "Usuario")
+    nombre_negocio = sesion.get("nombre_negocio", "ADIA")
+    rol_label = "ADMINISTRADOR" if es_admin else f"TURNO: {nombre_usuario.upper()}"
+    badge_color = COLOR_ACCENT if es_admin else COLOR_INCOME
+
+    # Estado interno del PIN (máximo 4 dígitos)
+    digitos: list[str] = []
+    intentos_fallidos = 0
+    bloqueado_temporal = False
+
+    # Mensaje de error / advertencia
+    lbl_mensaje = ft.Text(
+        "Ingresa tu PIN de 4 dígitos para acceder",
+        size=12,
+        color=COLOR_TEXT_MUTED,
+        text_align=ft.TextAlign.CENTER,
+    )
+
+    # 4 Indicadores visuales de puntos (Dots)
+    puntos_controles = []
+    for _ in range(4):
+        punto = ft.Container(
+            width=16,
+            height=16,
+            border_radius=8,
+            border=ft.Border.all(2, COLOR_BORDER_SUBTLE),
+            bgcolor=ft.Colors.TRANSPARENT,
+            animate=ft.Animation(180, ft.AnimationCurve.EASE_OUT),
+        )
+        puntos_controles.append(punto)
+
+    fila_puntos = ft.Row(
+        puntos_controles,
+        alignment=ft.MainAxisAlignment.CENTER,
+        spacing=18,
+    )
+
+    def refrescar_puntos():
+        cant = len(digitos)
+        for i in range(4):
+            if i < cant:
+                puntos_controles[i].bgcolor = COLOR_ACCENT
+                puntos_controles[i].border = ft.Border.all(2, COLOR_ACCENT)
+            else:
+                puntos_controles[i].bgcolor = ft.Colors.TRANSPARENT
+                puntos_controles[i].border = ft.Border.all(2, COLOR_BORDER_SUBTLE)
+        try:
+            fila_puntos.update()
+            lbl_mensaje.update()
+        except Exception:
+            pass
+
+    async def verificar_pin_completo():
+        nonlocal intentos_fallidos, bloqueado_temporal
+        pin_ingresado = "".join(digitos)
+        ok, msg = validar_pin_desbloqueo(pin_ingresado)
+
+        if ok:
+            # Feedback visual de éxito
+            for p in puntos_controles:
+                p.bgcolor = COLOR_INCOME
+                p.border = ft.Border.all(2, COLOR_INCOME)
+            lbl_mensaje.value = "✓ Desbloqueando..."
+            lbl_mensaje.color = COLOR_INCOME
+            refrescar_puntos()
+            await asyncio.sleep(0.2)
+            if on_unlock:
+                on_unlock()
+        else:
+            intentos_fallidos += 1
+            digitos.clear()
+            for p in puntos_controles:
+                p.bgcolor = COLOR_EXPENSE
+                p.border = ft.Border.all(2, COLOR_EXPENSE)
+            lbl_mensaje.color = COLOR_EXPENSE
+
+            if intentos_fallidos >= 5:
+                bloqueado_temporal = True
+                lbl_mensaje.value = "⚠️ Demasiados intentos. Espera 10 segundos..."
+                refrescar_puntos()
+                await asyncio.sleep(10)
+                bloqueado_temporal = False
+                intentos_fallidos = 0
+                lbl_mensaje.value = "Ingresa tu PIN de 4 dígitos para acceder"
+                lbl_mensaje.color = COLOR_TEXT_MUTED
+            else:
+                lbl_mensaje.value = f"{msg} (Intento {intentos_fallidos} de 5)"
+
+            refrescar_puntos()
+
+    def pulsar_digito(d: str):
+        if bloqueado_temporal:
+            return
+        if len(digitos) < 4:
+            digitos.append(str(d))
+            refrescar_puntos()
+            if len(digitos) == 4:
+                asyncio.create_task(verificar_pin_completo())
+
+    def borrar_ultimo(e=None):
+        if bloqueado_temporal:
+            return
+        if digitos:
+            digitos.pop()
+            refrescar_puntos()
+
+    async def intentar_huella(e=None):
+        if bloqueado_temporal:
+            return
+        ok, msg = autenticar_biometria()
+        if ok:
+            mostrar_snackbar(page, msg, es_exito=True)
+            if on_unlock:
+                on_unlock()
+        else:
+            lbl_mensaje.value = msg
+            lbl_mensaje.color = COLOR_EXPENSE
+            try:
+                lbl_mensaje.update()
+            except Exception:
+                pass
+
+    # Botón circular táctil para el teclado numérico
+    def crear_boton_teclado(valor: str):
+        return ft.Container(
+            content=ft.Text(valor, size=22, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE),
+            width=72,
+            height=72,
+            border_radius=36,
+            bgcolor=COLOR_SURFACE,
+            alignment=ft.Alignment(0, 0),
+            ink=True,
+            on_click=lambda _: pulsar_digito(valor),
+            border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+        )
+
+    # Teclado en matriz 3x4
+    btn_huella = ft.Container(
+        content=ft.Icon(ft.Icons.FINGERPRINT_ROUNDED, size=32, color=COLOR_ACCENT),
+        width=72,
+        height=72,
+        border_radius=36,
+        bgcolor=COLOR_SURFACE,
+        alignment=ft.Alignment(0, 0),
+        ink=True,
+        on_click=intentar_huella,
+        border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+        tooltip="Desbloquear con Huella Dactilar",
+    )
+
+    btn_borrar = ft.Container(
+        content=ft.Icon(ft.Icons.BACKSPACE_OUTLINED, size=24, color=COLOR_TEXT_MUTED),
+        width=72,
+        height=72,
+        border_radius=36,
+        bgcolor=COLOR_SURFACE,
+        alignment=ft.Alignment(0, 0),
+        ink=True,
+        on_click=borrar_ultimo,
+        border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+        tooltip="Borrar dígito",
+    )
+
+    teclado_grid = ft.Column(
+        spacing=12,
+        horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+        controls=[
+            ft.Row([crear_boton_teclado("1"), crear_boton_teclado("2"), crear_boton_teclado("3")], alignment=ft.MainAxisAlignment.CENTER, spacing=16),
+            ft.Row([crear_boton_teclado("4"), crear_boton_teclado("5"), crear_boton_teclado("6")], alignment=ft.MainAxisAlignment.CENTER, spacing=16),
+            ft.Row([crear_boton_teclado("7"), crear_boton_teclado("8"), crear_boton_teclado("9")], alignment=ft.MainAxisAlignment.CENTER, spacing=16),
+            ft.Row([btn_huella, crear_boton_teclado("0"), btn_borrar], alignment=ft.MainAxisAlignment.CENTER, spacing=16),
+        ],
+    )
+
+    # Modal Fail-Safe: Olvido de PIN / Cerrar sesión
+    def confirmar_escape_logout(e):
+        def ejecutar_escape(ev):
+            cerrar_dialogo(page, modal_escape)
+            cerrar_sesion_activa()
+            if on_logout:
+                on_logout()
+
+        modal_escape = ft.AlertDialog(
+            title=ft.Row([ft.Icon(ft.Icons.LOCK_RESET_ROUNDED, color=COLOR_EXPENSE), ft.Text("¿Olvidaste tu PIN?")], spacing=8),
+            content=ft.Text(
+                "Puedes cerrar la sesión activa y volver a ingresar con tus credenciales completas "
+                "(Correo y Contraseña para Dueño, o Código de Negocio para Empleado).\n\n"
+                "¿Deseas cerrar la sesión de esta cuenta?",
+                size=13,
+            ),
+            actions=[
+                ft.TextButton("Cancelar", on_click=lambda _: cerrar_dialogo(page, modal_escape)),
+                ft.FilledButton(
+                    "Cerrar Sesión",
+                    style=ft.ButtonStyle(bgcolor=COLOR_EXPENSE, color=ft.Colors.WHITE),
+                    on_click=ejecutar_escape,
+                ),
+            ],
+        )
+        if hasattr(page, "show_dialog"):
+            page.show_dialog(modal_escape)
+        else:
+            page.open(modal_escape)
+
+    btn_escape = ft.TextButton(
+        content=ft.Row(
+            [
+                ft.Icon(ft.Icons.LOGOUT_ROUNDED, size=16, color=COLOR_TEXT_MUTED),
+                ft.Text("¿Olvidaste tu PIN? Cerrar sesión", size=12, color=COLOR_TEXT_MUTED),
+            ],
+            alignment=ft.MainAxisAlignment.CENTER,
+            spacing=6,
+        ),
+        on_click=confirmar_escape_logout,
+    )
+
+    # Encabezado Neobanco de Bloqueo
+    header_lock = ft.Column(
+        horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+        spacing=6,
+        controls=[
+            ft.Container(
+                width=64,
+                height=64,
+                border_radius=32,
+                bgcolor=ft.Colors.with_opacity(0.12, COLOR_ACCENT),
+                alignment=ft.Alignment(0, 0),
+                content=ft.Icon(ft.Icons.LOCK_ROUNDED, size=32, color=COLOR_ACCENT),
+            ),
+            ft.Container(height=4),
+            ft.Text(nombre_negocio, size=18, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE),
+            ft.Container(
+                content=ft.Text(rol_label, size=10, weight=ft.FontWeight.BOLD, color=badge_color),
+                bgcolor=ft.Colors.with_opacity(0.12, badge_color),
+                padding=ft.Padding.symmetric(horizontal=8, vertical=3),
+                border_radius=ft.BorderRadius.all(6),
+            ),
+        ],
+    )
+
+    tarjeta_bloqueo = ft.Container(
+        width=380,
+        alignment=ft.Alignment(0, 0),
+        content=ft.Column(
+            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+            spacing=16,
+            controls=[
+                ft.Container(height=10),
+                header_lock,
+                ft.Container(height=6),
+                fila_puntos,
+                lbl_mensaje,
+                ft.Container(height=6),
+                teclado_grid,
+                ft.Container(height=10),
+                btn_escape,
+                ft.Container(height=10),
+            ],
+        ),
+    )
+
+    return ft.Container(
+        expand=True,
+        bgcolor=COLOR_BG,
+        padding=ft.Padding.symmetric(horizontal=16, vertical=16),
+        alignment=ft.Alignment(0, 0),
+        content=ft.ListView(
+            expand=True,
+            controls=[
+                ft.Row([tarjeta_bloqueo], alignment=ft.MainAxisAlignment.CENTER),
+            ],
+        ),
+    )

@@ -1084,6 +1084,41 @@ def obtener_empleado_por_nombre(negocio_id: int, nombre: str) -> dict | None:
     conn.close()
 
 
+def obtener_empleado_por_id(empleado_id: int) -> dict | None:
+  """Busca a un empleado por su ID primario."""
+  inicializar_bd()
+  conn = obtener_conexion_bd(row_factory=True)
+  cursor = conn.cursor()
+  try:
+    cursor.execute("SELECT * FROM empleados WHERE id = ?", (empleado_id,))
+    row = cursor.fetchone()
+    return dict(row) if row else None
+  except Exception as e:
+    print(f"⚠️ Error al buscar empleado por ID: {e}")
+    return None
+  finally:
+    conn.close()
+
+
+def actualizar_pin_empleado_db(empleado_id: int, nuevo_pin_hash: str) -> bool:
+  """Actualiza el hash del PIN numérico de un operador/empleado."""
+  inicializar_bd()
+  conn = obtener_conexion_bd()
+  cursor = conn.cursor()
+  try:
+    cursor.execute(
+        "UPDATE empleados SET pin_hash = ? WHERE id = ?",
+        (nuevo_pin_hash, empleado_id),
+    )
+    conn.commit()
+    return True
+  except Exception as e:
+    print(f"⚠️ Error al actualizar PIN de empleado: {e}")
+    return False
+  finally:
+    conn.close()
+
+
 def listar_empleados_negocio(negocio_id: int) -> list[dict]:
   """Retorna la lista de empleados/operadores vinculados a un negocio."""
   inicializar_bd()

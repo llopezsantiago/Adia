@@ -10,6 +10,8 @@ from src.database.database import (
     guardar_sesion_activa_db,
     obtener_sesion_activa_db,
     eliminar_sesion_activa_db,
+    obtener_configuracion,
+    guardar_configuracion,
 )
 
 
@@ -19,6 +21,7 @@ class SessionManager:
     _instancia = None
     _sesion_actual: dict[str, Any] | None = None
     _cargado_desde_bd: bool = False
+    _bloqueada: bool = True
 
     def __new__(cls):
         if cls._instancia is None:
@@ -46,12 +49,63 @@ class SessionManager:
         """Limpia la sesión activa tanto en memoria como en SQLite (Logout)."""
         cls._sesion_actual = None
         cls._cargado_desde_bd = True
+        cls._bloqueada = True
         return eliminar_sesion_activa_db()
 
     @classmethod
     def esta_autenticado(cls) -> bool:
         """Retorna True si hay una sesión válida activa."""
         return cls.obtener_sesion() is not None
+
+    @classmethod
+    def requiere_desbloqueo(cls) -> bool:
+        """Determina si la sesión activa actual requiere validación por App Lock."""
+        if not cls.esta_autenticado():
+            return False
+        return cls.es_bloqueo_habilitado() and cls._bloqueada
+
+    @classmethod
+    def esta_bloqueada(cls) -> bool:
+        """Indica si la app se encuentra en estado bloqueado."""
+        return cls._bloqueada and cls.es_bloqueo_habilitado()
+
+    @classmethod
+    def bloquear(cls) -> None:
+        """Bloquea manualmente la sesión activa."""
+        cls._bloqueada = True
+
+    @classmethod
+    def desbloquear(cls) -> None:
+        """Desbloquea la sesión activa tras validación exitosa."""
+        cls._bloqueada = False
+
+    @classmethod
+    def es_bloqueo_habilitado(cls) -> bool:
+        """Retorna True si la directiva de bloqueo de pantalla está activa en configuración."""
+        return obtener_configuracion("app_lock_habilitado", "0") == "1"
+
+    @classmethod
+    def establecer_bloqueo_habilitado(
+        cls, habilitado: bool, pin_admin: str | None = None
+    ) -> bool:
+        """Activa o desactiva la directiva de bloqueo de pantalla."""
+        ok = guardar_configuracion("app_lock_habilitado", "1" if habilitado else "0")
+        if pin_admin:
+            from src.core.security import hash_pin
+            guardar_configuracion("app_lock_pin_hash", hash_pin(pin_admin.strip()))
+        if not habilitado:
+            cls._bloqueada = False
+        return ok
+
+    @classmethod
+    def es_huella_habilitada(cls) -> bool:
+        """Retorna True si la autenticación biométrica está permitida en este dispositivo."""
+        return obtener_configuracion("app_lock_huella_habilitada", "1") == "1"
+
+    @classmethod
+    def establecer_huella_habilitada(cls, habilitada: bool) -> bool:
+        """Habilita o deshabilita la biometría como acelerador de desbloqueo."""
+        return guardar_configuracion("app_lock_huella_habilitada", "1" if habilitada else "0")
 
     @classmethod
     def es_admin(cls) -> bool:
