@@ -14,12 +14,14 @@ from src.database.database import (
     actualizar_codigo_negocio_db,
     listar_empleados_negocio,
     obtener_empleado_por_nombre,
+    obtener_empleado_por_id,
     crear_empleado_db,
     actualizar_estado_empleado_db,
     eliminar_empleado_db,
     eliminar_sesion_activa_de_empleado_db,
     obtener_resumen_turno_empleado,
 )
+import src.services.cloud_sync_service as cloud_sync
 
 
 def obtener_info_negocio(negocio_id: int) -> dict[str, Any] | None:
@@ -80,6 +82,20 @@ def crear_empleado_manual(
     pin_h = hash_pin(pin_limpio)
     emp_id = crear_empleado_db(negocio_id, nombre_limpio, pin_h)
     if emp_id:
+        # Sincronizar operador con la nube para que esté disponible en otros teléfonos
+        try:
+            info_n = obtener_negocio_por_id(negocio_id)
+            cod = info_n.get("codigo_vinculacion") if info_n else SessionManager.obtener_codigo_negocio()
+            if cod:
+                cloud_sync.sincronizar_empleado_cloud(cod, {
+                    "nombre": nombre_limpio,
+                    "pin_hash": pin_h,
+                    "rol": "EMPLEADO",
+                    "activo": True,
+                })
+        except Exception as e_s:
+            print(f"⚠️ Aviso al sincronizar empleado a la nube: {e_s}")
+
         return True, f"✓ Operador '{nombre_limpio}' registrado con éxito.", {
             "id": emp_id,
             "nombre": nombre_limpio,
@@ -95,6 +111,7 @@ def toggle_estado_empleado(empleado_id: int, activo_actual: bool) -> tuple[bool,
         return False, "⚠️ Solo el Administrador puede cambiar el estado de los operadores."
 
     nuevo_estado = not activo_actual
+    emp_info = obtener_empleado_por_id(empleado_id)
     exito = actualizar_estado_empleado_db(empleado_id, nuevo_estado)
     if exito:
         if not nuevo_estado:
@@ -104,6 +121,16 @@ def toggle_estado_empleado(empleado_id: int, activo_actual: bool) -> tuple[bool,
             s = SessionManager.obtener_sesion()
             if s and s.get("tipo_usuario") == "EMPLEADO" and s.get("usuario_id") == empleado_id:
                 SessionManager.cerrar_sesion()
+
+        # Replicar cambio de estado en la nube para expulsar de inmediato al operador en su teléfono
+        try:
+            if emp_info:
+                info_n = obtener_negocio_por_id(emp_info["negocio_id"])
+                cod = info_n.get("codigo_vinculacion") if info_n else SessionManager.obtener_codigo_negocio()
+                if cod:
+                    cloud_sync.cambiar_estado_empleado_cloud(cod, emp_info["nombre"], nuevo_estado)
+        except Exception as e_s:
+            print(f"⚠️ Aviso al cambiar estado en la nube: {e_s}")
 
         msg = "✓ Operador reactivado exitosamente." if nuevo_estado else "⚠️ Operador suspendido. Acceso revocado de inmediato."
         return True, msg
@@ -115,12 +142,24 @@ def eliminar_empleado(empleado_id: int) -> tuple[bool, str]:
     if not SessionManager.es_admin():
         return False, "⚠️ Solo el Administrador puede eliminar operadores."
 
+    emp_info = obtener_empleado_por_id(empleado_id)
     eliminar_sesion_activa_de_empleado_db(empleado_id)
     exito = eliminar_empleado_db(empleado_id)
     if exito:
         s = SessionManager.obtener_sesion()
         if s and s.get("tipo_usuario") == "EMPLEADO" and s.get("usuario_id") == empleado_id:
             SessionManager.cerrar_sesion()
+
+        # Eliminar también de la nube
+        try:
+            if emp_info:
+                info_n = obtener_negocio_por_id(emp_info["negocio_id"])
+                cod = info_n.get("codigo_vinculacion") if info_n else SessionManager.obtener_codigo_negocio()
+                if cod:
+                    cloud_sync.eliminar_empleado_cloud(cod, emp_info["nombre"])
+        except Exception:
+            pass
+
         return True, "✓ Operador eliminado del sistema."
     return False, "⚠️ Error al eliminar operador de la base de datos."
 

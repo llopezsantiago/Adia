@@ -1,4 +1,115 @@
+# =============================================================================
+# .gitignore para Proyecto Adia (Flet / Flutter / Python Mobile)
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# 1. Compilación de Flet y Flutter (Android / iOS / Desktop)
+# -----------------------------------------------------------------------------
+build/
+.flet/
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+.pub/
+
+# Paquetes y ejecutables compilados móviles
+*.apk
+*.aab
+*.ipa
+*.app
+
+# -----------------------------------------------------------------------------
+# 2. Android y Gradle
+# -----------------------------------------------------------------------------
+.gradle/
+Android/.gradle/
+local.properties
+key.properties
+keystore.properties
+*.keystore
+*.jks
+captures/
+
+# -----------------------------------------------------------------------------
+# 3. Python (Bytecode, Distribución y Entornos Virtuales)
+# -----------------------------------------------------------------------------
 __pycache__/
-*.pyc
-.vscode/
+*.py[cod]
+*$py.class
+*.so
+
+# Entornos virtuales
+venv/
+.venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+
+# Distribución / Empaquetado
+dist/
+*.egg-info/
+.eggs/
+
+# Testing y Cobertura
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+
+# -----------------------------------------------------------------------------
+# 4. Bases de Datos Locales y Temporales
+# -----------------------------------------------------------------------------
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+*.db-wal
+*.db-shm
 transacciones_local.db
+adia_central.db
+
+# -----------------------------------------------------------------------------
+# 5. Variables de Entorno, Claves y Secretos
+# -----------------------------------------------------------------------------
+.env
+.env.local
+.env.*.local
+credentials.json
+service_account.json
+*.pem
+
+# -----------------------------------------------------------------------------
+# 6. IDEs y Editores de Código
+# -----------------------------------------------------------------------------
+.vscode/
+.idea/
+*.iml
+*.swp
+*.swo
+*~
+
+# -----------------------------------------------------------------------------
+# 7. Archivos del Sistema Operativo
+# -----------------------------------------------------------------------------
+# Windows
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# -----------------------------------------------------------------------------
+# 8. Logs y Archivos Temporales de Ejecución
+# -----------------------------------------------------------------------------
+*.log
+logs/
+temp/
+tmp/
+*.tmp

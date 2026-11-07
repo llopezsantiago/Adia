@@ -19,6 +19,7 @@ from src.services.employee_service import (
     toggle_estado_empleado,
     eliminar_empleado,
 )
+import src.services.cloud_sync_service as cloud_sync
 from src.utils.feedback import mostrar_snackbar, cerrar_dialogo
 from src.theme.colors import (
     COLOR_BG,
@@ -40,6 +41,13 @@ def crear_vista_gestion_personal(page: ft.Page, on_volver=None):
     negocio_id = sesion.get("negocio_id", 1)
     info_neg = obtener_info_negocio(negocio_id) or {}
     codigo_actual = info_neg.get("codigo_vinculacion") or sesion.get("codigo_negocio", "ADIA-XXXX")
+
+    # Asegurar publicación del código en la nube para sincronización multi-dispositivo
+    if info_neg and info_neg.get("codigo_vinculacion"):
+        try:
+            cloud_sync.sincronizar_negocio_cloud(info_neg)
+        except Exception:
+            pass
 
     # Controles visuales del Código
     txt_codigo_display = ft.Text(
@@ -63,6 +71,14 @@ def crear_vista_gestion_personal(page: ft.Page, on_volver=None):
             if ok:
                 txt_codigo_display.value = nuevo_c
                 txt_codigo_display.update()
+                try:
+                    cloud_sync.sincronizar_negocio_cloud({
+                        "codigo_vinculacion": nuevo_c,
+                        "nombre_comercio": info_neg.get("nombre_comercio", "Negocio"),
+                        "rif": info_neg.get("rif", ""),
+                    })
+                except Exception:
+                    pass
                 mostrar_snackbar(page, f"✅ Nuevo Código generado: {nuevo_c}", es_exito=True)
             else:
                 mostrar_snackbar(page, nuevo_c, es_exito=False)

@@ -85,6 +85,21 @@ class SessionManager:
                 cls.cerrar_sesion()
                 return False
 
+            # 4. Comprobación de estado en la nube (si el Dueño lo suspendió desde otro teléfono)
+            try:
+                import src.services.cloud_sync_service as cloud_sync
+                cod_neg = sesion.get("codigo_negocio", "")
+                nom_usu = sesion.get("nombre_usuario", "")
+                if cod_neg and nom_usu:
+                    estado_cloud = cloud_sync.verificar_estado_empleado_cloud(cod_neg, nom_usu)
+                    if estado_cloud is False:
+                        from src.database.database import actualizar_estado_empleado_db
+                        actualizar_estado_empleado_db(usuario_id, False)
+                        cls.cerrar_sesion()
+                        return False
+            except Exception:
+                pass
+
         return True
 
     @classmethod

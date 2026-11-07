@@ -32,7 +32,9 @@ from src.database.database import (
     actualizar_pin_empleado_db,
     guardar_configuracion,
     obtener_configuracion,
+    actualizar_estado_empleado_db,
 )
+import src.services.cloud_sync_service as cloud_sync
 
 
 def validar_email(email: str) -> bool:
@@ -119,7 +121,19 @@ def registrar_dueno(
     guardar_configuracion("nombre_negocio", nombre_c)
     guardar_configuracion("rif_negocio", rif_limpio)
 
-    # 3. Establecer sesión activa inmediata
+    # 3. Sincronizar negocio en la nube para disponibilidad multi-dispositivo
+    try:
+        cloud_sync.sincronizar_negocio_cloud({
+            "codigo_vinculacion": codigo_negocio,
+            "nombre_comercio": nombre_c,
+            "rif": rif_limpio,
+            "direccion": direccion.strip(),
+            "telefono": telefono.strip(),
+        })
+    except Exception as e_s:
+        print(f"⚠️ Aviso al sincronizar negocio a la nube: {e_s}")
+
+    # 4. Establecer sesión activa inmediata
     token = generar_token_sesion()
     sesion = {
         "token_sesion": token,
@@ -162,6 +176,17 @@ def login_dueno(email: str, password: str) -> tuple[bool, str, dict[str, Any] | 
     guardar_configuracion("nombre_negocio", admin.get("nombre_comercio", "Negocio"))
     guardar_configuracion("rif_negocio", admin.get("rif", "J-00000000-0"))
 
+    # Sincronizar negocio en la nube para disponibilidad multi-dispositivo
+    try:
+        if admin.get("codigo_vinculacion"):
+            cloud_sync.sincronizar_negocio_cloud({
+                "codigo_vinculacion": admin.get("codigo_vinculacion", ""),
+                "nombre_comercio": admin.get("nombre_comercio", "Negocio"),
+                "rif": admin.get("rif", ""),
+            })
+    except Exception:
+        pass
+
     token = generar_token_sesion()
     sesion = {
         "token_sesion": token,
@@ -198,12 +223,46 @@ def vincular_o_login_empleado(
     if not validar_pin(pin_limpio):
         return False, "⚠️ El PIN debe constar exactamente de 4 dígitos numéricos.", None
 
-    # 1. Validar existencia del negocio
+    # 1. Validar existencia del negocio (Local SQLite + Cloud Multi-Dispositivo)
     negocio = obtener_negocio_por_codigo(cod_limpio)
+    if not negocio:
+        # Resolver desde la nube si la empresa fue creada en otro teléfono
+        negocio_cloud = cloud_sync.buscar_negocio_cloud(cod_limpio)
+        if negocio_cloud:
+            crear_negocio_db(
+                nombre_comercio=negocio_cloud.get("nombre_comercio", "Negocio"),
+                rif=negocio_cloud.get("rif", "J-00000000-0"),
+                codigo_vinculacion=cod_limpio,
+                direccion=negocio_cloud.get("direccion", ""),
+                telefono=negocio_cloud.get("telefono", ""),
+            )
+            negocio = obtener_negocio_por_codigo(cod_limpio)
+
     if not negocio:
         return False, "⚠️ El código de negocio no existe. Verifique con su supervisor.", None
 
     negocio_id = negocio["id"]
+
+    # Sincronizar operadores registrados en la nube por el supervisor/dueño
+    try:
+        ops_cloud = cloud_sync.obtener_empleados_cloud(cod_limpio)
+        for op_c in ops_cloud:
+            nom_c = str(op_c.get("nombre", "")).strip()
+            pin_h_c = str(op_c.get("pin_hash", "")).strip()
+            act_c = bool(op_c.get("activo", True))
+            if nom_c:
+                existente = obtener_empleado_por_nombre(negocio_id, nom_c)
+                if not existente:
+                    crear_empleado_db(negocio_id, nom_c, pin_h_c)
+                    if not act_c:
+                        emp_n = obtener_empleado_por_nombre(negocio_id, nom_c)
+                        if emp_n:
+                            actualizar_estado_empleado_db(emp_n["id"], False)
+                else:
+                    if bool(existente.get("activo", 1)) != act_c:
+                        actualizar_estado_empleado_db(existente["id"], act_c)
+    except Exception as e_s:
+        print(f"⚠️ Aviso al sincronizar operadores de la nube: {e_s}")
 
     # 2. Búsqueda inteligente y normalizada de operadores en este negocio
     nombre_norm = normalizar_texto(nombre_limpio)
@@ -256,6 +315,18 @@ def vincular_o_login_empleado(
         emp_id = crear_empleado_db(negocio_id, nombre_limpio, pin_h)
         if not emp_id:
             return False, "⚠️ Error al registrar operador en la base de datos.", None
+
+        # Sincronizar nuevo operador con la nube para que el Dueño lo vea en su teléfono
+        try:
+            cloud_sync.sincronizar_empleado_cloud(cod_limpio, {
+                "nombre": nombre_limpio,
+                "pin_hash": pin_h,
+                "rol": "EMPLEADO",
+                "activo": True,
+            })
+        except Exception:
+            pass
+
         mensaje = f"✓ Operador '{nombre_limpio}' vinculado exitosamente a '{negocio['nombre_comercio']}'."
         nombre_final = nombre_limpio
 
