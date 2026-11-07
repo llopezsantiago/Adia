@@ -1143,7 +1143,7 @@ def listar_empleados_negocio(negocio_id: int) -> list[dict]:
 
 
 def actualizar_estado_empleado_db(empleado_id: int, activo: bool) -> bool:
-  """Activa o desactiva el acceso de un operador."""
+  """Activa o desactiva el acceso de un operador. Si se suspende, invalida inmediatamente su sesión activa."""
   inicializar_bd()
   conn = obtener_conexion_bd()
   cursor = conn.cursor()
@@ -1152,6 +1152,11 @@ def actualizar_estado_empleado_db(empleado_id: int, activo: bool) -> bool:
         "UPDATE empleados SET activo = ? WHERE id = ?",
         (1 if activo else 0, empleado_id),
     )
+    if not activo:
+      cursor.execute(
+          "DELETE FROM sesion_activa WHERE tipo_usuario = 'EMPLEADO' AND usuario_id = ?",
+          (empleado_id,),
+      )
     conn.commit()
     return True
   except Exception as e:
@@ -1161,12 +1166,35 @@ def actualizar_estado_empleado_db(empleado_id: int, activo: bool) -> bool:
     conn.close()
 
 
-def eliminar_empleado_db(empleado_id: int) -> bool:
-  """Elimina permanentemente a un empleado."""
+def eliminar_sesion_activa_de_empleado_db(empleado_id: int) -> bool:
+  """Purga de la base de datos cualquier sesión activa perteneciente a un operador específico."""
   inicializar_bd()
   conn = obtener_conexion_bd()
   cursor = conn.cursor()
   try:
+    cursor.execute(
+        "DELETE FROM sesion_activa WHERE tipo_usuario = 'EMPLEADO' AND usuario_id = ?",
+        (empleado_id,),
+    )
+    conn.commit()
+    return True
+  except Exception as e:
+    print(f"⚠️ Error al purgar sesión activa de empleado: {e}")
+    return False
+  finally:
+    conn.close()
+
+
+def eliminar_empleado_db(empleado_id: int) -> bool:
+  """Elimina permanentemente a un empleado y sus sesiones activas."""
+  inicializar_bd()
+  conn = obtener_conexion_bd()
+  cursor = conn.cursor()
+  try:
+    cursor.execute(
+        "DELETE FROM sesion_activa WHERE tipo_usuario = 'EMPLEADO' AND usuario_id = ?",
+        (empleado_id,),
+    )
     cursor.execute("DELETE FROM empleados WHERE id = ?", (empleado_id,))
     conn.commit()
     return True

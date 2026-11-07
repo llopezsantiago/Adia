@@ -104,6 +104,15 @@ def crear_vista_app_lock(page: ft.Page, on_unlock=None, on_logout=None):
                 p.border = ft.Border.all(2, COLOR_EXPENSE)
             lbl_mensaje.color = COLOR_EXPENSE
 
+            # Si el operador fue suspendido o la sesión ya no es válida, expulsar de inmediato a la pantalla de login
+            if not SessionManager.esta_autenticado() or "suspendid" in msg.lower() or "inactiv" in msg.lower():
+                lbl_mensaje.value = msg
+                refrescar_puntos()
+                await asyncio.sleep(1.2)
+                if on_logout:
+                    on_logout()
+                return
+
             if intentos_fallidos >= 5:
                 bloqueado_temporal = True
                 lbl_mensaje.value = "⚠️ Demasiados intentos. Espera 10 segundos..."
@@ -269,13 +278,12 @@ def crear_vista_app_lock(page: ft.Page, on_unlock=None, on_logout=None):
     )
 
     tarjeta_bloqueo = ft.Container(
-        width=380,
         alignment=ft.Alignment(0, 0),
         content=ft.Column(
             horizontal_alignment=ft.CrossAxisAlignment.CENTER,
             spacing=16,
             controls=[
-                ft.Container(height=10),
+                ft.Container(height=8),
                 header_lock,
                 ft.Container(height=6),
                 fila_puntos,
@@ -289,15 +297,23 @@ def crear_vista_app_lock(page: ft.Page, on_unlock=None, on_logout=None):
         ),
     )
 
+    fila_responsiva_bloqueo = ft.ResponsiveRow(
+        alignment=ft.MainAxisAlignment.CENTER,
+        controls=[
+            ft.Container(
+                col={"xs": 12, "sm": 10, "md": 8, "lg": 6, "xl": 4},
+                content=tarjeta_bloqueo,
+            )
+        ],
+    )
+
     return ft.Container(
         expand=True,
         bgcolor=COLOR_BG,
-        padding=ft.Padding.symmetric(horizontal=16, vertical=16),
+        padding=ft.Padding.symmetric(horizontal=16, vertical=12),
         alignment=ft.Alignment(0, 0),
         content=ft.ListView(
             expand=True,
-            controls=[
-                ft.Row([tarjeta_bloqueo], alignment=ft.MainAxisAlignment.CENTER),
-            ],
+            controls=[fila_responsiva_bloqueo],
         ),
     )

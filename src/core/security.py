@@ -85,3 +85,13 @@ def generar_codigo_negocio(prefijo: str = "ADIA", longitud_aleatoria: int = 4) -
 def generar_token_sesion() -> str:
     """Genera un token seguro y único de sesión local (32 bytes urlsafe)."""
     return secrets.token_urlsafe(32)
+
+
+def normalizar_texto(texto: str) -> str:
+    """Elimina acentos, diacríticos, espacios duplicados y convierte a minúsculas para matching tolerante."""
+    import unicodedata
+    if not texto:
+        return ""
+    t = unicodedata.normalize("NFKD", str(texto).strip().lower())
+    return "".join(c for c in t if not unicodedata.combining(c))
+

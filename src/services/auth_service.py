@@ -14,6 +14,7 @@ from src.core.security import (
     verify_pin,
     generar_codigo_negocio,
     generar_token_sesion,
+    normalizar_texto,
 )
 from src.core.session import SessionManager
 from src.database.database import (
@@ -24,6 +25,7 @@ from src.database.database import (
     obtener_admin_por_email,
     crear_empleado_db,
     obtener_empleado_por_nombre,
+    listar_empleados_negocio,
     actualizar_ultimo_acceso_admin_db,
     actualizar_ultimo_acceso_empleado_db,
     obtener_empleado_por_id,
@@ -203,19 +205,51 @@ def vincular_o_login_empleado(
 
     negocio_id = negocio["id"]
 
-    # 2. Verificar si el empleado ya está registrado en este negocio
-    empleado = obtener_empleado_por_nombre(negocio_id, nombre_limpio)
+    # 2. Búsqueda inteligente y normalizada de operadores en este negocio
+    nombre_norm = normalizar_texto(nombre_limpio)
+    todos_operadores = listar_empleados_negocio(negocio_id)
+
+    matched_op = None
+
+    # Coincidencia 1: Nombre idéntico normalizado (ej: 'emmily lopez' == 'Emmily López')
+    for op in todos_operadores:
+        if normalizar_texto(op.get("nombre", "")) == nombre_norm:
+            matched_op = op
+            break
+
+    # Coincidencia 2: Subconjunto de palabras o tokens (ej: 'Emmily' coincide con 'emmily lopez')
+    if not matched_op:
+        palabras_in = [p for p in nombre_norm.split() if len(p) >= 2]
+        for op in todos_operadores:
+            op_norm = normalizar_texto(op.get("nombre", ""))
+            palabras_op = op_norm.split()
+            if palabras_in and all(p in palabras_op or any(p in w for w in palabras_op) for p in palabras_in):
+                matched_op = op
+                break
+
+    # Cargar datos completos con hash de seguridad
+    empleado = obtener_empleado_por_id(matched_op["id"]) if matched_op else None
+
+    # Coincidencia 3: Si no coincidió por nombre, verificar si el PIN numérico pertenece a un operador del negocio
+    if not empleado:
+        for op in todos_operadores:
+            op_full = obtener_empleado_por_id(op["id"])
+            if op_full and verify_pin(pin_limpio, op_full.get("pin_hash", "")):
+                empleado = op_full
+                break
 
     if empleado:
-        if not empleado.get("activo", 1):
-            return False, "⚠️ Este operador está desactivado. Contacte a la administración.", None
+        # ¡VERIFICACIÓN CRÍTICA DE SUSPENSIÓN!
+        if not bool(empleado.get("activo", 1)):
+            return False, f"⚠️ El operador '{empleado.get('nombre')}' está SUSPENDIDO por la administración. No puede iniciar sesión.", None
 
         if not verify_pin(pin_limpio, empleado["pin_hash"]):
             return False, "⚠️ PIN de acceso incorrecto para este operador.", None
 
         emp_id = empleado["id"]
+        nombre_final = empleado.get("nombre")
         actualizar_ultimo_acceso_empleado_db(emp_id)
-        mensaje = f"✓ Turno iniciado con éxito. Bienvenido, {nombre_limpio}."
+        mensaje = f"✓ Turno iniciado con éxito. Bienvenido, {nombre_final}."
     else:
         # Nuevo empleado auto-vinculado con el Código de Negocio
         pin_h = hash_pin(pin_limpio)
@@ -223,6 +257,7 @@ def vincular_o_login_empleado(
         if not emp_id:
             return False, "⚠️ Error al registrar operador en la base de datos.", None
         mensaje = f"✓ Operador '{nombre_limpio}' vinculado exitosamente a '{negocio['nombre_comercio']}'."
+        nombre_final = nombre_limpio
 
     # 3. Registrar sesión activa
     token = generar_token_sesion()
@@ -231,8 +266,8 @@ def vincular_o_login_empleado(
         "tipo_usuario": "EMPLEADO",
         "usuario_id": emp_id,
         "negocio_id": negocio_id,
-        "nombre_usuario": nombre_limpio,
-        "email_o_alias": f"PIN-{nombre_limpio[:10]}",
+        "nombre_usuario": nombre_final,
+        "email_o_alias": f"PIN-{nombre_final[:10]}",
         "codigo_negocio": negocio["codigo_vinculacion"],
         "nombre_negocio": negocio["nombre_comercio"],
         "rol": "EMPLEADO",
@@ -263,9 +298,11 @@ def validar_pin_desbloqueo(pin: str) -> tuple[bool, str]:
         emp_id = sesion.get("usuario_id")
         emp = obtener_empleado_por_id(emp_id)
         if not emp:
+            SessionManager.cerrar_sesion()
             return False, "⚠️ Operador no encontrado en el sistema."
-        if not emp.get("activo", 1):
-            return False, "⚠️ Este operador se encuentra inactivo."
+        if not bool(emp.get("activo", 1)):
+            SessionManager.cerrar_sesion()
+            return False, "⚠️ Tu cuenta de operador se encuentra SUSPENDIDA por la administración."
         if not verify_pin(pin_limpio, emp["pin_hash"]):
             return False, "⚠️ PIN de operador incorrecto."
 
@@ -281,6 +318,9 @@ def validar_pin_desbloqueo(pin: str) -> tuple[bool, str]:
     else:
         # Si no tiene un PIN específico asignado al App Lock, registrarlo
         guardar_configuracion("app_lock_pin_hash", hash_pin(pin_limpio))
+
+    SessionManager.desbloquear()
+    return True, "✓ Acceso concedido."
 
     SessionManager.desbloquear()
     return True, "✓ Acceso concedido."

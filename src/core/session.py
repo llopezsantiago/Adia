@@ -12,6 +12,7 @@ from src.database.database import (
     eliminar_sesion_activa_db,
     obtener_configuracion,
     guardar_configuracion,
+    obtener_empleado_por_id,
 )
 
 
@@ -51,6 +52,40 @@ class SessionManager:
         cls._cargado_desde_bd = True
         cls._bloqueada = True
         return eliminar_sesion_activa_db()
+
+    @classmethod
+    def validar_sesion_vigente(cls) -> bool:
+        """Verifica en SQLite si la sesión activa actual sigue siendo válida y no ha sido suspendida.
+
+        Si el operador fue suspendido o eliminado, purga la sesión de memoria y base de datos,
+        retornando False para forzar la expulsión inmediata.
+        """
+        sesion = cls.obtener_sesion()
+        if not sesion:
+            return False
+
+        # 1. Comprobar que el registro de sesión sigue existiendo en SQLite
+        sesion_db = obtener_sesion_activa_db()
+        if not sesion_db:
+            cls.cerrar_sesion()
+            return False
+
+        # 2. Si el token no coincide, la sesión fue invalidada por otra acción
+        if sesion_db.get("token_sesion") != sesion.get("token_sesion"):
+            cls.cerrar_sesion()
+            return False
+
+        tipo = sesion.get("tipo_usuario", sesion.get("rol", "ADMIN"))
+        usuario_id = sesion.get("usuario_id")
+
+        # 3. Si es operador/empleado, verificar su estado en la tabla 'empleados'
+        if tipo == "EMPLEADO":
+            emp = obtener_empleado_por_id(usuario_id)
+            if not emp or not bool(emp.get("activo", 1)):
+                cls.cerrar_sesion()
+                return False
+
+        return True
 
     @classmethod
     def esta_autenticado(cls) -> bool:

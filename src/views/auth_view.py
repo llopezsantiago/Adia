@@ -240,6 +240,25 @@ def crear_vista_auth(page: ft.Page, on_login_success=None):
         on_click=procesar_login_empleado,
     )
 
+    txt_sub_login = ft.Text("Iniciar Sesión", size=12, weight=ft.FontWeight.W_600, no_wrap=True)
+    btn_sub_login = ft.TextButton(
+        content=txt_sub_login,
+        style=ft.ButtonStyle(
+            padding=ft.Padding.symmetric(horizontal=4, vertical=6),
+            shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(10)),
+        ),
+        on_click=lambda _: cambiar_modo_dueno("LOGIN"),
+    )
+    txt_sub_reg = ft.Text("Registrar Empresa", size=12, weight=ft.FontWeight.W_600, no_wrap=True)
+    btn_sub_reg = ft.TextButton(
+        content=txt_sub_reg,
+        style=ft.ButtonStyle(
+            padding=ft.Padding.symmetric(horizontal=4, vertical=6),
+            shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(10)),
+        ),
+        on_click=lambda _: cambiar_modo_dueno("REGISTER"),
+    )
+
     def cambiar_modo_dueno(nuevo_modo: str):
         nonlocal modo_dueno
         modo_dueno = nuevo_modo
@@ -248,11 +267,15 @@ def crear_vista_auth(page: ft.Page, on_login_success=None):
     def actualizar_formulario():
         if rol_seleccionado == 0:
             # Vista Dueño de Negocio
-            btn_sub_login.style.bgcolor = ft.Colors.with_opacity(0.18, COLOR_ACCENT) if modo_dueno == "LOGIN" else ft.Colors.TRANSPARENT
-            btn_sub_login.style.color = COLOR_ACCENT if modo_dueno == "LOGIN" else COLOR_TEXT_MUTED
+            is_login = modo_dueno == "LOGIN"
+            btn_sub_login.style.bgcolor = ft.Colors.with_opacity(0.18, COLOR_ACCENT) if is_login else ft.Colors.TRANSPARENT
+            btn_sub_login.style.color = COLOR_ACCENT if is_login else COLOR_TEXT_MUTED
+            txt_sub_login.color = COLOR_ACCENT if is_login else COLOR_TEXT_MUTED
 
-            btn_sub_reg.style.bgcolor = ft.Colors.with_opacity(0.18, COLOR_ACCENT) if modo_dueno == "REGISTER" else ft.Colors.TRANSPARENT
-            btn_sub_reg.style.color = COLOR_ACCENT if modo_dueno == "REGISTER" else COLOR_TEXT_MUTED
+            is_reg = modo_dueno == "REGISTER"
+            btn_sub_reg.style.bgcolor = ft.Colors.with_opacity(0.18, COLOR_ACCENT) if is_reg else ft.Colors.TRANSPARENT
+            btn_sub_reg.style.color = COLOR_ACCENT if is_reg else COLOR_TEXT_MUTED
+            txt_sub_reg.color = COLOR_ACCENT if is_reg else COLOR_TEXT_MUTED
 
             sub_selector = ft.Container(
                 bgcolor=COLOR_SURFACE,
@@ -260,7 +283,7 @@ def crear_vista_auth(page: ft.Page, on_login_success=None):
                 padding=ft.Padding.all(4),
                 border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
                 content=ft.Row(
-                    spacing=6,
+                    spacing=4,
                     controls=[
                         ft.Container(expand=True, content=btn_sub_login),
                         ft.Container(expand=True, content=btn_sub_reg),
@@ -344,17 +367,6 @@ def crear_vista_auth(page: ft.Page, on_login_success=None):
         except Exception:
             pass
 
-    btn_sub_login = ft.TextButton(
-        "Iniciar Sesión",
-        style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(10))),
-        on_click=lambda _: cambiar_modo_dueno("LOGIN"),
-    )
-    btn_sub_reg = ft.TextButton(
-        "Registrar Empresa",
-        style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(10))),
-        on_click=lambda _: cambiar_modo_dueno("REGISTER"),
-    )
-
     def seleccionar_rol(nuevo_rol: int):
         nonlocal rol_seleccionado
         rol_seleccionado = nuevo_rol
@@ -379,39 +391,39 @@ def crear_vista_auth(page: ft.Page, on_login_success=None):
             pass
         actualizar_formulario()
 
-    # Controles visuales Selector de Rol Superior
-    icono_dueno = ft.Icon(ft.Icons.ADMIN_PANEL_SETTINGS_ROUNDED, color=COLOR_ACCENT, size=20)
-    texto_dueno = ft.Text("Soy Dueño", size=12, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE)
+    # Controles visuales Selector de Rol Superior (Adaptables a pantallas estrechas)
+    icono_dueno = ft.Icon(ft.Icons.ADMIN_PANEL_SETTINGS_ROUNDED, color=COLOR_ACCENT, size=18)
+    texto_dueno = ft.Text("Soy Dueño", size=12, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE, no_wrap=True)
     tab_dueno = ft.Container(
         expand=True,
         bgcolor=ft.Colors.with_opacity(0.18, COLOR_ACCENT),
         border=ft.Border.all(1.5, COLOR_ACCENT),
         border_radius=ft.BorderRadius.all(14),
-        padding=ft.Padding.symmetric(vertical=12, horizontal=8),
+        padding=ft.Padding.symmetric(vertical=10, horizontal=6),
         alignment=ft.Alignment(0, 0),
         ink=True,
         on_click=lambda _: seleccionar_rol(0),
         content=ft.Row(
             alignment=ft.MainAxisAlignment.CENTER,
-            spacing=8,
+            spacing=6,
             controls=[icono_dueno, texto_dueno],
         ),
     )
 
-    icono_empleado = ft.Icon(ft.Icons.POINT_OF_SALE_ROUNDED, color=COLOR_TEXT_MUTED, size=20)
-    texto_empleado = ft.Text("Soy Operador", size=12, color=COLOR_TEXT_MUTED)
+    icono_empleado = ft.Icon(ft.Icons.POINT_OF_SALE_ROUNDED, color=COLOR_TEXT_MUTED, size=18)
+    texto_empleado = ft.Text("Soy Operador", size=12, color=COLOR_TEXT_MUTED, no_wrap=True)
     tab_empleado = ft.Container(
         expand=True,
         bgcolor=COLOR_SURFACE,
         border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
         border_radius=ft.BorderRadius.all(14),
-        padding=ft.Padding.symmetric(vertical=12, horizontal=8),
+        padding=ft.Padding.symmetric(vertical=10, horizontal=6),
         alignment=ft.Alignment(0, 0),
         ink=True,
         on_click=lambda _: seleccionar_rol(1),
         content=ft.Row(
             alignment=ft.MainAxisAlignment.CENTER,
-            spacing=8,
+            spacing=6,
             controls=[icono_empleado, texto_empleado],
         ),
     )
@@ -444,16 +456,15 @@ def crear_vista_auth(page: ft.Page, on_login_success=None):
     actualizar_formulario()
 
     tarjeta_auth = ft.Container(
-        width=400,
         alignment=ft.Alignment(0, 0),
         content=ft.Column(
             horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-            spacing=18,
+            spacing=16,
             controls=[
-                ft.Container(height=10),
+                ft.Container(height=8),
                 header_app,
                 ft.Row(
-                    spacing=12,
+                    spacing=8,
                     controls=[tab_dueno, tab_empleado],
                 ),
                 contenedor_formulario,
@@ -462,15 +473,23 @@ def crear_vista_auth(page: ft.Page, on_login_success=None):
         ),
     )
 
+    fila_responsiva = ft.ResponsiveRow(
+        alignment=ft.MainAxisAlignment.CENTER,
+        controls=[
+            ft.Container(
+                col={"xs": 12, "sm": 10, "md": 8, "lg": 6, "xl": 4},
+                content=tarjeta_auth,
+            )
+        ],
+    )
+
     return ft.Container(
         expand=True,
         bgcolor=COLOR_BG,
-        padding=ft.Padding.symmetric(horizontal=16, vertical=16),
+        padding=ft.Padding.symmetric(horizontal=16, vertical=12),
         alignment=ft.Alignment(0, 0),
         content=ft.ListView(
             expand=True,
-            controls=[
-                ft.Row([tarjeta_auth], alignment=ft.MainAxisAlignment.CENTER),
-            ],
+            controls=[fila_responsiva],
         ),
     )

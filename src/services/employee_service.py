@@ -17,6 +17,7 @@ from src.database.database import (
     crear_empleado_db,
     actualizar_estado_empleado_db,
     eliminar_empleado_db,
+    eliminar_sesion_activa_de_empleado_db,
     obtener_resumen_turno_empleado,
 )
 
@@ -89,25 +90,37 @@ def crear_empleado_manual(
 
 
 def toggle_estado_empleado(empleado_id: int, activo_actual: bool) -> tuple[bool, str]:
-    """Suspende o reactiva a un operador."""
+    """Suspende o reactiva a un operador. Si se suspende, cierra de inmediato cualquier sesión activa."""
     if not SessionManager.es_admin():
         return False, "⚠️ Solo el Administrador puede cambiar el estado de los operadores."
 
     nuevo_estado = not activo_actual
     exito = actualizar_estado_empleado_db(empleado_id, nuevo_estado)
     if exito:
-        msg = "✓ Operador activado." if nuevo_estado else "⚠️ Operador suspendido temporalmente."
+        if not nuevo_estado:
+            # 1. Eliminar sesión activa de este empleado en SQLite
+            eliminar_sesion_activa_de_empleado_db(empleado_id)
+            # 2. Si la sesión en memoria local pertenecía a este operador, cerrarla
+            s = SessionManager.obtener_sesion()
+            if s and s.get("tipo_usuario") == "EMPLEADO" and s.get("usuario_id") == empleado_id:
+                SessionManager.cerrar_sesion()
+
+        msg = "✓ Operador reactivado exitosamente." if nuevo_estado else "⚠️ Operador suspendido. Acceso revocado de inmediato."
         return True, msg
     return False, "⚠️ No se pudo actualizar el estado del operador."
 
 
 def eliminar_empleado(empleado_id: int) -> tuple[bool, str]:
-    """Elimina permanentemente el registro de un empleado."""
+    """Elimina permanentemente el registro de un empleado y purga sus sesiones."""
     if not SessionManager.es_admin():
         return False, "⚠️ Solo el Administrador puede eliminar operadores."
 
+    eliminar_sesion_activa_de_empleado_db(empleado_id)
     exito = eliminar_empleado_db(empleado_id)
     if exito:
+        s = SessionManager.obtener_sesion()
+        if s and s.get("tipo_usuario") == "EMPLEADO" and s.get("usuario_id") == empleado_id:
+            SessionManager.cerrar_sesion()
         return True, "✓ Operador eliminado del sistema."
     return False, "⚠️ Error al eliminar operador de la base de datos."
 

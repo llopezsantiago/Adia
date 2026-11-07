@@ -281,6 +281,9 @@ def crear_formulario_registro(
         return "Otros / Pago Móvil"
 
     async def abrir_selector(e):
+        if SessionManager.es_empleado() and not SessionManager.validar_sesion_vigente():
+            mostrar_snackbar(page, "⚠️ Tu cuenta de operador se encuentra suspendida.", es_exito=False)
+            return
         try:
             res = await file_picker.pick_files(
                 file_type=ft.FilePickerFileType.CUSTOM,
@@ -346,6 +349,9 @@ def crear_formulario_registro(
 
     # --- GUARDAR TRANSACCIÓN CON SOPORTE MULTIDIVISA ---
     def confirmar_guardar(e):
+        if SessionManager.es_empleado() and not SessionManager.validar_sesion_vigente():
+            mostrar_snackbar(page, "⚠️ Tu cuenta de operador se encuentra suspendida.", es_exito=False)
+            return
         try:
             ref_val = str(txt_referencia.value or "").strip()
             monto_bs_num = limpiar_monto(txt_monto_bs.value)

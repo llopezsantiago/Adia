@@ -1,3 +1,4 @@
+import asyncio
 import flet as ft
 from src.database.database import inicializar_bd
 from src.core.session import SessionManager
@@ -52,9 +53,16 @@ def main(page: ft.Page):
     page.bgcolor = COLOR_BG
     page.padding = 0
 
-    page.window.width = 412
-    page.window.height = 890
-    page.window.resizable = True
+    # Adaptabilidad responsiva de ventana: en desktop permite redimensionar libremente;
+    # en dispositivos móviles se adapta de forma 100% fluida a la pantalla nativa.
+    try:
+        if hasattr(page, "window"):
+            page.window.resizable = True
+            if not (hasattr(page, "platform") and page.platform in [ft.PagePlatform.ANDROID, ft.PagePlatform.IOS]):
+                page.window.width = 412
+                page.window.height = 890
+    except Exception:
+        pass
 
     # Instancia de FilePicker (Service control en Flet 1.0+)
     file_picker = ft.FilePicker()
@@ -130,8 +138,41 @@ def main(page: ft.Page):
         else:
             page.open(modal_logout)
 
+    def mostrar_modal_sesion_suspendida():
+        SessionManager.cerrar_sesion()
+        dlg_susp = ft.AlertDialog(
+            title=ft.Row(
+                [ft.Icon(ft.Icons.BLOCK_ROUNDED, color=COLOR_EXPENSE), ft.Text("Acceso Suspendido")],
+                spacing=8,
+            ),
+            content=ft.Text(
+                "Tu cuenta de operador ha sido suspendida por el Administrador del negocio.\n\n"
+                "La sesión activa se cerrará de inmediato.",
+                size=13,
+            ),
+            actions=[
+                ft.FilledButton(
+                    "Entendido",
+                    style=ft.ButtonStyle(bgcolor=COLOR_EXPENSE, color=ft.Colors.WHITE),
+                    on_click=lambda _: (cerrar_dialogo(page, dlg_susp), montar_interfaz()),
+                ),
+            ],
+            barrier_dismissible=False,
+        )
+        if hasattr(page, "show_dialog"):
+            page.show_dialog(dlg_susp)
+        else:
+            page.open(dlg_susp)
+        page.update()
+
     # Función de navegación centralizada con UI Guard para RBAC
     def ir_a_pestana(indice: int):
+        # Si es empleado, verificar primero que su cuenta no haya sido suspendida
+        if SessionManager.es_empleado():
+            if not SessionManager.validar_sesion_vigente():
+                mostrar_modal_sesion_suspendida()
+                return
+
         es_empleado = SessionManager.es_empleado()
 
         # UI Guard: Si es operador/empleado, bloquear acceso a configuración de negocio, personal y conciliación
@@ -282,15 +323,17 @@ def main(page: ft.Page):
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 controls=[
                     ft.Row(
+                        expand=True,
                         spacing=8,
                         vertical_alignment=ft.CrossAxisAlignment.CENTER,
                         controls=[
                             ft.Icon(ft.Icons.WALLET, color=COLOR_ACCENT, size=24),
                             ft.Column(
+                                expand=True,
                                 spacing=1,
                                 controls=[
                                     ft.Text("ADIA", size=15, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE),
-                                    ft.Text(nombre_negocio[:20], size=10, color=COLOR_TEXT_MUTED),
+                                    ft.Text(nombre_negocio[:22], size=10, color=COLOR_TEXT_MUTED, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
                                 ],
                             ),
                             badge_rol,
@@ -308,8 +351,9 @@ def main(page: ft.Page):
     def montar_interfaz():
         page.controls.clear()
 
-        if not SessionManager.esta_autenticado():
-            # Usuario no autenticado: Renderizar Onboarding / Auth View sin barras de navegación
+        # Validar vigencia de la sesión: si un empleado fue suspendido o eliminado, forzar login
+        if not SessionManager.esta_autenticado() or not SessionManager.validar_sesion_vigente():
+            SessionManager.cerrar_sesion()
             page.add(
                 ft.SafeArea(
                     expand=True,
@@ -353,7 +397,30 @@ def main(page: ft.Page):
 
         page.update()
 
-    # Iniciar la aplicación evaluando sesión persistida
+    # Vigilante en segundo plano para expulsión en tiempo real ante suspensión
+    _vigilante_iniciado = False
+
+    def iniciar_vigilante_sesion():
+        nonlocal _vigilante_iniciado
+        if _vigilante_iniciado:
+            return
+        _vigilante_iniciado = True
+
+        async def _bucle_vigilancia():
+            while True:
+                try:
+                    await asyncio.sleep(2.5)
+                    if SessionManager.esta_autenticado() and SessionManager.es_empleado():
+                        if not SessionManager.validar_sesion_vigente():
+                            mostrar_modal_sesion_suspendida()
+                except Exception:
+                    pass
+
+        if hasattr(page, "run_task"):
+            page.run_task(_bucle_vigilancia)
+
+    # Iniciar la vigilancia reactiva y evaluar sesión persistida
+    iniciar_vigilante_sesion()
     montar_interfaz()
 
 
