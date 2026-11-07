@@ -419,6 +419,19 @@ def cambiar_pin_empleado(
 
     nuevo_hash = hash_pin(pin_nue_limpio)
     if actualizar_pin_empleado_db(empleado_id, nuevo_hash):
+        # Replicar el nuevo PIN en la nube para disponibilidad multi-dispositivo
+        try:
+            info_n = obtener_negocio_por_id(emp["negocio_id"])
+            cod = info_n.get("codigo_vinculacion") if info_n else SessionManager.obtener_codigo_negocio()
+            if cod:
+                cloud_sync.sincronizar_empleado_cloud(cod, {
+                    "nombre": emp["nombre"],
+                    "pin_hash": nuevo_hash,
+                    "rol": emp.get("rol", "EMPLEADO"),
+                    "activo": bool(emp.get("activo", 1)),
+                })
+        except Exception as e_p:
+            print(f"⚠️ Aviso al actualizar PIN en la nube: {e_p}")
         return True, "✅ PIN de operador actualizado correctamente."
     return False, "⚠️ Error al guardar el nuevo PIN en la base de datos."
 

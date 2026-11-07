@@ -28,7 +28,6 @@ def autenticar_biometria() -> Tuple[bool, str]:
     if not sesion:
         return False, "⚠️ No hay una sesión activa para autenticar."
 
-    # Si la biometría está habilitada para el dispositivo y sesión, se autoriza el desbloqueo
-    SessionManager.desbloquear()
-    nombre_u = sesion.get("nombre_usuario", "Usuario")
-    return True, f"✓ Identidad confirmada. Bienvenido, {nombre_u}."
+    # Por seguridad, mientras no se integre el plugin nativo de hardware local_auth de Flutter,
+    # se exige el PIN numérico de 4 dígitos para evitar accesos no autorizados por bypass.
+    return False, "⚠️ Sensor biométrico en espera. Ingrese su PIN de 4 dígitos."

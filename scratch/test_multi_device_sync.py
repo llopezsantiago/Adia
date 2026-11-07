@@ -38,6 +38,7 @@ def test_multi_dispositivo_simulado():
     # --- SIMULACIÓN DE NUBE (Mock en memoria para verificar lógica cliente-servidor) ---
     almacen_cloud_negocios = {}
     almacen_cloud_empleados = {}
+    almacen_cloud_transacciones = {}
 
     def mock_sincronizar_negocio(datos):
         cod = datos["codigo_vinculacion"].strip().upper()
@@ -74,6 +75,16 @@ def test_multi_dispositivo_simulado():
                 return bool(e["activo"])
         return None
 
+    def mock_sincronizar_transaccion(t):
+        cod = t.get("codigo_negocio", "").strip().upper()
+        if cod not in almacen_cloud_transacciones:
+            almacen_cloud_transacciones[cod] = []
+        almacen_cloud_transacciones[cod].append(dict(t))
+        return True
+
+    def mock_obtener_transacciones(cod, limite=300):
+        return almacen_cloud_transacciones.get(cod.strip().upper(), [])
+
     # Inyectar mocks en cloud_sync
     cloud_sync.sincronizar_negocio_cloud = mock_sincronizar_negocio
     cloud_sync.buscar_negocio_cloud = mock_buscar_negocio
@@ -81,6 +92,8 @@ def test_multi_dispositivo_simulado():
     cloud_sync.obtener_empleados_cloud = mock_obtener_empleados
     cloud_sync.cambiar_estado_empleado_cloud = mock_cambiar_estado
     cloud_sync.verificar_estado_empleado_cloud = mock_verificar_estado
+    cloud_sync.sincronizar_transaccion_cloud = mock_sincronizar_transaccion
+    cloud_sync.obtener_transacciones_cloud = mock_obtener_transacciones
 
     # =========================================================================
     # PASO 1: TELÉFONO 1 (iPhone de Dueño) crea Negocio y Operador
@@ -171,6 +184,76 @@ def test_multi_dispositivo_simulado():
     assert ok_reintent is False, "El operador suspendido no debió poder entrar"
     assert "suspendido" in msg_reintent.lower()
     print(f"✓ Re-login rechazado con advertencia de suspensión: {msg_reintent}")
+
+    # =========================================================================
+    # PASO 6: REACTIVACIÓN Y REGISTRO DE TRANSACCIÓN POR OPERADOR
+    # =========================================================================
+    print("\n--- PASO 6: TELÉFONO 1 REACTIVA AL OPERADOR Y ÉSTE REGISTRA VENTA ---")
+    cloud_sync.cambiar_estado_empleado_cloud(codigo_negocio, nombre_operador, True)
+    ok_relogin, _, sesion_activa_op = vincular_o_login_empleado(codigo_negocio, nombre_operador, pin_operador)
+    assert ok_relogin is True
+    SessionManager.guardar_sesion(sesion_activa_op)
+
+    # Operador guarda una venta en Teléfono 2
+    from src.database.database import (
+        guardar_transaccion,
+        obtener_transacciones_turno,
+        obtener_resumen_turno_empleado,
+        obtener_todas_las_transacciones,
+        sincronizar_transacciones_remotas_a_local,
+    )
+    ok_tx, msg_tx = guardar_transaccion({
+        "fecha": "2026-11-07",
+        "referencia": "REF-998877",
+        "monto_bs": 1500.50,
+        "monto_usd": 27.28,
+        "banco": "Banco de Venezuela",
+        "tipo": "Ingreso",
+        "categoria": "Ventas / Facturación",
+        "negocio_id": neg_local_2["id"],
+        "creado_por_id": emp_local_2["id"],
+        "creado_por_rol": "EMPLEADO",
+        "codigo_negocio": codigo_negocio,
+    })
+    assert ok_tx is True
+    print(f"✓ Operador registró comprobante en Teléfono 2: {msg_tx}")
+
+    # Verificar que el operador solo ve sus propios movimientos de turno
+    tx_turno = obtener_transacciones_turno(emp_local_2["id"], negocio_id=neg_local_2["id"])
+    assert len(tx_turno) == 1
+    assert tx_turno[0]["referencia"] == "REF-998877"
+    resumen_op = obtener_resumen_turno_empleado(emp_local_2["id"], negocio_id=neg_local_2["id"])
+    assert resumen_op["total_comprobantes"] == 1
+    assert abs(resumen_op["total_bs"] - 1500.50) < 0.01
+    print("✓ Teléfono 2: 'Mi Turno' muestra exclusivamente sus propios comprobantes aislados del Dueño.")
+
+    # Verificar que la transacción se subió a la nube
+    assert codigo_negocio in almacen_cloud_transacciones
+    assert len(almacen_cloud_transacciones[codigo_negocio]) == 1
+    print("✓ Transacción se subió exitosamente a la nube.")
+
+    # =========================================================================
+    # PASO 7: TELÉFONO 1 (Dueño) sincroniza y visualiza la venta del empleado
+    # =========================================================================
+    print("\n--- PASO 7: TELÉFONO 1 (Dueño) SINCRONIZA Y VISUALIZA LA VENTA ---")
+    SessionManager.cerrar_sesion()
+    # Simular que en Teléfono 1 (Dueño) la transacción del empleado aún no estaba en su SQLite
+    conn = obtener_conexion_bd()
+    c = conn.cursor()
+    c.execute("DELETE FROM transacciones WHERE referencia = 'REF-998877'")
+    conn.commit()
+    conn.close()
+
+    # El Dueño en Teléfono 1 entra a su pantalla de Movimientos
+    SessionManager.guardar_sesion({"rol": "ADMIN", "negocio_id": neg_local_2["id"], "codigo_negocio": codigo_negocio})
+    nuevas_descargadas = sincronizar_transacciones_remotas_a_local(neg_local_2["id"], codigo_negocio)
+    assert nuevas_descargadas == 1
+    print(f"✓ Teléfono 1 (Dueño) sincronizó {nuevas_descargadas} transacción(es) desde la nube.")
+
+    txs_dueno = obtener_todas_las_transacciones(neg_local_2["id"])
+    refs_dueno = [t["referencia"] for t in txs_dueno]
+    assert "REF-998877" in refs_dueno
+    print("✓ Teléfono 1 (Dueño) ahora ve la venta registrada por el cajero en tiempo real.")
 
     print("\n🎉 ¡TODAS LAS PRUEBAS DE SINCRONIZACIÓN MULTI-DISPOSITIVO PASARON CON ÉXITO! 🎉")
 

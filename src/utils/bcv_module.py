@@ -42,7 +42,7 @@ def obtener_tasas_bcv_cache() -> tuple[float, float]:
     return usd, eur
 
   # Valores de respaldo estáticos de seguridad
-  return 893.22, 999.77
+  return 56.50, 61.20
 
 
 def actualizar_tasas_bcv_red() -> tuple[float, float]:
@@ -70,7 +70,7 @@ def actualizar_tasas_bcv_red() -> tuple[float, float]:
     ctx.verify_mode = ssl.CERT_NONE
 
     with urllib.request.urlopen(req, timeout=4, context=ctx) as response:
-      html_content = response.read().decode("utf-8")
+      html_content = response.read().decode("utf-8", errors="replace")
 
       # Buscar Dólar (USD)
       match_dolar = re.search(

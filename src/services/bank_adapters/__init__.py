@@ -1,14 +1,18 @@
 # src/services/bank_adapters/__init__.py
 from .banesco_adapter import BanescoAdapter
 from .base_adapter import BaseBankAdapter
+from .bdv_adapter import BDVAdapter
 from .bnc_adapter import BNCAdapter
+from .generic_adapter import GenericBankAdapter
 from .mercantil_adapter import MercantilAdapter
 
-# Registro de adaptadores disponibles
+# Registro de adaptadores disponibles en orden de prioridad
 ADAPTADORES: list[BaseBankAdapter] = [
     MercantilAdapter(),
     BNCAdapter(),
     BanescoAdapter(),
+    BDVAdapter(),
+    GenericBankAdapter(),
 ]
 
 
@@ -39,6 +43,9 @@ def procesar_extracto_con_adaptador(
         adaptador_seleccionado = adp
         break
       elif "banesco" in hint_lower and "banesco" in nombre_clase:
+        adaptador_seleccionado = adp
+        break
+      elif ("venezuela" in hint_lower or "bdv" in hint_lower) and "bdv" in nombre_clase:
         adaptador_seleccionado = adp
         break
 

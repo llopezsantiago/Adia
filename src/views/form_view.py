@@ -41,8 +41,8 @@ def crear_formulario_registro(
     # 1. Obtención de tasas oficiales BCV (desde caché local SQLite para evitar freeze de inicio 0ms)
     tasa_usd_real, tasa_eur_real = obtener_tasas_bcv_cache()
     tasas = {
-        "USD": tasa_usd_real if tasa_usd_real > 0 else 893.22,
-        "EUR": tasa_eur_real if tasa_eur_real > 0 else 999.77,
+        "USD": tasa_usd_real if tasa_usd_real > 0 else 56.50,
+        "EUR": tasa_eur_real if tasa_eur_real > 0 else 61.20,
     }
     tasa_activa = {"moneda": "USD", "valor": tasas["USD"]}
 
@@ -290,8 +290,9 @@ def crear_formulario_registro(
                 allowed_extensions=["png", "jpg", "jpeg"],
             )
 
-            if res and isinstance(res, list) and len(res) > 0:
-                archivo = res[0]
+            archivos = res if isinstance(res, list) else getattr(res, "files", [])
+            if archivos and len(archivos) > 0:
+                archivo = archivos[0]
                 ruta_archivo = getattr(archivo, "path", str(archivo))
 
                 if ruta_archivo:

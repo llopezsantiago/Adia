@@ -96,18 +96,28 @@ def evaluar_coincidencia_candidato(
   return False
 
 
-def ejecutar_conciliacion_completa(banco_filtro: str = None) -> dict:
+def ejecutar_conciliacion_completa(banco_filtro: str = None, negocio_id: int | None = None) -> dict:
   """Motor de conciliación en cascada optimizado O(N + M) indexado por importe monetario."""
   inicializar_bd()
   conn = obtener_conexion_bd(row_factory=True)
   cursor = conn.cursor()
 
   try:
-    cursor.execute("""
+    from src.core.session import SessionManager
+    if negocio_id is None:
+      negocio_id = SessionManager.obtener_negocio_id()
+
+    query_t = """
       SELECT * FROM transacciones
       WHERE tipo = 'Ingreso' AND (estado_conciliacion != 'CONCILIADO' OR estado_conciliacion IS NULL)
-      ORDER BY fecha ASC, id ASC
-    """)
+    """
+    params_t = []
+    if negocio_id is not None:
+      query_t += " AND (negocio_id = ? OR negocio_id IS NULL)"
+      params_t.append(negocio_id)
+    query_t += " ORDER BY fecha ASC, id ASC"
+
+    cursor.execute(query_t, params_t)
     transacciones = [dict(r) for r in cursor.fetchall()]
 
     query_banco = (
@@ -115,6 +125,9 @@ def ejecutar_conciliacion_completa(banco_filtro: str = None) -> dict:
         " NULL) AND tipo = 'CREDITO'"
     )
     params_banco = []
+    if negocio_id is not None:
+      query_banco += " AND (negocio_id = ? OR negocio_id IS NULL)"
+      params_banco.append(negocio_id)
     if banco_filtro and banco_filtro not in [
         "Autodetectar",
         "Todos",

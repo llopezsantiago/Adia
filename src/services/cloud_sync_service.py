@@ -94,7 +94,7 @@ def buscar_negocio_cloud(codigo: str) -> dict[str, Any] | None:
     # 1. Intentar en Supabase
     try:
         r = requests.get(
-            f"{SUPABASE_URL}/rest/v1/negocios?codigo_vinculacion=eq.{cod}&select=*",
+            f"{SUPABASE_URL}/rest/v1/negocios?codigo_vinculacion=ilike.{cod}&select=*",
             headers=_HEADERS_SUPABASE,
             timeout=_TIMEOUT_SYNC,
         )
@@ -184,7 +184,7 @@ def obtener_empleados_cloud(codigo_negocio: str) -> list[dict[str, Any]]:
     # 1. Intentar en Supabase
     try:
         r = requests.get(
-            f"{SUPABASE_URL}/rest/v1/empleados?codigo_negocio=eq.{cod}&select=*",
+            f"{SUPABASE_URL}/rest/v1/empleados?codigo_negocio=ilike.{cod}&select=*",
             headers=_HEADERS_SUPABASE,
             timeout=_TIMEOUT_SYNC,
         )
@@ -216,10 +216,10 @@ def cambiar_estado_empleado_cloud(codigo_negocio: str, nombre_empleado: str, act
     cod = str(codigo_negocio).strip().upper()
     nom = str(nombre_empleado).strip()
 
-    # 1. Intentar en Supabase
+    # 1. Intentar en Supabase (case-insensitive con ilike)
     try:
         r = requests.patch(
-            f"{SUPABASE_URL}/rest/v1/empleados?codigo_negocio=eq.{cod}&nombre=eq.{nom}",
+            f"{SUPABASE_URL}/rest/v1/empleados?codigo_negocio=ilike.{cod}&nombre=ilike.{nom}",
             headers=_HEADERS_SUPABASE,
             json={"activo": activo},
             timeout=_TIMEOUT_SYNC,
@@ -251,10 +251,10 @@ def eliminar_empleado_cloud(codigo_negocio: str, nombre_empleado: str) -> bool:
     cod = str(codigo_negocio).strip().upper()
     nom = str(nombre_empleado).strip()
 
-    # 1. Intentar en Supabase
+    # 1. Intentar en Supabase (case-insensitive con ilike)
     try:
         r = requests.delete(
-            f"{SUPABASE_URL}/rest/v1/empleados?codigo_negocio=eq.{cod}&nombre=eq.{nom}",
+            f"{SUPABASE_URL}/rest/v1/empleados?codigo_negocio=ilike.{cod}&nombre=ilike.{nom}",
             headers=_HEADERS_SUPABASE,
             timeout=_TIMEOUT_SYNC,
         )
@@ -293,10 +293,10 @@ def verificar_estado_empleado_cloud(codigo_negocio: str, nombre_empleado: str) -
     if not cod or not nom:
         return None
 
-    # 1. Intentar en Supabase
+    # 1. Intentar en Supabase (case-insensitive con ilike para evitar fallos por mayúsculas/minúsculas)
     try:
         r = requests.get(
-            f"{SUPABASE_URL}/rest/v1/empleados?codigo_negocio=eq.{cod}&nombre=eq.{nom}&select=activo",
+            f"{SUPABASE_URL}/rest/v1/empleados?codigo_negocio=ilike.{cod}&nombre=ilike.{nom}&select=activo",
             headers=_HEADERS_SUPABASE,
             timeout=2.5,
         )
@@ -323,3 +323,100 @@ def verificar_estado_empleado_cloud(codigo_negocio: str, nombre_empleado: str) -
             pass
 
     return None
+
+
+# ==========================================
+# GESTIÓN Y SINCRONIZACIÓN DE TRANSACCIONES
+# ==========================================
+
+def sincronizar_transaccion_cloud(trans_data: dict[str, Any]) -> bool:
+    """Sincroniza una transacción o comprobante registrado a la nube para que el Dueño lo vea en su teléfono."""
+    cod = str(trans_data.get("codigo_negocio", "")).strip().upper()
+    ref = str(trans_data.get("referencia", "")).strip()
+    banco = str(trans_data.get("banco", "Banco de Venezuela")).strip()
+
+    if not cod or not ref:
+        return False
+
+    payload = {
+        "codigo_negocio": cod,
+        "fecha": str(trans_data.get("fecha", "")),
+        "referencia": ref,
+        "referencia_sufijo": str(trans_data.get("referencia_sufijo", "")),
+        "origen": str(trans_data.get("origen", "No especificado")),
+        "monto_bs": float(trans_data.get("monto_bs", 0.0)),
+        "monto_usd": float(trans_data.get("monto_usd", 0.0)),
+        "moneda": str(trans_data.get("moneda", "USD")),
+        "banco": banco,
+        "tipo": str(trans_data.get("tipo", "Ingreso")),
+        "categoria": str(trans_data.get("categoria", "General")),
+        "descripcion": str(trans_data.get("descripcion", "")),
+        "estado_conciliacion": str(trans_data.get("estado_conciliacion", "PENDIENTE")),
+        "creado_por_nombre": str(trans_data.get("creado_por_nombre", "")),
+        "creado_por_rol": str(trans_data.get("creado_por_rol", "EMPLEADO")),
+    }
+
+    # 1. Intentar en Supabase
+    try:
+        r = requests.post(
+            f"{SUPABASE_URL}/rest/v1/transacciones",
+            headers=_HEADERS_SUPABASE,
+            json=payload,
+            timeout=_TIMEOUT_SYNC,
+        )
+        if r.status_code in (200, 201, 204):
+            return True
+    except Exception:
+        pass
+
+    # 2. Fallback a servidor PC
+    tunel_url = _obtener_base_url_tunel()
+    if tunel_url:
+        try:
+            r = requests.post(
+                f"{tunel_url}/api/transaccion/sincronizar",
+                json=payload,
+                timeout=_TIMEOUT_SYNC,
+            )
+            if r.status_code in (200, 201):
+                return True
+        except Exception:
+            pass
+
+    return False
+
+
+def obtener_transacciones_cloud(codigo_negocio: str, limite: int = 300) -> list[dict[str, Any]]:
+    """Descarga las transacciones registradas en la nube para el negocio (operadores + dueño)."""
+    cod = str(codigo_negocio).strip().upper()
+    if not cod:
+        return []
+
+    # 1. Intentar en Supabase
+    try:
+        r = requests.get(
+            f"{SUPABASE_URL}/rest/v1/transacciones?codigo_negocio=ilike.{cod}&order=id.desc&limit={limite}",
+            headers=_HEADERS_SUPABASE,
+            timeout=5.0,
+        )
+        if r.status_code == 200:
+            return r.json() or []
+    except Exception:
+        pass
+
+    # 2. Fallback a servidor PC
+    tunel_url = _obtener_base_url_tunel()
+    if tunel_url:
+        try:
+            r = requests.get(
+                f"{tunel_url}/api/transacciones/listar/{cod}?limit={limite}",
+                timeout=5.0,
+            )
+            if r.status_code == 200:
+                res = r.json()
+                if res.get("exito"):
+                    return res.get("transacciones", [])
+        except Exception:
+            pass
+
+    return []

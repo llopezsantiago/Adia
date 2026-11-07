@@ -151,6 +151,10 @@ def inicializar_bd(forzar: bool = False):
       cursor.execute(
           "ALTER TABLE movimientos_banco ADD COLUMN es_comision INTEGER DEFAULT 0"
       )
+    if "negocio_id" not in cols_mb:
+      cursor.execute(
+          "ALTER TABLE movimientos_banco ADD COLUMN negocio_id INTEGER DEFAULT NULL"
+      )
 
     # Migraciones para tabla transacciones
     cursor.execute("PRAGMA table_info(transacciones)")
@@ -372,16 +376,22 @@ def guardar_transaccion(datos: dict) -> tuple[bool, str]:
       and ref_ingresada not in ["0", "-", "N/A", "S/R", "000000000000000"]
   )
 
+  negocio_id = datos.get("negocio_id")
+  creado_por_id = datos.get("creado_por_id")
+  creado_por_rol = str(datos.get("creado_por_rol", "ADMIN")).strip().upper()
+  fecha_reg = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
   conn = obtener_conexion_bd()
   cursor = conn.cursor()
   try:
     if es_ref_significativa:
-      # Si tiene dígitos significativos, verificar si ya fue registrada para el mismo banco
-      # o si coincide exactamente en referencia, monto y fecha
+      # Si tiene dígitos significativos, verificar si ya fue registrada para el mismo banco y negocio
+      # o si coincide exactamente en referencia, monto, fecha y negocio
       cursor.execute(
           """SELECT id FROM transacciones 
-             WHERE referencia = ? AND (banco = ? OR (abs(monto_bs - ?) < 0.001 AND fecha = ?))""",
-          (ref_ingresada, banco, monto_bs, fecha),
+             WHERE referencia = ? AND (banco = ? OR (abs(monto_bs - ?) < 0.001 AND fecha = ?))
+             AND (negocio_id = ? OR negocio_id IS NULL)""",
+          (ref_ingresada, banco, monto_bs, fecha, negocio_id),
       )
       if cursor.fetchone():
         return (
@@ -390,22 +400,18 @@ def guardar_transaccion(datos: dict) -> tuple[bool, str]:
             " previamente para este comprobante.",
         )
     else:
-      # Para referencias genéricas (efectivo, ceros), evitar duplicados por colisión de concepto, fecha y monto
+      # Para referencias genéricas (efectivo, ceros), evitar duplicados por colisión de concepto, fecha, monto y negocio
       cursor.execute(
           """SELECT id FROM transacciones 
-             WHERE abs(monto_bs - ?) < 0.001 AND fecha = ? AND descripcion = ? AND tipo = ?""",
-          (monto_bs, fecha, descripcion, tipo),
+             WHERE abs(monto_bs - ?) < 0.001 AND fecha = ? AND descripcion = ? AND tipo = ?
+             AND (negocio_id = ? OR negocio_id IS NULL)""",
+          (monto_bs, fecha, descripcion, tipo, negocio_id),
       )
       if cursor.fetchone():
         return (
             False,
             f"⚠️ ¡Rechazado! Ya existe un registro de {tipo} por Bs. {monto_bs:,.2f} en fecha {fecha} con la misma descripción.",
         )
-
-    negocio_id = datos.get("negocio_id")
-    creado_por_id = datos.get("creado_por_id")
-    creado_por_rol = str(datos.get("creado_por_rol", "ADMIN")).strip().upper()
-    fecha_reg = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     cursor.execute(
         """
@@ -434,6 +440,39 @@ def guardar_transaccion(datos: dict) -> tuple[bool, str]:
         ),
     )
     conn.commit()
+
+    # Replicar inmediatamente a la nube para que el Dueño u otros dispositivos la vean en tiempo real
+    try:
+      import src.services.cloud_sync_service as cloud_sync
+      from src.core.session import SessionManager
+      sesion = SessionManager.obtener_sesion() or {}
+      codigo_negocio = datos.get("codigo_negocio") or sesion.get("codigo_negocio")
+      if not codigo_negocio and negocio_id:
+        info_n = obtener_negocio_por_id(negocio_id)
+        if info_n:
+          codigo_negocio = info_n.get("codigo_vinculacion")
+      if codigo_negocio:
+        cloud_payload = {
+            "codigo_negocio": codigo_negocio,
+            "fecha": fecha,
+            "referencia": ref_ingresada,
+            "referencia_sufijo": sufijo,
+            "origen": origen,
+            "monto_bs": monto_bs,
+            "monto_usd": monto_usd,
+            "moneda": moneda,
+            "banco": banco,
+            "tipo": tipo,
+            "categoria": categoria,
+            "descripcion": descripcion,
+            "estado_conciliacion": "PENDIENTE",
+            "creado_por_nombre": sesion.get("nombre_usuario", "Operador"),
+            "creado_por_rol": creado_por_rol,
+        }
+        cloud_sync.sincronizar_transaccion_cloud(cloud_payload)
+    except Exception as e_cloud:
+      print(f"⚠️ Aviso al sincronizar transacción con la nube: {e_cloud}")
+
     return True, "✅ Transacción guardada con éxito."
   except Exception as e:
     conn.rollback()
@@ -1205,36 +1244,31 @@ def eliminar_empleado_db(empleado_id: int) -> bool:
     conn.close()
 
 
-def obtener_resumen_turno_empleado(empleado_id: int, fecha: str | None = None) -> dict:
-  """Calcula las métricas de turno para un operador. Si se especifica fecha, filtra por comprobante o registro."""
+def obtener_resumen_turno_empleado(
+    empleado_id: int, fecha: str | None = None, negocio_id: int | None = None
+) -> dict:
+  """Calcula las métricas de turno exclusivamente para un operador (aislado de los registros de Administradores)."""
   inicializar_bd()
   conn = obtener_conexion_bd(row_factory=True)
   cursor = conn.cursor()
   try:
+    sql = """
+        SELECT
+            COUNT(*) as total_comprobantes,
+            COALESCE(SUM(monto_bs), 0.0) as total_bs,
+            COALESCE(SUM(monto_usd), 0.0) as total_usd
+        FROM transacciones
+        WHERE creado_por_id = ? AND creado_por_rol = 'EMPLEADO'
+    """
+    params = [empleado_id]
+    if negocio_id is not None:
+      sql += " AND negocio_id = ?"
+      params.append(negocio_id)
     if fecha:
-      cursor.execute(
-          """
-          SELECT
-              COUNT(*) as total_comprobantes,
-              COALESCE(SUM(monto_bs), 0.0) as total_bs,
-              COALESCE(SUM(monto_usd), 0.0) as total_usd
-          FROM transacciones
-          WHERE creado_por_id = ? AND (fecha LIKE ? OR fecha_registro LIKE ?)
-          """,
-          (empleado_id, f"{fecha}%", f"{fecha}%"),
-      )
-    else:
-      cursor.execute(
-          """
-          SELECT
-              COUNT(*) as total_comprobantes,
-              COALESCE(SUM(monto_bs), 0.0) as total_bs,
-              COALESCE(SUM(monto_usd), 0.0) as total_usd
-          FROM transacciones
-          WHERE creado_por_id = ?
-          """,
-          (empleado_id,),
-      )
+      sql += " AND (fecha LIKE ? OR fecha_registro LIKE ?)"
+      params.extend([f"{fecha}%", f"{fecha}%"])
+
+    cursor.execute(sql, params)
     row = cursor.fetchone()
     return dict(row) if row else {"total_comprobantes": 0, "total_bs": 0.0, "total_usd": 0.0}
   except Exception as e:
@@ -1244,34 +1278,98 @@ def obtener_resumen_turno_empleado(empleado_id: int, fecha: str | None = None) -
     conn.close()
 
 
-def obtener_transacciones_turno(empleado_id: int, fecha: str | None = None) -> list[dict]:
-  """Obtiene las transacciones registradas por el operador. Si se especifica fecha, filtra por comprobante o registro."""
+def obtener_transacciones_turno(
+    empleado_id: int, fecha: str | None = None, negocio_id: int | None = None
+) -> list[dict]:
+  """Obtiene las transacciones registradas exclusivamente por el operador en su turno (aislado del Dueño)."""
   inicializar_bd()
   conn = obtener_conexion_bd(row_factory=True)
   cursor = conn.cursor()
   try:
+    sql = """
+        SELECT * FROM transacciones
+        WHERE creado_por_id = ? AND creado_por_rol = 'EMPLEADO'
+    """
+    params = [empleado_id]
+    if negocio_id is not None:
+      sql += " AND negocio_id = ?"
+      params.append(negocio_id)
     if fecha:
-      cursor.execute(
-          """
-          SELECT * FROM transacciones
-          WHERE creado_por_id = ? AND (fecha LIKE ? OR fecha_registro LIKE ?)
-          ORDER BY id DESC
-          """,
-          (empleado_id, f"{fecha}%", f"{fecha}%"),
-      )
-    else:
-      cursor.execute(
-          """
-          SELECT * FROM transacciones
-          WHERE creado_por_id = ?
-          ORDER BY id DESC
-          """,
-          (empleado_id,),
-      )
+      sql += " AND (fecha LIKE ? OR fecha_registro LIKE ?)"
+      params.extend([f"{fecha}%", f"{fecha}%"])
+
+    sql += " ORDER BY id DESC"
+    cursor.execute(sql, params)
     return [dict(r) for r in cursor.fetchall()]
   except Exception as e:
     print(f"⚠️ Error al consultar transacciones de turno: {e}")
     return []
   finally:
     conn.close()
+
+
+def sincronizar_transacciones_remotas_a_local(negocio_id: int, codigo_negocio: str) -> int:
+  """Descarga las transacciones del negocio desde la nube y las fusiona en el SQLite local.
+  Retorna la cantidad de transacciones nuevas sincronizadas.
+  """
+  if not codigo_negocio:
+    return 0
+  import src.services.cloud_sync_service as cloud_sync
+
+  try:
+    remotas = cloud_sync.obtener_transacciones_cloud(codigo_negocio)
+    if not remotas:
+      return 0
+
+    inicializar_bd()
+    conn = obtener_conexion_bd(row_factory=True)
+    cursor = conn.cursor()
+    insertadas = 0
+
+    for t in remotas:
+      ref = str(t.get("referencia", "")).strip()
+      banco = str(t.get("banco", "Banco de Venezuela")).strip()
+      if not ref:
+        continue
+
+      cursor.execute(
+          "SELECT id FROM transacciones WHERE referencia = ? AND banco = ? AND (negocio_id = ? OR negocio_id IS NULL)",
+          (ref, banco, negocio_id),
+      )
+      if not cursor.fetchone():
+        cursor.execute(
+            """
+            INSERT INTO transacciones (
+                fecha, referencia, referencia_sufijo, origen, monto_bs, monto_usd,
+                banco, tipo, categoria, moneda, descripcion, estado_conciliacion,
+                negocio_id, creado_por_id, creado_por_rol, fecha_registro
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+            """,
+            (
+                t.get("fecha", ""),
+                ref,
+                t.get("referencia_sufijo", ""),
+                t.get("origen", "No especificado"),
+                float(t.get("monto_bs", 0.0)),
+                float(t.get("monto_usd", 0.0)),
+                banco,
+                t.get("tipo", "Ingreso"),
+                t.get("categoria", "General"),
+                t.get("moneda", "USD"),
+                t.get("descripcion", ""),
+                t.get("estado_conciliacion", "PENDIENTE"),
+                negocio_id,
+                t.get("creado_por_rol", "EMPLEADO"),
+                t.get("fecha_registro", t.get("fecha", "")),
+            ),
+        )
+        insertadas += 1
+
+    if insertadas > 0:
+      conn.commit()
+    conn.close()
+    return insertadas
+  except Exception as e:
+    print(f"⚠️ Aviso al sincronizar transacciones remotas: {e}")
+    return 0
 

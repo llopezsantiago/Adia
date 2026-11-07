@@ -109,15 +109,19 @@ def crear_vista_negocio(
         )
 
         def guardar_clave(ev):
-            if clave_actual_db and txt_old.value != clave_actual_db:
-                mostrar_snackbar(page, "⚠️ La clave actual es incorrecta", es_exito=False)
-                return
+            if clave_actual_db:
+                from src.core.security import verify_password
+                valido = (txt_old.value == clave_actual_db) if "$" not in clave_actual_db else verify_password(txt_old.value, clave_actual_db)
+                if not valido:
+                    mostrar_snackbar(page, "⚠️ La clave actual es incorrecta", es_exito=False)
+                    return
 
             if not txt_new.value or len(txt_new.value) < 4:
                 mostrar_snackbar(page, "⚠️ La nueva clave debe tener al menos 4 caracteres", es_exito=False)
                 return
 
-            guardar_configuracion("clave_caja", txt_new.value)
+            from src.core.security import hash_password
+            guardar_configuracion("clave_caja", hash_password(txt_new.value))
             cerrar_dialogo(page, modal_clave)
             mostrar_snackbar(page, "✅ Clave de seguridad actualizada correctamente", es_exito=True)
 

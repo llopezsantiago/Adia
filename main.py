@@ -140,30 +140,12 @@ def main(page: ft.Page):
 
     def mostrar_modal_sesion_suspendida():
         SessionManager.cerrar_sesion()
-        dlg_susp = ft.AlertDialog(
-            title=ft.Row(
-                [ft.Icon(ft.Icons.BLOCK_ROUNDED, color=COLOR_EXPENSE), ft.Text("Acceso Suspendido")],
-                spacing=8,
-            ),
-            content=ft.Text(
-                "Tu cuenta de operador ha sido suspendida por el Administrador del negocio.\n\n"
-                "La sesión activa se cerrará de inmediato.",
-                size=13,
-            ),
-            actions=[
-                ft.FilledButton(
-                    "Entendido",
-                    style=ft.ButtonStyle(bgcolor=COLOR_EXPENSE, color=ft.Colors.WHITE),
-                    on_click=lambda _: (cerrar_dialogo(page, dlg_susp), montar_interfaz()),
-                ),
-            ],
-            barrier_dismissible=False,
+        montar_interfaz()
+        mostrar_snackbar(
+            page,
+            "⚠️ Tu cuenta de operador fue suspendida por la administración. Sesión cerrada.",
+            es_exito=False,
         )
-        if hasattr(page, "show_dialog"):
-            page.show_dialog(dlg_susp)
-        else:
-            page.open(dlg_susp)
-        page.update()
 
     # Función de navegación centralizada con UI Guard para RBAC
     def ir_a_pestana(indice: int):
@@ -409,9 +391,11 @@ def main(page: ft.Page):
         async def _bucle_vigilancia():
             while True:
                 try:
-                    await asyncio.sleep(2.5)
+                    await asyncio.sleep(4.0)
                     if SessionManager.esta_autenticado() and SessionManager.es_empleado():
-                        if not SessionManager.validar_sesion_vigente():
+                        # Ejecutado en hilo secundario para evitar congelar el event loop y la interfaz
+                        vigente = await asyncio.to_thread(SessionManager.validar_sesion_vigente)
+                        if not vigente:
                             mostrar_modal_sesion_suspendida()
                 except Exception:
                     pass

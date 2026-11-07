@@ -6,6 +6,7 @@ from src.database.database import (
     obtener_todas_las_transacciones,
     obtener_transacciones_turno,
     obtener_resumen_turno_empleado,
+    sincronizar_transacciones_remotas_a_local,
     limpiar_monto,
 )
 from src.components.kpi_card import MobileKPICard
@@ -34,13 +35,15 @@ def crear_vista_dashboard(
     es_empleado = SessionManager.es_empleado()
     sesion = SessionManager.obtener_sesion() or {}
     emp_id = sesion.get("usuario_id", 0)
+    negocio_id = sesion.get("negocio_id", 1)
+    codigo_negocio = sesion.get("codigo_negocio", "")
     nombre_usuario = sesion.get("nombre_usuario", "Usuario")
     fecha_hoy = datetime.now().strftime("%Y-%m-%d")
 
     if es_empleado:
-        # Métricas y comprobantes del operador actual
-        todas_las_transacciones = obtener_transacciones_turno(emp_id)
-        resumen_turno = obtener_resumen_turno_empleado(emp_id)
+        # Métricas y comprobantes del operador actual aislados por rol y negocio
+        todas_las_transacciones = obtener_transacciones_turno(emp_id, negocio_id=negocio_id)
+        resumen_turno = obtener_resumen_turno_empleado(emp_id, negocio_id=negocio_id)
 
         card_ingresos = MobileKPICard(
             "Comprobantes",
@@ -64,8 +67,15 @@ def crear_vista_dashboard(
             COLOR_INCOME,
         )
     else:
+        # Sincronizar en segundo plano comprobantes registrados por empleados en la nube para que el Dueño los vea
+        if codigo_negocio:
+            try:
+                sincronizar_transacciones_remotas_a_local(negocio_id, codigo_negocio)
+            except Exception:
+                pass
+
         # Métricas globales para el Administrador / Dueño
-        todas_las_transacciones = obtener_todas_las_transacciones(sesion.get("negocio_id"))
+        todas_las_transacciones = obtener_todas_las_transacciones(negocio_id)
 
         total_ingresos_bs = sum(
             limpiar_monto(t.get("monto_bs", 0))
