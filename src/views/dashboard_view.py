@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime
 import flet as ft
 from src.core.session import SessionManager
@@ -67,14 +68,7 @@ def crear_vista_dashboard(
             COLOR_INCOME,
         )
     else:
-        # Sincronizar en segundo plano comprobantes registrados por empleados en la nube para que el Dueño los vea
-        if codigo_negocio:
-            try:
-                sincronizar_transacciones_remotas_a_local(negocio_id, codigo_negocio)
-            except Exception:
-                pass
-
-        # Métricas globales para el Administrador / Dueño
+        # Métricas globales para el Administrador / Dueño (Carga instantánea Local-First: 0ms)
         todas_las_transacciones = obtener_todas_las_transacciones(negocio_id)
 
         total_ingresos_bs = sum(
@@ -537,6 +531,84 @@ def crear_vista_dashboard(
         ft.Row([dropdown_filtro_tipo, dropdown_filtro_banco], spacing=8),
     ])
 
+    # Botón de refresco manual y sincronización en segundo plano (0 ms de lag)
+    if not es_empleado and codigo_negocio:
+        async def ejecutar_refresco_manual(e):
+            btn_refrescar_sync.icon = ft.Icons.HOURGLASS_EMPTY
+            btn_refrescar_sync.update()
+            try:
+                nuevos = await asyncio.to_thread(
+                    sincronizar_transacciones_remotas_a_local, negocio_id, codigo_negocio
+                )
+                nonlocal todas_las_transacciones
+                todas_las_transacciones = await asyncio.to_thread(
+                    obtener_todas_las_transacciones, negocio_id
+                )
+                tot_ing_bs = sum(limpiar_monto(t.get("monto_bs", 0)) for t in todas_las_transacciones if t.get("tipo") == "Ingreso")
+                tot_ing_usd = sum(limpiar_monto(t.get("monto_usd", 0)) for t in todas_las_transacciones if t.get("tipo") == "Ingreso")
+                tot_eg_bs = sum(limpiar_monto(t.get("monto_bs", 0)) for t in todas_las_transacciones if t.get("tipo") == "Egreso")
+                tot_eg_usd = sum(limpiar_monto(t.get("monto_usd", 0)) for t in todas_las_transacciones if t.get("tipo") == "Egreso")
+                bal_bs = tot_ing_bs - tot_eg_bs
+                bal_usd = tot_ing_usd - tot_eg_usd
+
+                card_ingresos.actualizar_valores(f"Bs. {tot_ing_bs:,.2f}", f"${tot_ing_usd:,.2f}")
+                card_egresos.actualizar_valores(f"Bs. {tot_eg_bs:,.2f}", f"${tot_eg_usd:,.2f}")
+                card_balance.actualizar_valores(f"Bs. {bal_bs:,.2f}", f"${bal_usd:,.2f}")
+
+                aplicar_filtros()
+                lbl_contador.value = f"Registros: {len(transacciones_filtradas)}"
+                txt_btn_excel.value = f"EXPORTAR FILTRADOS A EXCEL ({len(transacciones_filtradas)})"
+                if nuevos > 0:
+                    mostrar_snackbar(page, f"✅ Se sincronizaron {nuevos} movimientos nuevos.", es_exito=True)
+                else:
+                    mostrar_snackbar(page, "✓ Movimientos actualizados.", es_exito=True)
+            except Exception as err:
+                mostrar_snackbar(page, f"Aviso: {err}", es_exito=False)
+            finally:
+                btn_refrescar_sync.icon = ft.Icons.REFRESH
+                page.update()
+
+        btn_refrescar_sync = ft.IconButton(
+            icon=ft.Icons.REFRESH,
+            icon_size=18,
+            icon_color=COLOR_ACCENT,
+            tooltip="Sincronizar movimientos con la nube",
+            on_click=ejecutar_refresco_manual,
+        )
+
+        if hasattr(page, "run_task"):
+            async def _sincronizar_fondo():
+                try:
+                    nuevos = await asyncio.to_thread(
+                        sincronizar_transacciones_remotas_a_local, negocio_id, codigo_negocio
+                    )
+                    if nuevos > 0:
+                        nonlocal todas_las_transacciones
+                        todas_las_transacciones = await asyncio.to_thread(
+                            obtener_todas_las_transacciones, negocio_id
+                        )
+                        tot_ing_bs = sum(limpiar_monto(t.get("monto_bs", 0)) for t in todas_las_transacciones if t.get("tipo") == "Ingreso")
+                        tot_ing_usd = sum(limpiar_monto(t.get("monto_usd", 0)) for t in todas_las_transacciones if t.get("tipo") == "Ingreso")
+                        tot_eg_bs = sum(limpiar_monto(t.get("monto_bs", 0)) for t in todas_las_transacciones if t.get("tipo") == "Egreso")
+                        tot_eg_usd = sum(limpiar_monto(t.get("monto_usd", 0)) for t in todas_las_transacciones if t.get("tipo") == "Egreso")
+                        bal_bs = tot_ing_bs - tot_eg_bs
+                        bal_usd = tot_ing_usd - tot_eg_usd
+
+                        card_ingresos.actualizar_valores(f"Bs. {tot_ing_bs:,.2f}", f"${tot_ing_usd:,.2f}")
+                        card_egresos.actualizar_valores(f"Bs. {tot_eg_bs:,.2f}", f"${tot_eg_usd:,.2f}")
+                        card_balance.actualizar_valores(f"Bs. {bal_bs:,.2f}", f"${bal_usd:,.2f}")
+
+                        aplicar_filtros()
+                        lbl_contador.value = f"Registros: {len(transacciones_filtradas)}"
+                        txt_btn_excel.value = f"EXPORTAR FILTRADOS A EXCEL ({len(transacciones_filtradas)})"
+                        page.update()
+                except Exception:
+                    pass
+
+            page.run_task(_sincronizar_fondo)
+    else:
+        btn_refrescar_sync = ft.Container(width=0, height=0)
+
     # El botón de exportación a Excel solo está disponible para el Dueño/Admin
     if not es_empleado:
         controles_vista.append(btn_exportar_excel)
@@ -546,11 +618,18 @@ def crear_vista_dashboard(
         ft.Row(
             alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
             controls=[
-                ft.Text(
-                    "Comprobantes del Turno" if es_empleado else "Movimientos",
-                    size=14,
-                    weight=ft.FontWeight.BOLD,
-                    color=ft.Colors.WHITE,
+                ft.Row(
+                    [
+                        ft.Text(
+                            "Comprobantes del Turno" if es_empleado else "Movimientos",
+                            size=14,
+                            weight=ft.FontWeight.BOLD,
+                            color=ft.Colors.WHITE,
+                        ),
+                        btn_refrescar_sync,
+                    ],
+                    spacing=4,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 ),
                 lbl_contador,
             ],

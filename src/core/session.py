@@ -54,23 +54,19 @@ class SessionManager:
         return eliminar_sesion_activa_db()
 
     @classmethod
-    def validar_sesion_vigente(cls) -> bool:
-        """Verifica en SQLite si la sesión activa actual sigue siendo válida y no ha sido suspendida.
-
-        Si el operador fue suspendido o eliminado, purga la sesión de memoria y base de datos,
-        retornando False para forzar la expulsión inmediata.
-        """
+    def validar_sesion_vigente_local(cls) -> bool:
+        """Verifica en SQLite de forma instantánea (0 ms, sin bloquear la red) si la sesión sigue activa."""
         sesion = cls.obtener_sesion()
         if not sesion:
             return False
 
-        # 1. Comprobar que el registro de sesión sigue existiendo en SQLite
+        # 1. Comprobar que el registro de sesión sigue existiendo en SQLite local
         sesion_db = obtener_sesion_activa_db()
         if not sesion_db:
             cls.cerrar_sesion()
             return False
 
-        # 2. Si el token no coincide, la sesión fue invalidada por otra acción
+        # 2. Si el token no coincide, la sesión fue invalidada
         if sesion_db.get("token_sesion") != sesion.get("token_sesion"):
             cls.cerrar_sesion()
             return False
@@ -78,14 +74,35 @@ class SessionManager:
         tipo = sesion.get("tipo_usuario", sesion.get("rol", "ADMIN"))
         usuario_id = sesion.get("usuario_id")
 
-        # 3. Si es operador/empleado, verificar su estado en la tabla 'empleados'
+        # 3. Si es operador/empleado, verificar su estado en la tabla 'empleados' local
         if tipo == "EMPLEADO":
             emp = obtener_empleado_por_id(usuario_id)
             if not emp or not bool(emp.get("activo", 1)):
                 cls.cerrar_sesion()
                 return False
 
-            # 4. Comprobación de estado en la nube (si el Dueño lo suspendió desde otro teléfono)
+        return True
+
+    @classmethod
+    def validar_sesion_vigente(cls) -> bool:
+        """Verifica en SQLite y en la nube si la sesión activa actual sigue siendo válida y no ha sido suspendida.
+
+        Si el operador fue suspendido o eliminado, purga la sesión de memoria y base de datos,
+        retornando False para forzar la expulsión inmediata.
+        """
+        # Validación local primero (0 ms)
+        if not cls.validar_sesion_vigente_local():
+            return False
+
+        sesion = cls.obtener_sesion()
+        if not sesion:
+            return False
+
+        tipo = sesion.get("tipo_usuario", sesion.get("rol", "ADMIN"))
+        usuario_id = sesion.get("usuario_id")
+
+        # 4. Comprobación de estado en la nube (para vigilante asíncrono)
+        if tipo == "EMPLEADO":
             try:
                 import src.services.cloud_sync_service as cloud_sync
                 cod_neg = sesion.get("codigo_negocio", "")

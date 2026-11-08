@@ -147,11 +147,15 @@ def main(page: ft.Page):
             es_exito=False,
         )
 
-    # Función de navegación centralizada con UI Guard para RBAC
+    # Función de navegación centralizada con UI Guard para RBAC y cambio instantáneo (0 ms)
     def ir_a_pestana(indice: int):
-        # Si es empleado, verificar primero que su cuenta no haya sido suspendida
+        # 1. Retroalimentación táctil inmediata en la barra de navegación (0 ms)
+        indice_visual = 1 if indice in (1, 4, 5) else (2 if indice in (2, 3) else indice)
+        bottom_bar.actualizar_pestana_visual(indice_visual)
+
+        # 2. Validación ultra-rápida en SQLite local (sin bloquear con llamadas a la nube)
         if SessionManager.es_empleado():
-            if not SessionManager.validar_sesion_vigente():
+            if not SessionManager.validar_sesion_vigente_local():
                 mostrar_modal_sesion_suspendida()
                 return
 
@@ -165,6 +169,8 @@ def main(page: ft.Page):
                 es_exito=False,
             )
             indice = 0
+            indice_visual = 0
+            bottom_bar.actualizar_pestana_visual(indice_visual)
 
         if indice == 0:
             cuerpo.content = crear_formulario_registro(page, file_picker, ir_a_pestana)
@@ -177,9 +183,6 @@ def main(page: ft.Page):
         elif indice == 5:
             cuerpo.content = crear_vista_gestion_personal(page, on_volver=lambda: ir_a_pestana(1))
 
-        # Sincronización visual garantizada de la barra inferior
-        indice_visual = 1 if indice in (1, 4, 5) else (2 if indice in (2, 3) else indice)
-        bottom_bar.actualizar_pestana_visual(indice_visual)
         page.update()
 
     # Barra inferior con botón central elevado
