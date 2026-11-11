@@ -1,16 +1,33 @@
 # src/views/business_view.py
+"""Centro de Mando Administrativo (Business Hub) para Adia Mobile.
+
+Estructura modular con pestañas internas:
+- Pestaña 0: Tesorería FX (Compra/Venta de Divisas y Arqueo de Billeteras)
+- Pestaña 1: Conciliación Bancaria Automática
+- Pestaña 2: Gestión (Datos de Empresa, Operadores, Exportación Excel y Seguridad)
+"""
+
 import asyncio
+from datetime import datetime
 import flet as ft
 from src.core.session import SessionManager
 from src.services.auth_service import cerrar_sesion_activa
-from src.database.database import obtener_configuracion, guardar_configuracion
+from src.database.database import (
+    obtener_configuracion,
+    guardar_configuracion,
+    obtener_todas_las_transacciones,
+)
 from src.api.config_remoto import (
     obtener_url_servidor,
     diagnosticar_enlace_remoto,
     obtener_url_en_cache,
 )
 from src.utils.feedback import mostrar_snackbar, cerrar_dialogo
+from src.utils.excel_exporter import generar_reporte_excel
+from src.views.fx_treasury_component import crear_componente_tesoreria_fx
+from src.views.reconciliation_view import crear_vista_conciliacion
 from src.theme.colors import (
+    COLOR_BG,
     COLOR_SURFACE,
     COLOR_SURFACE_HIGH,
     COLOR_ACCENT,
@@ -28,35 +45,46 @@ def crear_vista_negocio(
     ir_a_pestana=None,
     on_logout=None,
 ):
-    """Vista de Negocio / Empresa con persistencia real en SQLite, gestión RBAC y verificación de red."""
+    """Vista principal de Administración y Negocio estructurada como Hub Modular."""
 
     sesion_actual = SessionManager.obtener_sesion() or {}
-    nombre_guardado = sesion_actual.get("nombre_negocio") or obtener_configuracion("nombre_negocio", "Comercializadora Central")
-    rif_guardado = sesion_actual.get("codigo_negocio") or obtener_configuracion("rif_negocio", "J-50123456-0")
+    nombre_guardado = sesion_actual.get("nombre_negocio") or obtener_configuracion(
+        "nombre_negocio", "Comercializadora Central"
+    )
+    rif_guardado = sesion_actual.get("codigo_negocio") or obtener_configuracion(
+        "rif_negocio", "J-50123456-0"
+    )
     nombre_admin = sesion_actual.get("nombre_usuario", "Administrador")
+    negocio_id = sesion_actual.get("negocio_id", 1)
 
+    # Contenedor dinámico de la sub-vista activa dentro del Hub
+    cuerpo_subvista = ft.Container(expand=True)
+    pestaña_activa = 0  # 0: Tesorería FX, 1: Conciliación, 2: Gestión
+
+    # ==========================================
+    # MODALES Y ACCIONES DE GESTIÓN (PESTAÑA 2)
+    # ==========================================
     txt_nombre_empresa = ft.Text(
         nombre_guardado,
-        size=16,
+        size=15,
         weight=ft.FontWeight.BOLD,
         color=ft.Colors.WHITE,
     )
     txt_rif_empresa = ft.Text(
         f"{rif_guardado} · Admin: {nombre_admin}",
-        size=12,
+        size=11,
         color=COLOR_TEXT_MUTED,
     )
 
-    # Modal para editar datos de la empresa
     def modal_editar_empresa(e):
         input_nombre = ft.TextField(
             label="Nombre del Negocio",
-            value=obtener_configuracion("nombre_negocio", "Comercializadora Central"),
+            value=obtener_configuracion("nombre_negocio", nombre_guardado),
             border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
         )
         input_rif = ft.TextField(
             label="RIF / Identificación Fiscal",
-            value=obtener_configuracion("rif_negocio", "J-50123456-0"),
+            value=obtener_configuracion("rif_negocio", rif_guardado),
             border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
         )
 
@@ -67,9 +95,12 @@ def crear_vista_negocio(
             guardar_configuracion("rif_negocio", nuevo_r)
 
             txt_nombre_empresa.value = nuevo_n
-            txt_rif_empresa.value = f"{nuevo_r} · Sucursal Principal"
-            txt_nombre_empresa.update()
-            txt_rif_empresa.update()
+            txt_rif_empresa.value = f"{nuevo_r} · Admin: {nombre_admin}"
+            try:
+                txt_nombre_empresa.update()
+                txt_rif_empresa.update()
+            except Exception:
+                pass
 
             cerrar_dialogo(page, modal_empresa)
             mostrar_snackbar(page, "Datos del negocio actualizados con éxito", es_exito=True)
@@ -91,10 +122,8 @@ def crear_vista_negocio(
         else:
             page.open(modal_empresa)
 
-    # Modal para cambio de clave con persistencia
     def modal_cambio_clave(e):
         clave_actual_db = obtener_configuracion("clave_caja", "")
-
         txt_old = ft.TextField(
             label="Clave actual de caja",
             password=True,
@@ -186,18 +215,10 @@ def crear_vista_negocio(
             if activo:
                 if p1 or not obtener_configuracion("app_lock_pin_hash", ""):
                     if len(p1) != 4 or not p1.isdigit():
-                        mostrar_snackbar(
-                            page,
-                            "⚠️ El PIN debe constar exactamente de 4 dígitos numéricos.",
-                            es_exito=False,
-                        )
+                        mostrar_snackbar(page, "⚠️ El PIN debe constar exactamente de 4 dígitos numéricos.", es_exito=False)
                         return
                     if p1 != p2:
-                        mostrar_snackbar(
-                            page,
-                            "⚠️ Los PINs ingresados no coinciden.",
-                            es_exito=False,
-                        )
+                        mostrar_snackbar(page, "⚠️ Los PINs ingresados no coinciden.", es_exito=False)
                         return
 
             SessionManager.establecer_bloqueo_habilitado(activo, p1 if p1 else None)
@@ -208,34 +229,16 @@ def crear_vista_negocio(
                 switch_tile_lock.update()
             except Exception:
                 pass
-            mostrar_snackbar(
-                page,
-                "✅ Seguridad de App Lock actualizada correctamente",
-                es_exito=True,
-            )
+            mostrar_snackbar(page, "✅ Seguridad de App Lock actualizada correctamente", es_exito=True)
 
         modal_lock = ft.AlertDialog(
-            title=ft.Row(
-                [
-                    ft.Icon(ft.Icons.SECURITY_ROUNDED, color=COLOR_ACCENT),
-                    ft.Text("Bloqueo de Aplicación"),
-                ],
-                spacing=8,
-            ),
+            title=ft.Row([ft.Icon(ft.Icons.SECURITY_ROUNDED, color=COLOR_ACCENT), ft.Text("Bloqueo de Aplicación")], spacing=8),
             content=ft.Column(
                 [
-                    ft.Text(
-                        "Protege el acceso a la app exigiendo PIN o Huella cada vez que se reabre.",
-                        size=12,
-                        color=COLOR_TEXT_MUTED,
-                    ),
+                    ft.Text("Protege el acceso a la app exigiendo PIN o Huella cada vez que se reabre.", size=12, color=COLOR_TEXT_MUTED),
                     switch_lock_activo,
                     ft.Divider(height=1),
-                    ft.Text(
-                        "Definir PIN de Administrador (4 dígitos)",
-                        size=12,
-                        weight=ft.FontWeight.W_600,
-                    ),
+                    ft.Text("Definir PIN de Administrador (4 dígitos)", size=12, weight=ft.FontWeight.W_600),
                     txt_pin_lock,
                     txt_pin_lock_confirm,
                     ft.Divider(height=1),
@@ -245,14 +248,8 @@ def crear_vista_negocio(
                 spacing=10,
             ),
             actions=[
-                ft.TextButton(
-                    "Cancelar", on_click=lambda _: cerrar_dialogo(page, modal_lock)
-                ),
-                ft.FilledButton(
-                    "Guardar",
-                    style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color="#0B0F19"),
-                    on_click=guardar_config_lock,
-                ),
+                ft.TextButton("Cancelar", on_click=lambda _: cerrar_dialogo(page, modal_lock)),
+                ft.FilledButton("Guardar", style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color="#0B0F19"), on_click=guardar_config_lock),
             ],
         )
         if hasattr(page, "show_dialog"):
@@ -262,415 +259,424 @@ def crear_vista_negocio(
 
     switch_tile_lock.on_change = lambda _: modal_configurar_app_lock()
 
-    # Componentes reactivos del botón y estado del enlace OCR Supabase
+    # Diagnóstico de enlace OCR Supabase
     url_inicial = obtener_url_en_cache()
-    ultimo_diagnostico = None
-    verificando_enlace = False
-
     icono_enlace_c = ft.Icon(
         ft.Icons.CLOUD_DONE_ROUNDED if url_inicial else ft.Icons.CLOUD_QUEUE_ROUNDED,
         color=COLOR_INCOME if url_inicial else COLOR_ACCENT,
         size=22,
     )
     contenedor_icono_enlace = ft.Container(
-        width=40,
-        height=40,
-        border_radius=ft.BorderRadius.all(12),
+        width=38,
+        height=38,
+        border_radius=ft.BorderRadius.all(10),
         bgcolor=ft.Colors.with_opacity(0.12, COLOR_INCOME if url_inicial else COLOR_ACCENT),
         alignment=ft.Alignment(0, 0),
         content=icono_enlace_c,
     )
-
-    badge_texto_enlace = ft.Text(
-        "EN CACHÉ" if url_inicial else "COMPROBAR",
-        size=9,
-        weight=ft.FontWeight.BOLD,
-        color=COLOR_INCOME if url_inicial else COLOR_ACCENT,
-    )
+    badge_texto_enlace = ft.Text("EN CACHÉ" if url_inicial else "COMPROBAR", size=9, weight=ft.FontWeight.BOLD, color=COLOR_INCOME if url_inicial else COLOR_ACCENT)
     badge_enlace = ft.Container(
         content=badge_texto_enlace,
-        padding=ft.Padding.symmetric(horizontal=7, vertical=2),
+        padding=ft.Padding.symmetric(horizontal=6, vertical=2),
         border_radius=ft.BorderRadius.all(6),
         bgcolor=ft.Colors.with_opacity(0.12, COLOR_INCOME if url_inicial else COLOR_ACCENT),
     )
-
     txt_subtitulo_enlace = ft.Text(
-        f"Túnel conocido: {url_inicial[:32]}..." if url_inicial else "Toca para diagnosticar conexión con servidor OCR",
+        f"Túnel: {url_inicial[:28]}..." if url_inicial else "Toca para diagnosticar conexión con servidor OCR",
         size=11,
         color=COLOR_TEXT_MUTED,
-        no_wrap=False,
-        max_lines=2,
-        overflow=ft.TextOverflow.ELLIPSIS,
     )
 
-    btn_sync_enlace = ft.IconButton(
-        icon=ft.Icons.SYNC_ROUNDED,
-        icon_color=COLOR_ACCENT,
-        tooltip="Diagnosticar conexión",
-    )
+    async def ejecutar_diagnostico_enlace(ev=None):
+        badge_texto_enlace.value = "PROBANDO..."
+        badge_texto_enlace.color = COLOR_ACCENT
+        badge_enlace.bgcolor = ft.Colors.with_opacity(0.12, COLOR_ACCENT)
+        txt_subtitulo_enlace.value = "Consultando endpoint en Supabase..."
+        try:
+            badge_enlace.update()
+            txt_subtitulo_enlace.update()
+        except Exception:
+            pass
 
-    def actualizar_ui_enlace():
+        diag = await asyncio.to_thread(diagnosticar_enlace_remoto)
+        if diag.get("ok"):
+            icono_enlace_c.name = ft.Icons.CLOUD_DONE_ROUNDED
+            icono_enlace_c.color = COLOR_INCOME
+            contenedor_icono_enlace.bgcolor = ft.Colors.with_opacity(0.12, COLOR_INCOME)
+            badge_texto_enlace.value = "EN LÍNEA"
+            badge_texto_enlace.color = COLOR_INCOME
+            badge_enlace.bgcolor = ft.Colors.with_opacity(0.12, COLOR_INCOME)
+            txt_subtitulo_enlace.value = f"✓ {diag.get('url', '')[:30]}... ({diag.get('latencia_ms', 0)} ms)"
+            mostrar_snackbar(page, "✅ Enlace OCR verificado correctamente", es_exito=True)
+        else:
+            icono_enlace_c.name = ft.Icons.CLOUD_OFF_ROUNDED
+            icono_enlace_c.color = COLOR_EXPENSE
+            contenedor_icono_enlace.bgcolor = ft.Colors.with_opacity(0.12, COLOR_EXPENSE)
+            badge_texto_enlace.value = "ERROR"
+            badge_texto_enlace.color = COLOR_EXPENSE
+            badge_enlace.bgcolor = ft.Colors.with_opacity(0.12, COLOR_EXPENSE)
+            txt_subtitulo_enlace.value = f"⚠️ {diag.get('error', 'Sin conexión')}"
+            mostrar_snackbar(page, f"Fallo al conectar con OCR: {diag.get('error')}", es_exito=False)
+
         try:
             contenedor_icono_enlace.update()
             badge_enlace.update()
             txt_subtitulo_enlace.update()
-            btn_sync_enlace.update()
+        except Exception:
+            pass
+
+    # Exportación Contable a Excel
+    async def exportar_excel(ev):
+        if not file_picker:
+            mostrar_snackbar(page, "⚠️ Selector de archivos no disponible en este dispositivo.", es_exito=False)
+            return
+
+        fecha_str = datetime.now().strftime("%Y%m%d")
+        nom_sanitizado = nombre_guardado.replace(" ", "_").replace("/", "_")
+
+        try:
+            path_salida = await file_picker.save_file(
+                dialog_title="Exportar Reporte Contable a Excel",
+                file_name=f"Reporte_Contable_{nom_sanitizado}_{fecha_str}.xlsx",
+                allowed_extensions=["xlsx"],
+            )
+            if path_salida:
+                todas_tx = obtener_todas_las_transacciones(negocio_id)
+                exito, msg = generar_reporte_excel(todas_tx, path_salida)
+                if exito:
+                    mostrar_snackbar(page, f"✅ Se exportaron {len(todas_tx)} transacciones a Excel exitosamente.", es_exito=True)
+                else:
+                    mostrar_snackbar(page, f"⚠️ {msg}", es_exito=False)
+        except Exception as ex:
+            mostrar_snackbar(page, f"Error al exportar: {ex}", es_exito=False)
+
+    def confirmar_cerrar_sesion(ev):
+        dlg_logout = ft.AlertDialog(
+            title=ft.Text("Cerrar Sesión"),
+            content=ft.Text("¿Estás seguro de que deseas salir del centro de administración?", size=13),
+            actions=[
+                ft.TextButton("Cancelar", on_click=lambda _: cerrar_dialogo(page, dlg_logout)),
+                ft.FilledButton(
+                    "Salir",
+                    style=ft.ButtonStyle(bgcolor=COLOR_EXPENSE, color=ft.Colors.WHITE),
+                    on_click=lambda _: (
+                        cerrar_dialogo(page, dlg_logout),
+                        cerrar_sesion_activa(),
+                        on_logout() if on_logout else (setattr(page, "route", "/login"), page.update()),
+                    ),
+                ),
+            ],
+        )
+        if hasattr(page, "show_dialog"):
+            page.show_dialog(dlg_logout)
+        else:
+            page.open(dlg_logout)
+
+    # Vista interna de la Pestaña 2: Gestión
+    def construir_vista_gestion() -> ft.Control:
+        return ft.ListView(
+            expand=True,
+            spacing=14,
+            padding=ft.Padding.symmetric(horizontal=16, vertical=12),
+            controls=[
+                # 1. Tarjeta Identidad del Negocio
+                ft.Container(
+                    bgcolor=COLOR_SURFACE,
+                    border_radius=ft.BorderRadius.all(16),
+                    padding=ft.Padding.all(16),
+                    border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+                    content=ft.Row(
+                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        controls=[
+                            ft.Row(
+                                spacing=12,
+                                controls=[
+                                    ft.Container(
+                                        width=44,
+                                        height=44,
+                                        border_radius=ft.BorderRadius.all(12),
+                                        bgcolor=ft.Colors.with_opacity(0.12, COLOR_ACCENT),
+                                        alignment=ft.Alignment(0, 0),
+                                        content=ft.Icon(ft.Icons.STOREFRONT_ROUNDED, color=COLOR_ACCENT, size=24),
+                                    ),
+                                    ft.Column(
+                                        spacing=2,
+                                        controls=[
+                                            txt_nombre_empresa,
+                                            txt_rif_empresa,
+                                        ],
+                                    ),
+                                ],
+                            ),
+                            ft.IconButton(
+                                icon=ft.Icons.EDIT_OUTLINED,
+                                icon_color=COLOR_TEXT_MUTED,
+                                tooltip="Editar Datos del Negocio",
+                                on_click=modal_editar_empresa,
+                            ),
+                        ],
+                    ),
+                ),
+
+                # 2. Equipo y Operadores
+                ft.Text("EQUIPO Y VINCULACIÓN", size=11, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_MUTED),
+                ft.Container(
+                    bgcolor=COLOR_SURFACE,
+                    border_radius=ft.BorderRadius.all(14),
+                    padding=ft.Padding.symmetric(horizontal=14, vertical=6),
+                    border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+                    content=ft.ListTile(
+                        content_padding=0,
+                        leading=ft.Icon(ft.Icons.BADGE_ROUNDED, color=COLOR_ACCENT, size=22),
+                        title=ft.Text("Código de Negocio y Operadores", size=13, weight=ft.FontWeight.W_600),
+                        subtitle=ft.Text("Gestionar código ADIA-XXXX y autorizaciones de caja", size=11, color=COLOR_TEXT_MUTED),
+                        trailing=ft.Icon(ft.Icons.CHEVRON_RIGHT, color=COLOR_TEXT_MUTED, size=20),
+                        on_click=lambda _: ir_a_pestana(5) if ir_a_pestana else None,
+                    ),
+                ),
+
+                # 3. Exportación y Auditoría
+                ft.Text("REPORTES Y ARQUEO", size=11, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_MUTED),
+                ft.Container(
+                    bgcolor=COLOR_SURFACE,
+                    border_radius=ft.BorderRadius.all(14),
+                    padding=ft.Padding.symmetric(horizontal=14, vertical=6),
+                    border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+                    content=ft.Column(
+                        spacing=0,
+                        controls=[
+                            ft.ListTile(
+                                content_padding=0,
+                                leading=ft.Icon(ft.Icons.TABLE_VIEW_ROUNDED, color=COLOR_INCOME, size=22),
+                                title=ft.Text("Exportar Reporte a Excel (.xlsx)", size=13, weight=ft.FontWeight.W_600),
+                                subtitle=ft.Text("Descargar libro contable con ventas, compras y conciliación", size=11, color=COLOR_TEXT_MUTED),
+                                trailing=ft.Icon(ft.Icons.DOWNLOAD_ROUNDED, color=COLOR_INCOME, size=20),
+                                on_click=exportar_excel,
+                            ),
+                            ft.Divider(color=COLOR_BORDER_SUBTLE, height=1),
+                            ft.ListTile(
+                                content_padding=0,
+                                leading=ft.Icon(ft.Icons.HISTORY_ROUNDED, color=COLOR_ACCENT, size=22),
+                                title=ft.Text("Historial Completo de Movimientos", size=13, weight=ft.FontWeight.W_600),
+                                subtitle=ft.Text("Explorar comprobantes con filtros y búsqueda avanzada", size=11, color=COLOR_TEXT_MUTED),
+                                trailing=ft.Icon(ft.Icons.CHEVRON_RIGHT, color=COLOR_TEXT_MUTED, size=20),
+                                on_click=lambda _: ir_a_pestana(0) if ir_a_pestana else None,
+                            ),
+                        ],
+                    ),
+                ),
+
+                # 4. Seguridad y Diagnóstico
+                ft.Text("SEGURIDAD Y CONEXIÓN", size=11, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_MUTED),
+                ft.Container(
+                    bgcolor=COLOR_SURFACE,
+                    border_radius=ft.BorderRadius.all(14),
+                    padding=ft.Padding.symmetric(horizontal=14, vertical=6),
+                    border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+                    content=ft.Column(
+                        spacing=0,
+                        controls=[
+                            ft.ListTile(
+                                content_padding=0,
+                                leading=contenedor_icono_enlace,
+                                title=ft.Row(
+                                    spacing=8,
+                                    controls=[
+                                        ft.Text("Estado Enlace OCR Supabase", size=13, weight=ft.FontWeight.W_600),
+                                        badge_enlace,
+                                    ],
+                                ),
+                                subtitle=txt_subtitulo_enlace,
+                                trailing=ft.IconButton(
+                                    icon=ft.Icons.REFRESH,
+                                    icon_color=COLOR_TEXT_MUTED,
+                                    tooltip="Probar conexión",
+                                    on_click=ejecutar_diagnostico_enlace,
+                                ),
+                                on_click=ejecutar_diagnostico_enlace,
+                            ),
+                            ft.Divider(color=COLOR_BORDER_SUBTLE, height=1),
+                            ft.ListTile(
+                                content_padding=0,
+                                leading=ft.Icon(ft.Icons.LOCK_ROUNDED, color=COLOR_ACCENT if SessionManager.es_bloqueo_habilitado() else COLOR_TEXT_MUTED, size=22),
+                                title=ft.Text("Bloqueo de Aplicación (App Lock)", size=13, weight=ft.FontWeight.W_600),
+                                subtitle=ft.Text("Exigir PIN o Huella al reabrir la app", size=11, color=COLOR_TEXT_MUTED),
+                                trailing=switch_tile_lock,
+                                on_click=modal_configurar_app_lock,
+                            ),
+                            ft.Divider(color=COLOR_BORDER_SUBTLE, height=1),
+                            ft.ListTile(
+                                content_padding=0,
+                                leading=ft.Icon(ft.Icons.LOCK_RESET_ROUNDED, color=COLOR_TEXT_MUTED, size=22),
+                                title=ft.Text("Cambiar Contraseña de Caja", size=13, weight=ft.FontWeight.W_600),
+                                subtitle=ft.Text("Modificar clave de acceso maestro", size=11, color=COLOR_TEXT_MUTED),
+                                trailing=ft.Icon(ft.Icons.CHEVRON_RIGHT, color=COLOR_TEXT_MUTED, size=20),
+                                on_click=modal_cambio_clave,
+                            ),
+                        ],
+                    ),
+                ),
+
+                # 5. Salir
+                ft.Container(height=6),
+                ft.OutlinedButton(
+                    content=ft.Row(
+                        alignment=ft.MainAxisAlignment.CENTER,
+                        spacing=8,
+                        controls=[
+                            ft.Icon(ft.Icons.LOGOUT, color=COLOR_EXPENSE, size=18),
+                            ft.Text("Cerrar Sesión", color=COLOR_EXPENSE, weight=ft.FontWeight.BOLD, size=13),
+                        ],
+                    ),
+                    style=ft.ButtonStyle(
+                        side=ft.BorderSide(1.5, COLOR_EXPENSE),
+                        shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(12)),
+                    ),
+                    height=46,
+                    on_click=confirmar_cerrar_sesion,
+                ),
+                ft.Container(height=16),
+            ],
+        )
+
+    # ==========================================
+    # SELECTOR DE PESTAÑAS SECUNDARIAS SUPERIOR
+    # ==========================================
+    # Botón Pestaña 0: Tesorería FX
+    btn_tab_fx = ft.Container(
+        expand=True,
+        bgcolor=COLOR_ACCENT,
+        padding=ft.Padding.symmetric(vertical=8, horizontal=6),
+        border_radius=ft.BorderRadius.all(10),
+        alignment=ft.Alignment(0, 0),
+        ink=True,
+        content=ft.Row(
+            alignment=ft.MainAxisAlignment.CENTER,
+            spacing=5,
+            controls=[
+                ft.Icon(ft.Icons.CURRENCY_EXCHANGE_ROUNDED, color="#0B0F19", size=16),
+                ft.Text("Tesorería FX", size=11, weight=ft.FontWeight.BOLD, color="#0B0F19"),
+            ],
+        ),
+    )
+
+    # Botón Pestaña 1: Conciliación
+    btn_tab_concil = ft.Container(
+        expand=True,
+        bgcolor=COLOR_SURFACE_HIGH,
+        padding=ft.Padding.symmetric(vertical=8, horizontal=6),
+        border_radius=ft.BorderRadius.all(10),
+        alignment=ft.Alignment(0, 0),
+        ink=True,
+        content=ft.Row(
+            alignment=ft.MainAxisAlignment.CENTER,
+            spacing=5,
+            controls=[
+                ft.Icon(ft.Icons.VERIFIED_USER_ROUNDED, color=COLOR_TEXT_MUTED, size=16),
+                ft.Text("Conciliación", size=11, weight=ft.FontWeight.NORMAL, color=COLOR_TEXT_MUTED),
+            ],
+        ),
+    )
+
+    # Botón Pestaña 2: Gestión
+    btn_tab_gestion = ft.Container(
+        expand=True,
+        bgcolor=COLOR_SURFACE_HIGH,
+        padding=ft.Padding.symmetric(vertical=8, horizontal=6),
+        border_radius=ft.BorderRadius.all(10),
+        alignment=ft.Alignment(0, 0),
+        ink=True,
+        content=ft.Row(
+            alignment=ft.MainAxisAlignment.CENTER,
+            spacing=5,
+            controls=[
+                ft.Icon(ft.Icons.TUNE_ROUNDED, color=COLOR_TEXT_MUTED, size=16),
+                ft.Text("Gestión", size=11, weight=ft.FontWeight.NORMAL, color=COLOR_TEXT_MUTED),
+            ],
+        ),
+    )
+
+    def cambiar_pestana_interna(idx: int):
+        nonlocal pestaña_activa
+        pestaña_activa = idx
+
+        # Reset estilo visual de las 3 pestañas
+        btn_tab_fx.bgcolor = COLOR_SURFACE_HIGH
+        btn_tab_fx.content.controls[0].color = COLOR_TEXT_MUTED
+        btn_tab_fx.content.controls[1].color = COLOR_TEXT_MUTED
+        btn_tab_fx.content.controls[1].weight = ft.FontWeight.NORMAL
+
+        btn_tab_concil.bgcolor = COLOR_SURFACE_HIGH
+        btn_tab_concil.content.controls[0].color = COLOR_TEXT_MUTED
+        btn_tab_concil.content.controls[1].color = COLOR_TEXT_MUTED
+        btn_tab_concil.content.controls[1].weight = ft.FontWeight.NORMAL
+
+        btn_tab_gestion.bgcolor = COLOR_SURFACE_HIGH
+        btn_tab_gestion.content.controls[0].color = COLOR_TEXT_MUTED
+        btn_tab_gestion.content.controls[1].color = COLOR_TEXT_MUTED
+        btn_tab_gestion.content.controls[1].weight = ft.FontWeight.NORMAL
+
+        if idx == 0:
+            btn_tab_fx.bgcolor = COLOR_ACCENT
+            btn_tab_fx.content.controls[0].color = "#0B0F19"
+            btn_tab_fx.content.controls[1].color = "#0B0F19"
+            btn_tab_fx.content.controls[1].weight = ft.FontWeight.BOLD
+            cuerpo_subvista.content = crear_componente_tesoreria_fx(page)
+
+        elif idx == 1:
+            btn_tab_concil.bgcolor = COLOR_ACCENT
+            btn_tab_concil.content.controls[0].color = "#0B0F19"
+            btn_tab_concil.content.controls[1].color = "#0B0F19"
+            btn_tab_concil.content.controls[1].weight = ft.FontWeight.BOLD
+            cuerpo_subvista.content = crear_vista_conciliacion(page, file_picker, ir_a_pestana)
+
+        elif idx == 2:
+            btn_tab_gestion.bgcolor = COLOR_ACCENT
+            btn_tab_gestion.content.controls[0].color = "#0B0F19"
+            btn_tab_gestion.content.controls[1].color = "#0B0F19"
+            btn_tab_gestion.content.controls[1].weight = ft.FontWeight.BOLD
+            cuerpo_subvista.content = construir_vista_gestion()
+
+        try:
+            btn_tab_fx.update()
+            btn_tab_concil.update()
+            btn_tab_gestion.update()
+            cuerpo_subvista.update()
         except Exception:
             try:
                 page.update()
             except Exception:
                 pass
 
-    def modal_detalle_enlace(res: dict):
-        es_ok = res.get("ok", False)
-        color_res = COLOR_INCOME if es_ok else COLOR_EXPENSE
-        icono_res = ft.Icons.CHECK_CIRCLE_ROUNDED if es_ok else ft.Icons.WARNING_ROUNDED
+    btn_tab_fx.on_click = lambda _: cambiar_pestana_interna(0)
+    btn_tab_concil.on_click = lambda _: cambiar_pestana_interna(1)
+    btn_tab_gestion.on_click = lambda _: cambiar_pestana_interna(2)
 
-        filas = [
-            ft.Row(
-                [
-                    ft.Icon(icono_res, color=color_res, size=24),
-                    ft.Text(
-                        "Servidor OCR en Línea" if es_ok else "Servidor OCR Desconectado",
-                        size=15,
-                        weight=ft.FontWeight.BOLD,
-                        color=color_res,
-                    ),
-                ],
-                spacing=8,
-            ),
-            ft.Container(height=6),
-            ft.Text(f"• Estado: {res.get('mensaje', 'N/A')}", size=12, color=ft.Colors.WHITE),
-            ft.Text(f"• Detalle: {res.get('detalle', 'N/A')}", size=12, color=COLOR_TEXT_MUTED),
-        ]
-
-        if res.get("latencia_ms") is not None:
-            filas.append(
-                ft.Text(f"• Latencia de respuesta: {res.get('latencia_ms')} ms", size=12, color=COLOR_ACCENT)
-            )
-
-        if res.get("url"):
-            filas.extend([
-                ft.Container(height=6),
-                ft.Text("URL del Túnel Cloudflare:", size=11, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_MUTED),
-                ft.Container(
-                    bgcolor=COLOR_SURFACE_HIGH,
-                    padding=ft.Padding.all(8),
-                    border_radius=ft.BorderRadius.all(8),
-                    border=ft.Border.all(1, COLOR_BORDER),
-                    content=ft.Text(res.get("url"), size=11, selectable=True, color=ft.Colors.WHITE70),
-                ),
-            ])
-
-        async def reintentar_desde_modal(ev):
-            cerrar_dialogo(page, dlg_diag)
-            await verificar_conexion_remota(ev)
-
-        dlg_diag = ft.AlertDialog(
-            title=ft.Text("Diagnóstico Enlace OCR"),
-            content=ft.Column(filas, tight=True, spacing=6),
-            actions=[
-                ft.TextButton("Cerrar", on_click=lambda _: cerrar_dialogo(page, dlg_diag)),
-                ft.FilledButton(
-                    "Reintentar Diagnóstico",
-                    style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color="#0B0F19"),
-                    on_click=reintentar_desde_modal,
-                ),
+    # Barra superior de navegación interna (Pills compactos)
+    barra_pestanas_hub = ft.Container(
+        bgcolor=COLOR_SURFACE,
+        padding=ft.Padding.symmetric(horizontal=12, vertical=8),
+        border=ft.Border(bottom=ft.BorderSide(1, COLOR_BORDER_SUBTLE)),
+        content=ft.Row(
+            spacing=8,
+            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+            controls=[
+                btn_tab_fx,
+                btn_tab_concil,
+                btn_tab_gestion,
             ],
-        )
-        if hasattr(page, "show_dialog"):
-            page.show_dialog(dlg_diag)
-        else:
-            page.open(dlg_diag)
+        ),
+    )
 
-    # Diagnóstico real de conexión con Supabase / Servidor OCR
-    async def verificar_conexion_remota(e=None):
-        nonlocal verificando_enlace, ultimo_diagnostico
-        if verificando_enlace:
-            return
-        verificando_enlace = True
+    # Vista inicial: Pestaña 0 (Tesorería FX)
+    cuerpo_subvista.content = crear_componente_tesoreria_fx(page)
 
-        # Animación de carga y estado 'Probando'
-        contenedor_icono_enlace.content = ft.ProgressRing(width=20, height=20, stroke_width=2.2, color=COLOR_ACCENT)
-        contenedor_icono_enlace.bgcolor = ft.Colors.with_opacity(0.12, COLOR_ACCENT)
-        badge_texto_enlace.value = "PROBANDO"
-        badge_texto_enlace.color = COLOR_ACCENT
-        badge_enlace.bgcolor = ft.Colors.with_opacity(0.15, COLOR_ACCENT)
-        txt_subtitulo_enlace.value = "Comprobando Supabase y túnel Cloudflare en PC..."
-        txt_subtitulo_enlace.color = COLOR_ACCENT
-        btn_sync_enlace.disabled = True
-
-        actualizar_ui_enlace()
-
-        try:
-            # Diagnóstico integral en segundo plano sin congelar la UI
-            resultado = await asyncio.to_thread(diagnosticar_enlace_remoto, 4.0, 4.0)
-            ultimo_diagnostico = resultado
-
-            if resultado.get("ok"):
-                url = resultado.get("url", "")
-                url_corta = url.replace("https://", "").replace("/api/escanear", "")
-                if len(url_corta) > 26:
-                    url_corta = f"{url_corta[:24]}..."
-
-                latencia = resultado.get("latencia_ms", 0)
-                contenedor_icono_enlace.content = ft.Icon(ft.Icons.CLOUD_DONE_ROUNDED, color=COLOR_INCOME, size=22)
-                contenedor_icono_enlace.bgcolor = ft.Colors.with_opacity(0.12, COLOR_INCOME)
-                badge_texto_enlace.value = "EN LÍNEA"
-                badge_texto_enlace.color = COLOR_INCOME
-                badge_enlace.bgcolor = ft.Colors.with_opacity(0.15, COLOR_INCOME)
-                txt_subtitulo_enlace.value = f"Túnel activo ({latencia} ms) · {url_corta}"
-                txt_subtitulo_enlace.color = COLOR_TEXT_MUTED
-
-                mostrar_snackbar(page, f"✓ Servidor OCR remoto en línea ({latencia} ms)", es_exito=True)
-            else:
-                contenedor_icono_enlace.content = ft.Icon(ft.Icons.CLOUD_OFF_ROUNDED, color=COLOR_EXPENSE, size=22)
-                contenedor_icono_enlace.bgcolor = ft.Colors.with_opacity(0.12, COLOR_EXPENSE)
-                badge_texto_enlace.value = "OFFLINE"
-                badge_texto_enlace.color = COLOR_EXPENSE
-                badge_enlace.bgcolor = ft.Colors.with_opacity(0.15, COLOR_EXPENSE)
-                txt_subtitulo_enlace.value = f"{resultado.get('mensaje')} (Toca para ver detalle)"
-                txt_subtitulo_enlace.color = COLOR_EXPENSE
-
-                mostrar_snackbar(
-                    page,
-                    f"⚠️ {resultado.get('mensaje')}: {resultado.get('detalle')}",
-                    es_exito=False,
-                )
-        except Exception as ex:
-            contenedor_icono_enlace.content = ft.Icon(ft.Icons.ERROR_OUTLINE_ROUNDED, color=COLOR_EXPENSE, size=22)
-            contenedor_icono_enlace.bgcolor = ft.Colors.with_opacity(0.12, COLOR_EXPENSE)
-            badge_texto_enlace.value = "ERROR"
-            badge_texto_enlace.color = COLOR_EXPENSE
-            badge_enlace.bgcolor = ft.Colors.with_opacity(0.15, COLOR_EXPENSE)
-            txt_subtitulo_enlace.value = f"Error al diagnosticar: {str(ex)[:40]}"
-            txt_subtitulo_enlace.color = COLOR_EXPENSE
-            mostrar_snackbar(page, f"Error al diagnosticar: {str(ex)}", es_exito=False)
-        finally:
-            verificando_enlace = False
-            btn_sync_enlace.disabled = False
-            actualizar_ui_enlace()
-
-    async def on_click_tile_enlace(e):
-        if ultimo_diagnostico:
-            modal_detalle_enlace(ultimo_diagnostico)
-        else:
-            await verificar_conexion_remota(e)
-
-    btn_sync_enlace.on_click = verificar_conexion_remota
-
-    def confirmar_cerrar_sesion(e):
-        def ejecutar_salida(ev):
-            cerrar_dialogo(page, modal_salida)
-            cerrar_sesion_activa()
-            mostrar_snackbar(page, "Sesión cerrada correctamente", es_exito=True)
-            if on_logout:
-                on_logout()
-
-        modal_salida = ft.AlertDialog(
-            title=ft.Row(
-                [
-                    ft.Icon(ft.Icons.LOGOUT_ROUNDED, color=COLOR_EXPENSE, size=24),
-                    ft.Text("Cerrar Sesión"),
-                ],
-                spacing=8,
-            ),
-            content=ft.Text(f"¿Estás seguro de que deseas salir de la cuenta de {nombre_admin}?", size=13),
-            actions=[
-                ft.TextButton("Cancelar", on_click=lambda _: cerrar_dialogo(page, modal_salida)),
-                ft.FilledButton(
-                    "Cerrar Sesión",
-                    style=ft.ButtonStyle(bgcolor=COLOR_EXPENSE, color=ft.Colors.WHITE),
-                    on_click=ejecutar_salida,
-                ),
-            ],
-        )
-        if hasattr(page, "show_dialog"):
-            page.show_dialog(modal_salida)
-        else:
-            page.open(modal_salida)
-
-    return ft.ListView(
+    return ft.Column(
         expand=True,
-        spacing=16,
-        padding=ft.Padding.symmetric(horizontal=16, vertical=16),
+        spacing=0,
         controls=[
-            # 1. Identidad del Negocio (Clicable para editar)
-            ft.Container(
-                bgcolor=COLOR_SURFACE_HIGH,
-                border_radius=ft.BorderRadius.all(18),
-                padding=ft.Padding.all(18),
-                border=ft.Border.all(1, COLOR_BORDER),
-                ink=True,
-                on_click=modal_editar_empresa,
-                content=ft.Row(
-                    spacing=14,
-                    controls=[
-                        ft.Container(
-                            width=56,
-                            height=56,
-                            border_radius=ft.BorderRadius.all(14),
-                            bgcolor=ft.Colors.with_opacity(0.15, COLOR_ACCENT),
-                            alignment=ft.Alignment(0, 0),
-                            content=ft.Icon(ft.Icons.STOREFRONT_ROUNDED, size=30, color=COLOR_ACCENT),
-                        ),
-                        ft.Column(
-                            spacing=2,
-                            expand=True,
-                            controls=[
-                                ft.Row(
-                                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                                    controls=[
-                                        txt_nombre_empresa,
-                                        ft.Icon(ft.Icons.EDIT_ROUNDED, size=16, color=COLOR_TEXT_MUTED),
-                                    ],
-                                ),
-                                txt_rif_empresa,
-                                ft.Row(
-                                    [
-                                        ft.Container(
-                                            width=8,
-                                            height=8,
-                                            border_radius=ft.BorderRadius.all(4),
-                                            bgcolor=COLOR_INCOME,
-                                        ),
-                                        ft.Text(
-                                            "Auditoría Activa",
-                                            size=11,
-                                            color=COLOR_INCOME,
-                                            weight=ft.FontWeight.W_500,
-                                        ),
-                                    ],
-                                    spacing=6,
-                                ),
-                            ],
-                        ),
-                    ],
-                ),
-            ),
-
-            # 2. Centro de Conciliación Bancaria
-            ft.Text(
-                "AUDITORÍA BANCARIA",
-                size=12,
-                weight=ft.FontWeight.BOLD,
-                color=COLOR_TEXT_MUTED,
-            ),
-            ft.Container(
-                bgcolor=COLOR_SURFACE,
-                border_radius=ft.BorderRadius.all(16),
-                padding=ft.Padding.symmetric(horizontal=16, vertical=8),
-                border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
-                content=ft.ListTile(
-                    content_padding=0,
-                    leading=ft.Icon(ft.Icons.VERIFIED_USER_ROUNDED, color=COLOR_ACCENT),
-                    title=ft.Text("Conciliación Bancaria Automática", size=13, weight=ft.FontWeight.W_600),
-                    subtitle=ft.Text(
-                        "Cotejar comprobantes OCR vs extractos oficiales (Mercantil, BNC, BDV)",
-                        size=11,
-                        color=COLOR_TEXT_MUTED,
-                    ),
-                    trailing=ft.Icon(ft.Icons.CHEVRON_RIGHT, color=COLOR_TEXT_MUTED, size=20),
-                    on_click=lambda _: ir_a_pestana(4) if ir_a_pestana else None,
-                ),
-            ),
-
-            # 3. Equipo y Código de Negocio
-            ft.Text(
-                "EQUIPO Y VINCULACIÓN",
-                size=12,
-                weight=ft.FontWeight.BOLD,
-                color=COLOR_TEXT_MUTED,
-            ),
-            ft.Container(
-                bgcolor=COLOR_SURFACE,
-                border_radius=ft.BorderRadius.all(16),
-                padding=ft.Padding.symmetric(horizontal=16, vertical=8),
-                border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
-                content=ft.ListTile(
-                    content_padding=0,
-                    leading=ft.Icon(ft.Icons.BADGE_ROUNDED, color=COLOR_ACCENT),
-                    title=ft.Text("Código de Negocio y Operadores", size=13, weight=ft.FontWeight.W_600),
-                    subtitle=ft.Text(
-                        "Administrar código ADIA-XXXX y autorizar personal de caja",
-                        size=11,
-                        color=COLOR_TEXT_MUTED,
-                    ),
-                    trailing=ft.Icon(ft.Icons.CHEVRON_RIGHT, color=COLOR_TEXT_MUTED, size=20),
-                    on_click=lambda _: ir_a_pestana(5) if ir_a_pestana else None,
-                ),
-            ),
-
-            # 4. Base de Datos y Seguridad
-            ft.Text(
-                "DATOS Y SEGURIDAD",
-                size=12,
-                weight=ft.FontWeight.BOLD,
-                color=COLOR_TEXT_MUTED,
-            ),
-            ft.Container(
-                bgcolor=COLOR_SURFACE,
-                border_radius=ft.BorderRadius.all(16),
-                padding=ft.Padding.symmetric(horizontal=16, vertical=8),
-                border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
-                content=ft.Column(
-                    spacing=0,
-                    controls=[
-                        ft.ListTile(
-                            content_padding=ft.Padding.symmetric(horizontal=0, vertical=4),
-                            leading=contenedor_icono_enlace,
-                            title=ft.Row(
-                                spacing=8,
-                                vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                                controls=[
-                                    ft.Text("Estado Enlace OCR Supabase", size=13, weight=ft.FontWeight.W_600),
-                                    badge_enlace,
-                                ],
-                            ),
-                            subtitle=txt_subtitulo_enlace,
-                            trailing=btn_sync_enlace,
-                            on_click=on_click_tile_enlace,
-                        ),
-                        ft.Divider(color=COLOR_BORDER_SUBTLE, height=1),
-                        ft.ListTile(
-                            content_padding=0,
-                            leading=ft.Icon(ft.Icons.LOCK_ROUNDED, color=COLOR_ACCENT if SessionManager.es_bloqueo_habilitado() else COLOR_TEXT_MUTED),
-                            title=ft.Text("Bloqueo de Pantalla (App Lock)", size=13, weight=ft.FontWeight.W_600),
-                            subtitle=ft.Text("Exigir PIN o Huella al reabrir la aplicación", size=11, color=COLOR_TEXT_MUTED),
-                            trailing=switch_tile_lock,
-                            on_click=modal_configurar_app_lock,
-                        ),
-                        ft.Divider(color=COLOR_BORDER_SUBTLE, height=1),
-                        ft.ListTile(
-                            content_padding=0,
-                            leading=ft.Icon(ft.Icons.LOCK_RESET_ROUNDED, color=COLOR_TEXT_MUTED),
-                            title=ft.Text("Cambiar Contraseña", size=13, weight=ft.FontWeight.W_600),
-                            subtitle=ft.Text("Modificar clave de acceso a la caja", size=11, color=COLOR_TEXT_MUTED),
-                            trailing=ft.Icon(ft.Icons.CHEVRON_RIGHT, color=COLOR_TEXT_MUTED, size=20),
-                            on_click=modal_cambio_clave,
-                        ),
-                    ],
-                ),
-            ),
-
-            # 5. Botón de Salir
-            ft.Container(height=4),
-            ft.OutlinedButton(
-                content=ft.Row(
-                    alignment=ft.MainAxisAlignment.CENTER,
-                    spacing=8,
-                    controls=[
-                        ft.Icon(ft.Icons.LOGOUT, color=COLOR_EXPENSE, size=18),
-                        ft.Text("Cerrar Sesión", color=COLOR_EXPENSE, weight=ft.FontWeight.BOLD, size=13),
-                    ],
-                ),
-                style=ft.ButtonStyle(
-                    side=ft.BorderSide(1.5, COLOR_EXPENSE),
-                    shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(12)),
-                ),
-                height=46,
-                on_click=confirmar_cerrar_sesion,
-            ),
-            ft.Container(height=20),
+            barra_pestanas_hub,
+            cuerpo_subvista,
         ],
     )

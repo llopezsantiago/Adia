@@ -150,7 +150,7 @@ class TestNavigationAndMulticurrencyCobros(unittest.TestCase):
         bal_antes = w_dig_antes["balance"]
 
         monto_usd = 120.00
-        ref_zelle = "ZELLE-CONF-98214"
+        ref_zelle = f"ZELLE-CONF-{os.urandom(4).hex()}"
         datos = {
             "fecha": "2026-11-10",
             "referencia": ref_zelle,

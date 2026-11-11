@@ -631,7 +631,8 @@ def crear_vista_conciliacion(
     mostrar_snackbar(page, f"✓ Base de datos optimizada ({purgados} duplicados purgados y espacio liberado).", es_exito=True)
 
   # Carga inicial asíncrona
-  page.run_task(recargar_datos_asincronos)
+  if page and hasattr(page, "run_task"):
+    page.run_task(recargar_datos_asincronos)
 
   return ft.ListView(
       expand=True,
