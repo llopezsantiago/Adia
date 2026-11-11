@@ -9,16 +9,28 @@ from src.theme.colors import (
 class MobileKPICard(ft.Container):
     """Tarjeta KPI para el resumen gerencial con diseño Neobanco."""
 
-    def __init__(self, titulo: str, bs: str, usd: str, icono: str, color_icono: str):
+    def __init__(
+        self,
+        titulo: str,
+        bs: str,
+        usd: str,
+        icono: str,
+        color_icono: str,
+        on_click=None,
+    ):
         super().__init__()
         self.bgcolor = COLOR_SURFACE_HIGH
         self.border_radius = ft.BorderRadius.all(16)
         self.padding = ft.Padding.all(16)
         self.width = 175
         self.border = ft.Border.all(1, COLOR_BORDER)
+        if on_click:
+            self.on_click = on_click
+            self.ink = True
 
         self.lbl_bs = ft.Text(bs, size=16, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE)
-        self.lbl_usd = ft.Text(f"≈ {usd}", size=12, color=COLOR_TEXT_MUTED, weight=ft.FontWeight.W_500)
+        txt_sub = usd if (usd.startswith(("≈", "$", "Bs.", "•")) or " " in usd) else f"≈ {usd}"
+        self.lbl_usd = ft.Text(txt_sub, size=12, color=COLOR_TEXT_MUTED, weight=ft.FontWeight.W_500)
 
         self.content = ft.Column(
             spacing=8,
@@ -48,5 +60,5 @@ class MobileKPICard(ft.Container):
 
     def actualizar_valores(self, bs: str, usd: str):
         self.lbl_bs.value = bs
-        self.lbl_usd.value = f"≈ {usd}"
+        self.lbl_usd.value = usd if (usd.startswith(("≈", "$", "Bs.", "•")) or " " in usd) else f"≈ {usd}"
 

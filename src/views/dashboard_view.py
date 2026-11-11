@@ -1,3 +1,10 @@
+# src/views/dashboard_view.py
+"""Vista unificada de Movimientos, Dashboard y Liquidez de Tesorería.
+
+Conecta directamente con `treasury_service.get_wallets_summary()` para reportar
+saldos reales en caja/cuentas, separando la liquidez disponible de las ventas del día.
+"""
+
 import asyncio
 from datetime import datetime
 import flet as ft
@@ -10,17 +17,21 @@ from src.database.database import (
     sincronizar_transacciones_remotas_a_local,
     limpiar_monto,
 )
+from src.services.treasury_service import get_wallets_summary
+from src.utils.bcv_module import obtener_tasas_bcv_cache
 from src.components.kpi_card import MobileKPICard
 from src.components.transaction_card import MobileTransaccion
 from src.utils.excel_exporter import generar_reporte_excel
 from src.utils.feedback import mostrar_snackbar, cerrar_dialogo
 from src.theme.colors import (
+    COLOR_BG,
     COLOR_SURFACE,
     COLOR_SURFACE_HIGH,
     COLOR_ACCENT,
     COLOR_INCOME,
     COLOR_EXPENSE,
     COLOR_TEXT_MUTED,
+    COLOR_BORDER,
     COLOR_BORDER_SUBTLE,
 )
 
@@ -31,7 +42,7 @@ def crear_vista_dashboard(
     ir_a_pestana=None,
     on_logout=None,
 ):
-    """Vista unificada de Movimientos y Dashboard con KPIs financieros adaptados por rol."""
+    """Vista unificada de Movimientos y Dashboard con KPIs financieros de tesorería y turno."""
 
     es_empleado = SessionManager.es_empleado()
     sesion = SessionManager.obtener_sesion() or {}
@@ -41,81 +52,208 @@ def crear_vista_dashboard(
     nombre_usuario = sesion.get("nombre_usuario", "Usuario")
     fecha_hoy = datetime.now().strftime("%Y-%m-%d")
 
+    # ==========================================
+    # CÁLCULO DE MÉTRICAS DE TESORERÍA (BILLETERAS)
+    # ==========================================
+    def calcular_metricas_tesoreria() -> dict:
+        try:
+            resumen_w = get_wallets_summary()
+        except Exception as ex:
+            print(f"⚠️ Error al consultar billeteras en dashboard: {ex}")
+            resumen_w = []
+
+        tasa_usd_bcv, _ = obtener_tasas_bcv_cache()
+        if tasa_usd_bcv <= 0:
+            tasa_usd_bcv = 56.50
+
+        cash_usd = 0.0
+        dig_usd = 0.0
+        bank_ves = 0.0
+
+        for w in resumen_w:
+            t_w = w.get("type")
+            b_w = float(w.get("balance", 0.0) or 0.0)
+            if t_w == "cash_usd":
+                cash_usd = b_w
+            elif t_w == "digital_usd":
+                dig_usd = b_w
+            elif t_w == "bank_ves":
+                bank_ves = b_w
+
+        tot_usd = round(cash_usd + dig_usd, 2)
+        ves_en_usd = round(bank_ves / tasa_usd_bcv, 2) if tasa_usd_bcv > 0 else 0.0
+        patrimonio_usd = round(tot_usd + ves_en_usd, 2)
+
+        return {
+            "cash_usd": cash_usd,
+            "digital_usd": dig_usd,
+            "bank_ves": bank_ves,
+            "total_usd": tot_usd,
+            "tasa_bcv": tasa_usd_bcv,
+            "ves_en_usd": ves_en_usd,
+            "patrimonio_usd": patrimonio_usd,
+        }
+
+    metricas_tesoreria = calcular_metricas_tesoreria()
+
+    # ==========================================
+    # CONSTRUCCIÓN DE TARJETAS KPIS SEGÚN ROL
+    # ==========================================
     if es_empleado:
-        # Métricas y comprobantes del operador actual aislados por rol y negocio
+        # Métricas del turno del operador actual
         todas_las_transacciones = obtener_transacciones_turno(emp_id, negocio_id=negocio_id)
         resumen_turno = obtener_resumen_turno_empleado(emp_id, negocio_id=negocio_id)
 
-        card_ingresos = MobileKPICard(
+        card_kpi_1 = MobileKPICard(
             "Comprobantes",
             f"{resumen_turno['total_comprobantes']}",
-            "Registrados",
+            "Registrados en Turno",
             ft.Icons.DOCUMENT_SCANNER,
             COLOR_ACCENT,
         )
-        card_egresos = MobileKPICard(
+        card_kpi_2 = MobileKPICard(
             "Total en Bs.",
             f"Bs. {resumen_turno['total_bs']:,.2f}",
             "Mi Turno",
             ft.Icons.ARROW_DOWNWARD,
             COLOR_INCOME,
         )
-        card_balance = MobileKPICard(
+        card_kpi_3 = MobileKPICard(
             "Total en Divisa",
             f"${resumen_turno['total_usd']:,.2f}",
             "Equivalente USD",
             ft.Icons.ATTACH_MONEY,
             COLOR_INCOME,
         )
+        tarjeta_ventas_hoy = None
+        chips_billeteras_row = None
     else:
-        # Métricas globales para el Administrador / Dueño (Carga instantánea Local-First: 0ms)
+        # Administrador / Dueño: KPIs de Liquidez Real y Arqueo Consolidado
         todas_las_transacciones = obtener_todas_las_transacciones(negocio_id)
 
-        total_ingresos_bs = sum(
-            limpiar_monto(t.get("monto_bs", 0))
-            for t in todas_las_transacciones
-            if t.get("tipo") == "Ingreso"
-        )
-        total_ingresos_usd = sum(
-            limpiar_monto(t.get("monto_usd", 0))
-            for t in todas_las_transacciones
-            if t.get("tipo") == "Ingreso"
-        )
-
-        total_egresos_bs = sum(
-            limpiar_monto(t.get("monto_bs", 0))
-            for t in todas_las_transacciones
-            if t.get("tipo") == "Egreso"
-        )
-        total_egresos_usd = sum(
-            limpiar_monto(t.get("monto_usd", 0))
-            for t in todas_las_transacciones
-            if t.get("tipo") == "Egreso"
-        )
-
-        balance_bs = total_ingresos_bs - total_egresos_bs
-        balance_usd = total_ingresos_usd - total_egresos_usd
-
-        card_ingresos = MobileKPICard(
-            "Ingresos",
-            f"Bs. {total_ingresos_bs:,.2f}",
-            f"${total_ingresos_usd:,.2f}",
-            ft.Icons.ARROW_DOWNWARD,
+        card_kpi_1 = MobileKPICard(
+            "Dólares Disponibles",
+            f"${metricas_tesoreria['total_usd']:,.2f}",
+            f"Efectivo: ${metricas_tesoreria['cash_usd']:,.2f} · Zelle: ${metricas_tesoreria['digital_usd']:,.2f}",
+            ft.Icons.ATTACH_MONEY_ROUNDED,
             COLOR_INCOME,
+            on_click=lambda _: ir_a_pestana(2) if ir_a_pestana else None,
         )
-        card_egresos = MobileKPICard(
-            "Egresos",
-            f"Bs. {total_egresos_bs:,.2f}",
-            f"${total_egresos_usd:,.2f}",
-            ft.Icons.ARROW_UPWARD,
-            COLOR_EXPENSE,
+        card_kpi_1.data = {"tipo": "usd_disponible", "valor": metricas_tesoreria["total_usd"]}
+
+        card_kpi_2 = MobileKPICard(
+            "Bolívares en Banco",
+            f"Bs. {metricas_tesoreria['bank_ves']:,.2f}",
+            f"≈ ${metricas_tesoreria['ves_en_usd']:,.2f} (@ {metricas_tesoreria['tasa_bcv']:.2f})",
+            ft.Icons.ACCOUNT_BALANCE_ROUNDED,
+            ft.Colors.AMBER_400,
+            on_click=lambda _: ir_a_pestana(2) if ir_a_pestana else None,
         )
-        card_balance = MobileKPICard(
-            "Balance",
-            f"Bs. {balance_bs:,.2f}",
-            f"${balance_usd:,.2f}",
-            ft.Icons.ACCOUNT_BALANCE_WALLET,
-            COLOR_ACCENT if balance_bs >= 0 else COLOR_EXPENSE,
+        card_kpi_2.data = {"tipo": "bank_ves", "valor": metricas_tesoreria["bank_ves"]}
+
+        card_kpi_3 = MobileKPICard(
+            "Patrimonio Total",
+            f"${metricas_tesoreria['patrimonio_usd']:,.2f}",
+            "Liquidez Total (USD + VES)",
+            ft.Icons.SAVINGS_ROUNDED,
+            COLOR_ACCENT,
+            on_click=lambda _: ir_a_pestana(2) if ir_a_pestana else None,
+        )
+        card_kpi_3.data = {"tipo": "patrimonio_usd", "valor": metricas_tesoreria["patrimonio_usd"]}
+
+        # 2. Resumen Rápido de Billeteras (Desglose Compacto e Interactivo)
+        txt_chip_efectivo = ft.Text(f"${metricas_tesoreria['cash_usd']:,.2f}", size=11, color=ft.Colors.WHITE, weight=ft.FontWeight.BOLD)
+        txt_chip_zelle = ft.Text(f"${metricas_tesoreria['digital_usd']:,.2f}", size=11, color=ft.Colors.WHITE, weight=ft.FontWeight.BOLD)
+        txt_chip_banco = ft.Text(f"Bs. {metricas_tesoreria['bank_ves']:,.2f}", size=11, color=ft.Colors.WHITE, weight=ft.FontWeight.BOLD)
+
+        def crear_chip_billetera(etiqueta: str, txt_control: ft.Text, icono: str, color_ico: str):
+            return ft.Container(
+                expand=True,
+                bgcolor=COLOR_SURFACE,
+                padding=ft.Padding.symmetric(horizontal=8, vertical=6),
+                border_radius=ft.BorderRadius.all(10),
+                border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+                ink=True,
+                tooltip="Toca para gestionar en Tesorería FX",
+                on_click=lambda _: ir_a_pestana(2) if ir_a_pestana else None,
+                content=ft.Row(
+                    spacing=6,
+                    alignment=ft.MainAxisAlignment.CENTER,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    controls=[
+                        ft.Icon(icono, color=color_ico, size=15),
+                        ft.Column(
+                            spacing=1,
+                            tight=True,
+                            controls=[
+                                ft.Text(etiqueta, size=9, color=COLOR_TEXT_MUTED, weight=ft.FontWeight.W_500),
+                                txt_control,
+                            ],
+                        ),
+                    ],
+                ),
+            )
+
+        chips_billeteras_row = ft.Row(
+            spacing=8,
+            controls=[
+                crear_chip_billetera("Efectivo", txt_chip_efectivo, ft.Icons.PAYMENTS_ROUNDED, COLOR_INCOME),
+                crear_chip_billetera("Zelle / Digital", txt_chip_zelle, ft.Icons.ACCOUNT_BALANCE_WALLET_ROUNDED, COLOR_ACCENT),
+                crear_chip_billetera("Banco VES", txt_chip_banco, ft.Icons.ACCOUNT_BALANCE_ROUNDED, ft.Colors.AMBER_400),
+            ],
+        )
+
+        # 3. Separación Clara: Volumen de Ventas Cobradas del Día (Hoy)
+        ventas_hoy = [
+            t for t in todas_las_transacciones
+            if str(t.get("fecha", "")).startswith(fecha_hoy) and t.get("tipo") == "Ingreso"
+        ]
+        tot_v_hoy_bs = sum(limpiar_monto(t.get("monto_bs", 0)) for t in ventas_hoy)
+        tot_v_hoy_usd = sum(limpiar_monto(t.get("monto_usd", 0)) for t in ventas_hoy)
+
+        txt_ventas_hoy_bs = ft.Text(f"+ Bs. {tot_v_hoy_bs:,.2f}", size=13, weight=ft.FontWeight.BOLD, color=COLOR_INCOME)
+        txt_ventas_hoy_usd = ft.Text(f"+ ${tot_v_hoy_usd:,.2f}", size=11, color=COLOR_TEXT_MUTED, weight=ft.FontWeight.W_500)
+        txt_ventas_hoy_conteo = ft.Text(f"{len(ventas_hoy)} comprobantes registrados", size=10, color=COLOR_TEXT_MUTED)
+
+        tarjeta_ventas_hoy = ft.Container(
+            bgcolor=COLOR_SURFACE,
+            border_radius=ft.BorderRadius.all(12),
+            padding=ft.Padding.symmetric(horizontal=14, vertical=10),
+            border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+            content=ft.Row(
+                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[
+                    ft.Row(
+                        spacing=10,
+                        controls=[
+                            ft.Container(
+                                width=34,
+                                height=34,
+                                border_radius=ft.BorderRadius.all(10),
+                                bgcolor=ft.Colors.with_opacity(0.12, COLOR_INCOME),
+                                alignment=ft.Alignment(0, 0),
+                                content=ft.Icon(ft.Icons.POINT_OF_SALE_ROUNDED, color=COLOR_INCOME, size=18),
+                            ),
+                            ft.Column(
+                                spacing=1,
+                                controls=[
+                                    ft.Text("Ventas Cobradas Hoy", size=11, weight=ft.FontWeight.W_600, color=ft.Colors.WHITE),
+                                    txt_ventas_hoy_conteo,
+                                ],
+                            ),
+                        ],
+                    ),
+                    ft.Column(
+                        horizontal_alignment=ft.CrossAxisAlignment.END,
+                        spacing=1,
+                        controls=[
+                            txt_ventas_hoy_bs,
+                            txt_ventas_hoy_usd,
+                        ],
+                    ),
+                ],
+            ),
         )
 
     # Contenedor dinámico de la lista de transacciones
@@ -124,7 +262,7 @@ def crear_vista_dashboard(
     # Lista mutable de transacciones filtradas para render y exportación Excel
     transacciones_filtradas = list(todas_las_transacciones)
 
-    # Detalle de transacción en modal
+    # Modal de detalle de transacción
     def ver_detalle_transaccion(t):
         simbolo = "€" if str(t.get("moneda", "USD")).upper() == "EUR" else "$"
         monto_bs_val = limpiar_monto(t.get("monto_bs", 0))
@@ -139,7 +277,7 @@ def crear_vista_dashboard(
 
         desc_val = str(t.get("descripcion", "")).strip()
         detalles_controles = [
-            ft.Text(f"Banco: {t.get('banco', 'Banco')}", size=13),
+            ft.Text(f"Banco / Canal: {t.get('banco', 'Banco')}", size=13),
             ft.Text(f"Fecha: {t.get('fecha', '')}", size=13),
             ft.Text(f"Origen / Emisor: {t.get('origen', 'N/A')}", size=13),
             ft.Text(f"Tipo: {t.get('tipo', 'Ingreso')}", size=13),
@@ -157,23 +295,12 @@ def crear_vista_dashboard(
 
         detalles_controles.extend([
             ft.Divider(height=1),
-            ft.Text(
-                f"Monto Bs: Bs. {monto_bs_val:,.2f}",
-                size=14,
-                weight=ft.FontWeight.BOLD,
-            ),
-            ft.Text(
-                f"Monto Divisa: {simbolo}{monto_div_val:,.2f} ({t.get('moneda', 'USD')})",
-                size=13,
-                color=COLOR_ACCENT,
-            ),
+            ft.Text(f"Monto Bs: Bs. {monto_bs_val:,.2f}", size=14, weight=ft.FontWeight.BOLD),
+            ft.Text(f"Monto Divisa: {simbolo}{monto_div_val:,.2f} ({t.get('moneda', 'USD')})", size=13, color=COLOR_ACCENT),
         ])
 
         dlg = ft.AlertDialog(
-            title=ft.Text(
-                f"Transacción #{t.get('referencia', '')}",
-                weight=ft.FontWeight.BOLD,
-            ),
+            title=ft.Text(f"Transacción #{t.get('referencia', '')}", weight=ft.FontWeight.BOLD),
             content=ft.Column(tight=True, spacing=8, controls=detalles_controles),
             actions=[
                 ft.FilledButton(
@@ -194,11 +321,7 @@ def crear_vista_dashboard(
                 ft.Container(
                     content=ft.Column(
                         [
-                            ft.Icon(
-                                ft.Icons.SEARCH_OFF_ROUNDED,
-                                size=40,
-                                color=COLOR_TEXT_MUTED,
-                            ),
+                            ft.Icon(ft.Icons.SEARCH_OFF_ROUNDED, size=40, color=COLOR_TEXT_MUTED),
                             ft.Text(
                                 "No se encontraron movimientos con los filtros seleccionados",
                                 size=13,
@@ -257,7 +380,7 @@ def crear_vista_dashboard(
     )
 
     dropdown_filtro_banco = ft.Dropdown(
-        label="Banco",
+        label="Banco / Canal",
         border=borde_campo,
         dense=True,
         text_size=12,
@@ -270,6 +393,8 @@ def crear_vista_dashboard(
             ft.dropdown.Option("Banesco"),
             ft.dropdown.Option("BBVA Banco Provincial"),
             ft.dropdown.Option("BNC"),
+            ft.dropdown.Option("Caja Efectivo USD"),
+            ft.dropdown.Option("Zelle"),
             ft.dropdown.Option("Otros / Pago Móvil"),
         ],
         expand=3,
@@ -302,14 +427,9 @@ def crear_vista_dashboard(
             "banesco": ["banesco"],
             "bbva banco provincial": ["provincial", "bbva"],
             "bnc": ["banco nacional de credito", "credito"],
-            "otros / pago móvil": [
-                "otros",
-                "otro",
-                "pago movil",
-                "pagomovil",
-                "pago móvil",
-                "zelle",
-            ],
+            "caja efectivo usd": ["efectivo", "caja"],
+            "zelle": ["zelle", "digital"],
+            "otros / pago móvil": ["otros", "otro", "pago movil", "pagomovil", "pago móvil"],
         }
         for alias in alias_map.get(sb, []):
             if alias in tb or tb in alias:
@@ -384,17 +504,67 @@ def crear_vista_dashboard(
         except Exception:
             pass
 
+    # --- RECARGA REACTIVA DE DATOS Y BILLETERAS ---
+    def recargar_datos_completos(e=None):
+        """Recarga en tiempo real los saldos de tesorería y transacciones."""
+        nonlocal metricas_tesoreria, todas_las_transacciones
+        metricas_tesoreria = calcular_metricas_tesoreria()
+
+        if es_empleado:
+            todas_las_transacciones = obtener_transacciones_turno(emp_id, negocio_id=negocio_id)
+            res_t = obtener_resumen_turno_empleado(emp_id, negocio_id=negocio_id)
+            card_kpi_1.actualizar_valores(f"{res_t['total_comprobantes']}", "Registrados en Turno")
+            card_kpi_2.actualizar_valores(f"Bs. {res_t['total_bs']:,.2f}", "Mi Turno")
+            card_kpi_3.actualizar_valores(f"${res_t['total_usd']:,.2f}", "Equivalente USD")
+        else:
+            todas_las_transacciones = obtener_todas_las_transacciones(negocio_id)
+            card_kpi_1.actualizar_valores(
+                f"${metricas_tesoreria['total_usd']:,.2f}",
+                f"Efectivo: ${metricas_tesoreria['cash_usd']:,.2f} · Zelle: ${metricas_tesoreria['digital_usd']:,.2f}",
+            )
+            card_kpi_1.data = {"tipo": "usd_disponible", "valor": metricas_tesoreria["total_usd"]}
+
+            card_kpi_2.actualizar_valores(
+                f"Bs. {metricas_tesoreria['bank_ves']:,.2f}",
+                f"≈ ${metricas_tesoreria['ves_en_usd']:,.2f} (@ {metricas_tesoreria['tasa_bcv']:.2f})",
+            )
+            card_kpi_2.data = {"tipo": "bank_ves", "valor": metricas_tesoreria["bank_ves"]}
+
+            card_kpi_3.actualizar_valores(
+                f"${metricas_tesoreria['patrimonio_usd']:,.2f}",
+                "Liquidez Total (USD + VES)",
+            )
+            card_kpi_3.data = {"tipo": "patrimonio_usd", "valor": metricas_tesoreria["patrimonio_usd"]}
+
+            txt_chip_efectivo.value = f"${metricas_tesoreria['cash_usd']:,.2f}"
+            txt_chip_zelle.value = f"${metricas_tesoreria['digital_usd']:,.2f}"
+            txt_chip_banco.value = f"Bs. {metricas_tesoreria['bank_ves']:,.2f}"
+
+            # Actualizar ventas del día
+            v_hoy = [
+                t for t in todas_las_transacciones
+                if str(t.get("fecha", "")).startswith(fecha_hoy) and t.get("tipo") == "Ingreso"
+            ]
+            t_hoy_bs = sum(limpiar_monto(t.get("monto_bs", 0)) for t in v_hoy)
+            t_hoy_usd = sum(limpiar_monto(t.get("monto_usd", 0)) for t in v_hoy)
+            txt_ventas_hoy_bs.value = f"+ Bs. {t_hoy_bs:,.2f}"
+            txt_ventas_hoy_usd.value = f"+ ${t_hoy_usd:,.2f}"
+            txt_ventas_hoy_conteo.value = f"{len(v_hoy)} comprobantes registrados"
+
+        aplicar_filtros()
+        try:
+            if page:
+                page.update()
+        except Exception:
+            pass
+
     # --- EXPORTACIÓN DIRECTA A EXCEL ---
     if file_picker is None:
         file_picker = ft.FilePicker()
 
     async def exportar_excel(e):
         if not transacciones_filtradas:
-            mostrar_snackbar(
-                page,
-                "⚠️ No hay transacciones filtradas para exportar.",
-                es_exito=False,
-            )
+            mostrar_snackbar(page, "⚠️ No hay transacciones filtradas para exportar.", es_exito=False)
             return
 
         path_salida = await file_picker.save_file(
@@ -407,22 +577,13 @@ def crear_vista_dashboard(
 
         exito, msg = generar_reporte_excel(transacciones_filtradas, path_salida)
         if exito:
-            mostrar_snackbar(
-                page,
-                f"✅ Se exportaron {len(transacciones_filtradas)} transacciones a Excel",
-                es_exito=True,
-            )
+            mostrar_snackbar(page, f"✅ Se exportaron {len(transacciones_filtradas)} transacciones a Excel", es_exito=True)
         else:
             mostrar_snackbar(page, f"⚠️ {msg}", es_exito=False)
 
     btn_exportar_excel = ft.FilledButton(
         content=ft.Row(
-            [
-                ft.Icon(
-                    ft.Icons.FILE_DOWNLOAD_ROUNDED, color="#0B0F19", size=18
-                ),
-                txt_btn_excel,
-            ],
+            [ft.Icon(ft.Icons.FILE_DOWNLOAD_ROUNDED, color="#0B0F19", size=18), txt_btn_excel],
             alignment=ft.MainAxisAlignment.CENTER,
             spacing=8,
         ),
@@ -488,32 +649,48 @@ def crear_vista_dashboard(
         ),
     )
 
-    # Render inicial
+    # Render inicial de la lista
     renderizar_lista(todas_las_transacciones)
 
     controles_vista = []
     if es_empleado:
         controles_vista.append(banner_empleado)
+        controles_vista.extend([
+            ft.Text("Métricas de Mi Turno", size=13, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_MUTED),
+            ft.Row(
+                scroll=ft.ScrollMode.ADAPTIVE,
+                spacing=12,
+                controls=[card_kpi_1, card_kpi_2, card_kpi_3],
+            ),
+        ])
+    else:
+        # Administrador: Liquidez en Billeteras + Resumen Rápido + Ventas del Día
+        controles_vista.extend([
+            ft.Row(
+                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                controls=[
+                    ft.Text("LIQUIDEZ EN BILLETERAS", size=11, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_MUTED),
+                    ft.TextButton(
+                        "Tesorería FX",
+                        icon=ft.Icons.ARROW_FORWARD,
+                        icon_color=COLOR_ACCENT,
+                        on_click=lambda _: ir_a_pestana(2) if ir_a_pestana else None,
+                    ),
+                ],
+            ),
+            ft.Row(
+                scroll=ft.ScrollMode.ADAPTIVE,
+                spacing=12,
+                controls=[card_kpi_1, card_kpi_2, card_kpi_3],
+            ),
+            chips_billeteras_row,
+            ft.Container(height=4),
+            ft.Text("VOLUMEN DE VENTAS DEL DÍA", size=11, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_MUTED),
+            tarjeta_ventas_hoy,
+        ])
 
+    # Controles comunes de búsqueda y filtros
     controles_vista.extend([
-        # 1. Resumen Mensual / De Turno (KPIs)
-        ft.Text(
-            "Métricas de Mi Turno" if es_empleado else "Resumen Mensual",
-            size=13,
-            weight=ft.FontWeight.BOLD,
-            color=COLOR_TEXT_MUTED,
-        ),
-        ft.Row(
-            scroll=ft.ScrollMode.ADAPTIVE,
-            spacing=12,
-            controls=[
-                card_ingresos,
-                card_egresos,
-                card_balance,
-            ],
-        ),
-
-        # 2. Búsqueda y Botón Restablecer
         ft.Row(
             [
                 txt_buscar,
@@ -526,47 +703,34 @@ def crear_vista_dashboard(
             ],
             spacing=8,
         ),
-
-        # 3. Filtros Avanzados (Tipo y Banco)
         ft.Row([dropdown_filtro_tipo, dropdown_filtro_banco], spacing=8),
     ])
 
-    # Botón de refresco manual y sincronización en segundo plano (0 ms de lag)
+    # Sincronización remota y botón de refresco
     if not es_empleado and codigo_negocio:
         async def ejecutar_refresco_manual(e):
             btn_refrescar_sync.icon = ft.Icons.HOURGLASS_EMPTY
-            btn_refrescar_sync.update()
+            try:
+                btn_refrescar_sync.update()
+            except Exception:
+                pass
             try:
                 nuevos = await asyncio.to_thread(
                     sincronizar_transacciones_remotas_a_local, negocio_id, codigo_negocio
                 )
-                nonlocal todas_las_transacciones
-                todas_las_transacciones = await asyncio.to_thread(
-                    obtener_todas_las_transacciones, negocio_id
-                )
-                tot_ing_bs = sum(limpiar_monto(t.get("monto_bs", 0)) for t in todas_las_transacciones if t.get("tipo") == "Ingreso")
-                tot_ing_usd = sum(limpiar_monto(t.get("monto_usd", 0)) for t in todas_las_transacciones if t.get("tipo") == "Ingreso")
-                tot_eg_bs = sum(limpiar_monto(t.get("monto_bs", 0)) for t in todas_las_transacciones if t.get("tipo") == "Egreso")
-                tot_eg_usd = sum(limpiar_monto(t.get("monto_usd", 0)) for t in todas_las_transacciones if t.get("tipo") == "Egreso")
-                bal_bs = tot_ing_bs - tot_eg_bs
-                bal_usd = tot_ing_usd - tot_eg_usd
-
-                card_ingresos.actualizar_valores(f"Bs. {tot_ing_bs:,.2f}", f"${tot_ing_usd:,.2f}")
-                card_egresos.actualizar_valores(f"Bs. {tot_eg_bs:,.2f}", f"${tot_eg_usd:,.2f}")
-                card_balance.actualizar_valores(f"Bs. {bal_bs:,.2f}", f"${bal_usd:,.2f}")
-
-                aplicar_filtros()
-                lbl_contador.value = f"Registros: {len(transacciones_filtradas)}"
-                txt_btn_excel.value = f"EXPORTAR FILTRADOS A EXCEL ({len(transacciones_filtradas)})"
+                recargar_datos_completos()
                 if nuevos > 0:
                     mostrar_snackbar(page, f"✅ Se sincronizaron {nuevos} movimientos nuevos.", es_exito=True)
                 else:
-                    mostrar_snackbar(page, "✓ Movimientos actualizados.", es_exito=True)
+                    mostrar_snackbar(page, "✓ Movimientos y saldos actualizados.", es_exito=True)
             except Exception as err:
                 mostrar_snackbar(page, f"Aviso: {err}", es_exito=False)
             finally:
                 btn_refrescar_sync.icon = ft.Icons.REFRESH
-                page.update()
+                try:
+                    btn_refrescar_sync.update()
+                except Exception:
+                    pass
 
         btn_refrescar_sync = ft.IconButton(
             icon=ft.Icons.REFRESH,
@@ -576,45 +740,31 @@ def crear_vista_dashboard(
             on_click=ejecutar_refresco_manual,
         )
 
-        if hasattr(page, "run_task"):
+        if page and hasattr(page, "run_task"):
             async def _sincronizar_fondo():
                 try:
                     nuevos = await asyncio.to_thread(
                         sincronizar_transacciones_remotas_a_local, negocio_id, codigo_negocio
                     )
                     if nuevos > 0:
-                        nonlocal todas_las_transacciones
-                        todas_las_transacciones = await asyncio.to_thread(
-                            obtener_todas_las_transacciones, negocio_id
-                        )
-                        tot_ing_bs = sum(limpiar_monto(t.get("monto_bs", 0)) for t in todas_las_transacciones if t.get("tipo") == "Ingreso")
-                        tot_ing_usd = sum(limpiar_monto(t.get("monto_usd", 0)) for t in todas_las_transacciones if t.get("tipo") == "Ingreso")
-                        tot_eg_bs = sum(limpiar_monto(t.get("monto_bs", 0)) for t in todas_las_transacciones if t.get("tipo") == "Egreso")
-                        tot_eg_usd = sum(limpiar_monto(t.get("monto_usd", 0)) for t in todas_las_transacciones if t.get("tipo") == "Egreso")
-                        bal_bs = tot_ing_bs - tot_eg_bs
-                        bal_usd = tot_ing_usd - tot_eg_usd
-
-                        card_ingresos.actualizar_valores(f"Bs. {tot_ing_bs:,.2f}", f"${tot_ing_usd:,.2f}")
-                        card_egresos.actualizar_valores(f"Bs. {tot_eg_bs:,.2f}", f"${tot_eg_usd:,.2f}")
-                        card_balance.actualizar_valores(f"Bs. {bal_bs:,.2f}", f"${bal_usd:,.2f}")
-
-                        aplicar_filtros()
-                        lbl_contador.value = f"Registros: {len(transacciones_filtradas)}"
-                        txt_btn_excel.value = f"EXPORTAR FILTRADOS A EXCEL ({len(transacciones_filtradas)})"
-                        page.update()
+                        recargar_datos_completos()
                 except Exception:
                     pass
 
             page.run_task(_sincronizar_fondo)
     else:
-        btn_refrescar_sync = ft.Container(width=0, height=0)
+        btn_refrescar_sync = ft.IconButton(
+            icon=ft.Icons.REFRESH,
+            icon_size=18,
+            icon_color=COLOR_ACCENT,
+            tooltip="Actualizar saldos y movimientos",
+            on_click=lambda _: recargar_datos_completos(),
+        )
 
-    # El botón de exportación a Excel solo está disponible para el Dueño/Admin
     if not es_empleado:
         controles_vista.append(btn_exportar_excel)
 
     controles_vista.extend([
-        # 5. Cabecera de Movimientos con Contador
         ft.Row(
             alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
             controls=[
@@ -634,15 +784,13 @@ def crear_vista_dashboard(
                 lbl_contador,
             ],
         ),
-
-        # 6. Lista de Tarjetas
         columna_transacciones,
         ft.Container(height=20),
     ])
 
     return ft.ListView(
         expand=True,
-        spacing=14,
+        spacing=12,
         padding=ft.Padding.symmetric(horizontal=16, vertical=12),
         controls=controles_vista,
     )
