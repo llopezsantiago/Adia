@@ -108,26 +108,25 @@ def crear_vista_conciliacion(
               ),
               lbl_saldo_real_banco,
               ft.Divider(color=COLOR_BORDER_SUBTLE, height=1),
-              ft.Row(
-                  alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+              ft.Column(
+                  spacing=8,
                   controls=[
-                      ft.Column(
-                          spacing=2,
+                      ft.Row(
+                          alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                           controls=[
                               ft.Text(
-                                  "Total Comisiones Cobradas",
+                                  "Comisiones:",
                                   size=11,
                                   color=COLOR_TEXT_MUTED,
                               ),
                               lbl_total_comisiones,
                           ],
                       ),
-                      ft.Column(
-                          horizontal_alignment=ft.CrossAxisAlignment.END,
-                          spacing=2,
+                      ft.Row(
+                          alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                           controls=[
                               ft.Text(
-                                  "Total Abonos Ingresados",
+                                  "Abonos Banco:",
                                   size=11,
                                   color=COLOR_TEXT_MUTED,
                               ),
@@ -142,26 +141,33 @@ def crear_vista_conciliacion(
 
   # KPI Cards
   lbl_kpi_conciliados = ft.Text(
-      "Bs. 0.00", size=14, weight=ft.FontWeight.BOLD, color=COLOR_INCOME
+      "Bs. 0.00", size=12, weight=ft.FontWeight.BOLD, color=COLOR_INCOME
   )
   lbl_kpi_no_acred = ft.Text(
-      "Bs. 0.00", size=14, weight=ft.FontWeight.BOLD, color=COLOR_EXPENSE
+      "Bs. 0.00", size=12, weight=ft.FontWeight.BOLD, color=COLOR_EXPENSE
   )
   lbl_kpi_huerfanos = ft.Text(
-      "Bs. 0.00", size=14, weight=ft.FontWeight.BOLD, color=COLOR_ACCENT
+      "Bs. 0.00", size=12, weight=ft.FontWeight.BOLD, color=COLOR_ACCENT
   )
 
   def crear_kpi_mini(titulo, txt_monto, color_badge):
     return ft.Container(
-        expand=1,
+        col={"xs": 4, "sm": 4},
         bgcolor=COLOR_SURFACE,
         border_radius=ft.BorderRadius.all(12),
-        padding=ft.Padding.all(10),
+        padding=ft.Padding.symmetric(horizontal=6, vertical=10),
         border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
         content=ft.Column(
             spacing=3,
+            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
             controls=[
-                ft.Text(titulo, size=11, color=COLOR_TEXT_MUTED),
+                ft.Text(
+                    titulo,
+                    size=10,
+                    color=COLOR_TEXT_MUTED,
+                    no_wrap=True,
+                    text_align=ft.TextAlign.CENTER,
+                ),
                 txt_monto,
             ],
         ),
@@ -708,9 +714,10 @@ def crear_vista_conciliacion(
                   ],
               ),
           ),
-          # 3. KPIs de comprobantes
-          ft.Row(
-              spacing=8,
+          # 3. KPIs de comprobantes en ResponsiveRow para evitar desbordes en teléfonos
+          ft.ResponsiveRow(
+              spacing=6,
+              run_spacing=6,
               controls=[
                   crear_kpi_mini(
                       "Conciliados", lbl_kpi_conciliados, COLOR_INCOME

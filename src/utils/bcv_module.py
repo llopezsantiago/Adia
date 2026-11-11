@@ -1,9 +1,12 @@
 # src/utils/bcv_module.py
 from datetime import datetime
 import re
-import ssl
-import urllib.request
+import requests
+import urllib3
 from src.database.database import guardar_configuracion, obtener_configuracion
+
+# Suprimir advertencias de SSL al consultar el portal del BCV
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 _cache_tasa_bcv = {
     "tasa_usd": 0.0,
@@ -55,71 +58,64 @@ def actualizar_tasas_bcv_red() -> tuple[float, float]:
 
   try:
     url = "https://www.bcv.org.ve/"
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-                " (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-            )
-        },
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+            " (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        )
+    }
+
+    response = requests.get(url, headers=headers, timeout=4, verify=False)
+    html_content = response.text
+
+    # Buscar Dólar (USD)
+    match_dolar = re.search(
+        r"USD[^\d]*([0-9]{1,3}(?:\.[0-9]{3})*,\d+)",
+        html_content,
+        re.IGNORECASE | re.DOTALL,
     )
-
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
-
-    with urllib.request.urlopen(req, timeout=4, context=ctx) as response:
-      html_content = response.read().decode("utf-8", errors="replace")
-
-      # Buscar Dólar (USD)
+    if not match_dolar:
       match_dolar = re.search(
-          r"USD[^\d]*([0-9]{1,3}(?:\.[0-9]{3})*,\d+)",
+          r'<div\s+id="dolar"[^>]*>.*?([0-9]{1,3}(?:\.[0-9]{3})*,\d+)',
           html_content,
-          re.IGNORECASE | re.DOTALL,
+          re.DOTALL,
       )
-      if not match_dolar:
-        match_dolar = re.search(
-            r'<div\s+id="dolar"[^>]*>.*?([0-9]{1,3}(?:\.[0-9]{3})*,\d+)',
-            html_content,
-            re.DOTALL,
-        )
 
-      # Buscar Euro (EUR)
+    # Buscar Euro (EUR)
+    match_euro = re.search(
+        r"EUR[^\d]*([0-9]{1,3}(?:\.[0-9]{3})*,\d+)",
+        html_content,
+        re.IGNORECASE | re.DOTALL,
+    )
+    if not match_euro:
       match_euro = re.search(
-          r"EUR[^\d]*([0-9]{1,3}(?:\.[0-9]{3})*,\d+)",
+          r'<div\s+id="euro"[^>]*>.*?([0-9]{1,3}(?:\.[0-9]{3})*,\d+)',
           html_content,
-          re.IGNORECASE | re.DOTALL,
+          re.DOTALL,
       )
-      if not match_euro:
-        match_euro = re.search(
-            r'<div\s+id="euro"[^>]*>.*?([0-9]{1,3}(?:\.[0-9]{3})*,\d+)',
-            html_content,
-            re.DOTALL,
-        )
 
-      tasa_usd = 0.0
-      tasa_eur = 0.0
+    tasa_usd = 0.0
+    tasa_eur = 0.0
 
-      if match_dolar:
-        tasa_usd = float(
-            match_dolar.group(1).replace(".", "").replace(",", ".")
-        )
+    if match_dolar:
+      tasa_usd = float(
+          match_dolar.group(1).replace(".", "").replace(",", ".")
+      )
 
-      if match_euro:
-        tasa_eur = float(match_euro.group(1).replace(".", "").replace(",", "."))
+    if match_euro:
+      tasa_eur = float(match_euro.group(1).replace(".", "").replace(",", "."))
 
-      if tasa_usd > 0 and tasa_eur > 0:
-        _cache_tasa_bcv["tasa_usd"] = tasa_usd
-        _cache_tasa_bcv["tasa_eur"] = tasa_eur
-        _cache_tasa_bcv["fecha"] = hoy
+    if tasa_usd > 0 and tasa_eur > 0:
+      _cache_tasa_bcv["tasa_usd"] = tasa_usd
+      _cache_tasa_bcv["tasa_eur"] = tasa_eur
+      _cache_tasa_bcv["fecha"] = hoy
 
-        # Persistencia en SQLite
-        guardar_configuracion("tasa_bcv_usd", str(tasa_usd))
-        guardar_configuracion("tasa_bcv_eur", str(tasa_eur))
-        guardar_configuracion("tasa_bcv_fecha", hoy)
+      # Persistencia en SQLite
+      guardar_configuracion("tasa_bcv_usd", str(tasa_usd))
+      guardar_configuracion("tasa_bcv_eur", str(tasa_eur))
+      guardar_configuracion("tasa_bcv_fecha", hoy)
 
-        return tasa_usd, tasa_eur
+      return tasa_usd, tasa_eur
 
   except Exception as e:
     print(f"⚠️ Aviso BCV: Error de conexión, usando valor guardado: {e}")
@@ -155,3 +151,21 @@ def obtener_tasas_bcv() -> tuple[float, float]:
 def obtener_tasa_bcv_actual() -> float:
   usd, _ = obtener_tasas_bcv()
   return usd
+
+
+def establecer_tasa_manual(tasa_usd: float, tasa_eur: float = 0.0) -> tuple[float, float]:
+  """Permite fijar manualmente la tasa en memoria y SQLite (ej. ante contingencias o modo offline)."""
+  global _cache_tasa_bcv
+  hoy = datetime.now().strftime("%Y-%m-%d")
+  usd_flt = round(float(tasa_usd), 2)
+  eur_flt = round(float(tasa_eur), 2) if tasa_eur > 0 else round(usd_flt * 1.08, 2)
+
+  _cache_tasa_bcv["tasa_usd"] = usd_flt
+  _cache_tasa_bcv["tasa_eur"] = eur_flt
+  _cache_tasa_bcv["fecha"] = hoy
+
+  guardar_configuracion("tasa_bcv_usd", str(usd_flt))
+  guardar_configuracion("tasa_bcv_eur", str(eur_flt))
+  guardar_configuracion("tasa_bcv_fecha", hoy)
+
+  return usd_flt, eur_flt

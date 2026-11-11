@@ -179,21 +179,25 @@ def crear_vista_negocio(
     def modal_configurar_app_lock(e=None):
         esta_activo = SessionManager.es_bloqueo_habilitado()
         txt_pin_lock = ft.TextField(
-            label="PIN Rápido de Dueño (4 dígitos)",
+            label="PIN (4 dígitos)",
             password=True,
             can_reveal_password=True,
             max_length=4,
             keyboard_type=ft.KeyboardType.NUMBER,
             text_align=ft.TextAlign.CENTER,
+            dense=True,
+            content_padding=14,
             border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
         )
         txt_pin_lock_confirm = ft.TextField(
-            label="Confirmar PIN (4 dígitos)",
+            label="Confirmar PIN",
             password=True,
             can_reveal_password=True,
             max_length=4,
             keyboard_type=ft.KeyboardType.NUMBER,
             text_align=ft.TextAlign.CENTER,
+            dense=True,
+            content_padding=14,
             border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
         )
         switch_lock_activo = ft.Switch(
@@ -233,19 +237,23 @@ def crear_vista_negocio(
 
         modal_lock = ft.AlertDialog(
             title=ft.Row([ft.Icon(ft.Icons.SECURITY_ROUNDED, color=COLOR_ACCENT), ft.Text("Bloqueo de Aplicación")], spacing=8),
-            content=ft.Column(
-                [
-                    ft.Text("Protege el acceso a la app exigiendo PIN o Huella cada vez que se reabre.", size=12, color=COLOR_TEXT_MUTED),
-                    switch_lock_activo,
-                    ft.Divider(height=1),
-                    ft.Text("Definir PIN de Administrador (4 dígitos)", size=12, weight=ft.FontWeight.W_600),
-                    txt_pin_lock,
-                    txt_pin_lock_confirm,
-                    ft.Divider(height=1),
-                    switch_huella_admin,
-                ],
-                tight=True,
-                spacing=10,
+            content=ft.Container(
+                width=340,
+                content=ft.Column(
+                    scroll=ft.ScrollMode.ADAPTIVE,
+                    spacing=12,
+                    controls=[
+                        ft.Text("Protege el acceso a la app exigiendo PIN o Huella cada vez que se reabre.", size=12, color=COLOR_TEXT_MUTED),
+                        switch_lock_activo,
+                        ft.Divider(height=1),
+                        ft.Text("Definir PIN de Administrador (4 dígitos)", size=12, weight=ft.FontWeight.W_600),
+                        txt_pin_lock,
+                        txt_pin_lock_confirm,
+                        ft.Divider(height=1),
+                        switch_huella_admin,
+                    ],
+                    tight=True,
+                ),
             ),
             actions=[
                 ft.TextButton("Cancelar", on_click=lambda _: cerrar_dialogo(page, modal_lock)),

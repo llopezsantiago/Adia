@@ -116,9 +116,11 @@ def crear_vista_gestion_personal(page: ft.Page, on_volver=None):
             hint_text="Ej. Marcos Martínez",
             border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
             text_align=ft.TextAlign.CENTER,
+            dense=True,
+            content_padding=14,
         )
         input_pin = ft.TextField(
-            label="PIN de Acceso (4 dígitos)",
+            label="PIN (4 dígitos)",
             hint_text="••••",
             password=True,
             can_reveal_password=True,
@@ -126,6 +128,8 @@ def crear_vista_gestion_personal(page: ft.Page, on_volver=None):
             max_length=4,
             border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
             text_align=ft.TextAlign.CENTER,
+            dense=True,
+            content_padding=14,
         )
 
         def guardar_operador(ev):
@@ -139,7 +143,15 @@ def crear_vista_gestion_personal(page: ft.Page, on_volver=None):
 
         modal_op = ft.AlertDialog(
             title=ft.Text("Nuevo Operador de Caja"),
-            content=ft.Column([input_nombre, input_pin], tight=True, spacing=12),
+            content=ft.Container(
+                width=340,
+                content=ft.Column(
+                    [input_nombre, input_pin],
+                    scroll=ft.ScrollMode.ADAPTIVE,
+                    tight=True,
+                    spacing=12,
+                ),
+            ),
             actions=[
                 ft.TextButton("Cancelar", on_click=lambda _: cerrar_dialogo(page, modal_op)),
                 ft.FilledButton(

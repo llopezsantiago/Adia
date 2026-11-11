@@ -9,6 +9,7 @@
 import os
 import sys
 import unittest
+import flet as ft
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
@@ -59,20 +60,28 @@ class TestDashboardTreasurySync(unittest.TestCase):
 
         self.assertGreaterEqual(len(kpi_cards), 3, "El dashboard debe tener al menos 3 tarjetas KPI principales.")
 
+        cards_por_tipo = {c.data.get("tipo"): c for c in kpi_cards if isinstance(getattr(c, "data", None), dict)}
+
         # KPI 1: Dólares Disponibles
-        card_usd = kpi_cards[0]
+        card_usd = cards_por_tipo.get("usd_disponible")
+        self.assertIsNotNone(card_usd)
         self.assertEqual(card_usd.data.get("tipo"), "usd_disponible")
         self.assertEqual(card_usd.data.get("valor"), total_usd_esperado)
-        self.assertIn(f"${total_usd_esperado:,.2f}", card_usd.lbl_bs.value)
+        self.assertTrue(
+            f"${total_usd_esperado:,.2f}" in card_usd.lbl_bs.value
+            or f"${total_usd_esperado:,.2f}" in card_usd.lbl_usd.value
+        )
 
         # KPI 2: Bolívares en Banco
-        card_ves = kpi_cards[1]
+        card_ves = cards_por_tipo.get("bank_ves")
+        self.assertIsNotNone(card_ves)
         self.assertEqual(card_ves.data.get("tipo"), "bank_ves")
         self.assertEqual(card_ves.data.get("valor"), sal_ves)
         self.assertIn(f"Bs. {sal_ves:,.2f}", card_ves.lbl_bs.value)
 
         # KPI 3: Patrimonio Consolidado
-        card_patrimonio = kpi_cards[2]
+        card_patrimonio = cards_por_tipo.get("patrimonio_usd")
+        self.assertIsNotNone(card_patrimonio)
         self.assertEqual(card_patrimonio.data.get("tipo"), "patrimonio_usd")
         self.assertGreaterEqual(card_patrimonio.data.get("valor"), total_usd_esperado)
 

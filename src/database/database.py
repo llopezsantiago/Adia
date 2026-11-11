@@ -115,6 +115,10 @@ def limpiar_monto(valor) -> float:
     return 0.0
 
 
+# Alias descriptivo para análisis numérico local de montos y tasas
+parse_monto_local = limpiar_monto
+
+
 def extraer_sufijo_referencia(referencia: str, longitud: int = 6) -> str:
   """Extrae los últimos dígitos de la referencia para matching por sufijo."""
   if not referencia:

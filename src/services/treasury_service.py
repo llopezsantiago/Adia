@@ -6,10 +6,12 @@ y las transacciones atómicas de compra y venta de divisas en arquitectura local
 """
 
 from datetime import datetime
+import os
 import sqlite3
 from typing import Any
 import uuid
 from src.database.database import (
+    DB_PATH,
     inicializar_bd,
     obtener_billetera_por_id,
     obtener_conexion_bd,
@@ -518,3 +520,53 @@ def withdraw_funds(
 def list_fx_transactions(limit: int = 50) -> list[dict[str, Any]]:
   """Retorna el historial de transacciones cambiarias."""
   return obtener_transacciones_fx(limite=limit)
+
+
+def backup_database(destination_path: str) -> bool:
+  """Genera una copia de seguridad consistente de la base de datos SQLite actual.
+
+  Utiliza la API online backup de SQLite (conn.backup), garantizando que las páginas
+  en memoria y las transacciones activas en modo WAL se sincronicen de forma atómica.
+  Valida que `PRAGMA integrity_check` retorne 'ok' en la base de datos resultante.
+  """
+  if not destination_path:
+    return False
+
+  try:
+    inicializar_bd()
+    dest_dir = os.path.dirname(os.path.abspath(destination_path))
+    if dest_dir and not os.path.exists(dest_dir):
+      os.makedirs(dest_dir, exist_ok=True)
+
+    # 1. Conexión de origen y volcado de páginas WAL
+    src_conn = obtener_conexion_bd()
+    try:
+      try:
+        src_conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
+      except Exception:
+        pass
+
+      # 2. Respaldo atómico a la conexión de destino
+      dst_conn = sqlite3.connect(destination_path)
+      try:
+        src_conn.backup(dst_conn)
+      finally:
+        dst_conn.close()
+    finally:
+      src_conn.close()
+
+    # 3. Verificación de integridad PRAGMA integrity_check
+    check_conn = sqlite3.connect(destination_path)
+    try:
+      cursor = check_conn.cursor()
+      cursor.execute("PRAGMA integrity_check;")
+      res = cursor.fetchone()
+      if res and res[0] == "ok":
+        return True
+    finally:
+      check_conn.close()
+
+    return False
+  except Exception as ex:
+    print(f"⚠️ Error al crear copia de seguridad de base de datos: {ex}")
+    return False

@@ -128,38 +128,41 @@ def crear_vista_dashboard(
         tarjeta_ventas_hoy = None
         chips_billeteras_row = None
     else:
-        # Administrador / Dueño: KPIs de Liquidez Real y Arqueo Consolidado
+        # Administrador / Dueño: KPIs de Liquidez Real y Arqueo Consolidado (Estructura Arqueo Tesorería FX)
         todas_las_transacciones = obtener_todas_las_transacciones(negocio_id)
 
+        # Fila 1: Dos tarjetas 50/50: Caja Efectivo USD y Zelle / Digital USD
         card_kpi_1 = MobileKPICard(
-            "Dólares Disponibles",
-            f"${metricas_tesoreria['total_usd']:,.2f}",
-            f"Efectivo: ${metricas_tesoreria['cash_usd']:,.2f} · Zelle: ${metricas_tesoreria['digital_usd']:,.2f}",
-            ft.Icons.ATTACH_MONEY_ROUNDED,
+            "Caja Efectivo USD",
+            f"${metricas_tesoreria['cash_usd']:,.2f}",
+            f"Total: ${metricas_tesoreria['total_usd']:,.2f}",
+            ft.Icons.PAYMENTS_ROUNDED,
             COLOR_INCOME,
             on_click=lambda _: ir_a_pestana(2) if ir_a_pestana else None,
         )
         card_kpi_1.data = {"tipo": "usd_disponible", "valor": metricas_tesoreria["total_usd"]}
 
-        card_kpi_2 = MobileKPICard(
-            "Bolívares en Banco",
-            f"Bs. {metricas_tesoreria['bank_ves']:,.2f}",
-            f"≈ ${metricas_tesoreria['ves_en_usd']:,.2f} (@ {metricas_tesoreria['tasa_bcv']:.2f})",
-            ft.Icons.ACCOUNT_BALANCE_ROUNDED,
-            ft.Colors.AMBER_400,
-            on_click=lambda _: ir_a_pestana(2) if ir_a_pestana else None,
-        )
-        card_kpi_2.data = {"tipo": "bank_ves", "valor": metricas_tesoreria["bank_ves"]}
-
         card_kpi_3 = MobileKPICard(
-            "Patrimonio Total",
-            f"${metricas_tesoreria['patrimonio_usd']:,.2f}",
-            "Liquidez Total (USD + VES)",
-            ft.Icons.SAVINGS_ROUNDED,
+            "Zelle / Digital USD",
+            f"${metricas_tesoreria['digital_usd']:,.2f}",
+            f"Patrimonio: ${metricas_tesoreria['patrimonio_usd']:,.2f}",
+            ft.Icons.ACCOUNT_BALANCE_WALLET_ROUNDED,
             COLOR_ACCENT,
             on_click=lambda _: ir_a_pestana(2) if ir_a_pestana else None,
         )
         card_kpi_3.data = {"tipo": "patrimonio_usd", "valor": metricas_tesoreria["patrimonio_usd"]}
+
+        # Fila 2: Tarjeta horizontal completa: Banco VES (Pago Móvil)
+        card_kpi_2 = MobileKPICard(
+            "Banco VES (Pago Móvil)",
+            f"Bs. {metricas_tesoreria['bank_ves']:,.2f}",
+            f"≈ ${metricas_tesoreria['ves_en_usd']:,.2f} (@ {metricas_tesoreria['tasa_bcv']:.2f})",
+            ft.Icons.ACCOUNT_BALANCE_ROUNDED,
+            ft.Colors.AMBER_400,
+            horizontal=True,
+            on_click=lambda _: ir_a_pestana(2) if ir_a_pestana else None,
+        )
+        card_kpi_2.data = {"tipo": "bank_ves", "valor": metricas_tesoreria["bank_ves"]}
 
         # 2. Resumen Rápido de Billeteras (Desglose Compacto e Interactivo)
         def formatear_monto_chip(monto: float, moneda: str = "USD") -> str:
@@ -392,6 +395,8 @@ def crear_vista_dashboard(
                         descripcion=str(t.get("descripcion", "")).strip(),
                         monto_principal=monto_principal,
                         monto_secundario=monto_secundario,
+                        cliente=str(t.get("origen", "")).strip(),
+                        tipo_cobro=tipo_cobro_t,
                     )
                 )
             columna_transacciones.controls = controles_tarjetas
@@ -564,22 +569,22 @@ def crear_vista_dashboard(
         else:
             todas_las_transacciones = obtener_todas_las_transacciones(negocio_id)
             card_kpi_1.actualizar_valores(
-                f"${metricas_tesoreria['total_usd']:,.2f}",
-                f"Efectivo: ${metricas_tesoreria['cash_usd']:,.2f} · Zelle: ${metricas_tesoreria['digital_usd']:,.2f}",
+                f"${metricas_tesoreria['cash_usd']:,.2f}",
+                f"Total: ${metricas_tesoreria['total_usd']:,.2f}",
             )
             card_kpi_1.data = {"tipo": "usd_disponible", "valor": metricas_tesoreria["total_usd"]}
+
+            card_kpi_3.actualizar_valores(
+                f"${metricas_tesoreria['digital_usd']:,.2f}",
+                f"Patrimonio: ${metricas_tesoreria['patrimonio_usd']:,.2f}",
+            )
+            card_kpi_3.data = {"tipo": "patrimonio_usd", "valor": metricas_tesoreria["patrimonio_usd"]}
 
             card_kpi_2.actualizar_valores(
                 f"Bs. {metricas_tesoreria['bank_ves']:,.2f}",
                 f"≈ ${metricas_tesoreria['ves_en_usd']:,.2f} (@ {metricas_tesoreria['tasa_bcv']:.2f})",
             )
             card_kpi_2.data = {"tipo": "bank_ves", "valor": metricas_tesoreria["bank_ves"]}
-
-            card_kpi_3.actualizar_valores(
-                f"${metricas_tesoreria['patrimonio_usd']:,.2f}",
-                "Liquidez Total (USD + VES)",
-            )
-            card_kpi_3.data = {"tipo": "patrimonio_usd", "valor": metricas_tesoreria["patrimonio_usd"]}
 
             txt_chip_efectivo.value = formatear_monto_chip(metricas_tesoreria['cash_usd'], "USD")
             txt_chip_zelle.value = formatear_monto_chip(metricas_tesoreria['digital_usd'], "USD")
@@ -731,9 +736,9 @@ def crear_vista_dashboard(
                 spacing=8,
                 run_spacing=8,
                 controls=[
-                    ft.Container(card_kpi_1, col={"xs": 12, "sm": 4}),
-                    ft.Container(card_kpi_2, col={"xs": 6, "sm": 4}),
-                    ft.Container(card_kpi_3, col={"xs": 6, "sm": 4}),
+                    ft.Container(card_kpi_1, col={"xs": 6, "sm": 6}),
+                    ft.Container(card_kpi_3, col={"xs": 6, "sm": 6}),
+                    ft.Container(card_kpi_2, col={"xs": 12, "sm": 12}),
                 ],
             ),
             chips_billeteras_row,

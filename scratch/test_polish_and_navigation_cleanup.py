@@ -146,10 +146,10 @@ class TestPolishAndNavigationCleanup(unittest.TestCase):
         self.assertIsNotNone(vista)
 
         textos = self._extraer_textos(vista)
-        # Debe contener formato compacto con 'K' en el saldo en Bolívares
+        # Debe contener formato compacto con 'K' o 'M' en el saldo en Bolívares
         self.assertTrue(
-            any("Bs." in t and t.strip().endswith("K") for t in textos),
-            f"El chip de banco debe formatear cifras grandes con 'K'. Textos encontrados: {textos}"
+            any("Bs." in t and (t.strip().endswith("K") or t.strip().endswith("M")) for t in textos),
+            f"El chip de banco debe formatear cifras grandes con 'K' o 'M'. Textos encontrados: {textos}"
         )
 
 
