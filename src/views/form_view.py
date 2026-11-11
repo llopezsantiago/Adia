@@ -90,8 +90,6 @@ def crear_formulario_registro(
         col={"xs": 12, "sm": 12},
         border=borde_campo,
         text_size=13,
-        dense=True,
-        content_padding=14,
         bgcolor=COLOR_SURFACE_HIGH,
         options=[],
     )
@@ -141,30 +139,12 @@ def crear_formulario_registro(
     actualizar_dropdown_billeteras("pago_movil")
 
     # --- CAMPOS DEL FORMULARIO ---
-    txt_tasa_header = ft.Text(
-        f"1 USD = Bs. {tasa_activa['valor']:.2f}",
-        size=10,
-        weight=ft.FontWeight.W_600,
-        color=COLOR_TEXT_MUTED,
-    )
-
-    txt_indicador_reactivo = ft.Text(
-        f"≈ $ 0.00 USD (@ {tasa_activa['valor']:.2f})",
-        size=12,
-        color=COLOR_TEXT_MUTED,
-        weight=ft.FontWeight.W_500,
-        text_align=ft.TextAlign.CENTER,
-    )
-
     txt_fecha = ft.TextField(
         label="Fecha",
         value=datetime.now().strftime("%Y-%m-%d"),
-        col={"xs": 12, "sm": 12},
+        col={"xs": 12, "sm": 6},
         border=borde_campo,
         text_size=13,
-        height=48,
-        dense=True,
-        content_padding=14,
         bgcolor=COLOR_SURFACE_HIGH,
     )
 
@@ -172,25 +152,18 @@ def crear_formulario_registro(
         label="Referencia",
         value="",
         hint_text="Nro. de comprobante (Requerido)",
-        col={"xs": 12, "sm": 12},
+        col={"xs": 12, "sm": 6},
         border=borde_campo,
         text_size=13,
-        height=48,
-        dense=True,
-        content_padding=14,
         bgcolor=COLOR_SURFACE_HIGH,
     )
 
     txt_origen = ft.TextField(
-        label="Cliente / Pagador",
+        label="Nombre / Emisor",
         value="",
         hint_text="Nombre del pagador o cliente",
-        col={"xs": 12, "sm": 12},
         border=borde_campo,
         text_size=13,
-        height=48,
-        dense=True,
-        content_padding=14,
         prefix_icon=ft.Icons.PERSON_OUTLINE,
         bgcolor=COLOR_SURFACE_HIGH,
     )
@@ -200,15 +173,9 @@ def crear_formulario_registro(
         label="Monto (Bs.)",
         value="",
         hint_text="0.00",
-        col={"xs": 12, "sm": 12},
+        col={"xs": 12, "sm": 6},
         border=borde_campo,
-        text_size=28,
-        text_style=ft.TextStyle(weight=ft.FontWeight.BOLD, color=COLOR_INCOME),
-        text_align=ft.TextAlign.CENTER,
-        prefix=ft.Text("Bs. ", size=18, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_MUTED),
-        height=52,
-        dense=True,
-        content_padding=14,
+        text_size=13,
         keyboard_type=ft.KeyboardType.NUMBER,
         bgcolor=COLOR_SURFACE_HIGH,
     )
@@ -216,14 +183,11 @@ def crear_formulario_registro(
     txt_monto_usd_calc = ft.TextField(
         label="Equivalente ($)",
         value="$ 0.00",
-        col={"xs": 12, "sm": 12},
+        col={"xs": 12, "sm": 6},
         border=borde_campo,
         text_size=13,
         read_only=True,
-        dense=True,
-        content_padding=14,
         bgcolor=COLOR_SURFACE_HIGH,
-        visible=False,
     )
 
     # 2. Campos para Modo $ Efectivo / $ Digital
@@ -231,31 +195,26 @@ def crear_formulario_registro(
         label="Monto ($)",
         value="",
         hint_text="0.00",
-        col={"xs": 12, "sm": 12},
+        col={"xs": 12, "sm": 6},
         border=borde_campo,
-        text_size=28,
-        text_style=ft.TextStyle(weight=ft.FontWeight.BOLD, color=COLOR_ACCENT),
-        text_align=ft.TextAlign.CENTER,
-        prefix=ft.Text("$ ", size=18, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_MUTED),
-        height=52,
-        dense=True,
-        content_padding=14,
+        text_size=13,
         keyboard_type=ft.KeyboardType.NUMBER,
         bgcolor=COLOR_SURFACE_HIGH,
-        visible=False,
     )
 
     txt_monto_bs_equivalente = ft.TextField(
         label="Equivalente (Bs.)",
         value="Bs. 0.00",
-        col={"xs": 12, "sm": 12},
+        col={"xs": 12, "sm": 6},
         border=borde_campo,
         text_size=13,
         read_only=True,
-        dense=True,
-        content_padding=14,
         bgcolor=COLOR_SURFACE_HIGH,
     )
+
+    # Fila responsiva de montos condicionales
+    row_monto_bs_group = ft.ResponsiveRow([txt_monto_bs, txt_monto_usd_calc], spacing=8, run_spacing=8, visible=True)
+    row_monto_usd_group = ft.ResponsiveRow([txt_monto_usd_input, txt_monto_bs_equivalente], spacing=8, run_spacing=8, visible=False)
 
     txt_tasa_display = ft.Text(
         f"Bs. {tasa_activa['valor']:.2f}",
@@ -270,9 +229,6 @@ def crear_formulario_registro(
         col={"xs": 12, "sm": 12},
         border=borde_campo,
         text_size=13,
-        height=48,
-        dense=True,
-        content_padding=14,
         bgcolor=COLOR_SURFACE_HIGH,
         options=list(OPCIONES_BANCOS_VES),
     )
@@ -283,9 +239,6 @@ def crear_formulario_registro(
         col={"xs": 12, "sm": 12},
         border=borde_campo,
         text_size=13,
-        height=48,
-        dense=True,
-        content_padding=14,
         bgcolor=COLOR_SURFACE_HIGH,
         options=[
             ft.dropdown.Option(key=cat, text=cat)
@@ -295,14 +248,10 @@ def crear_formulario_registro(
 
     txt_descripcion = ft.TextField(
         label="Descripción Corta",
-        hint_text="Ej: Pago almuerzo / Venta",
+        hint_text="Ej: Pago almuerzo / Venta mostrador",
         value="",
-        col={"xs": 12, "sm": 12},
         border=borde_campo,
         text_size=13,
-        height=48,
-        dense=True,
-        content_padding=14,
         bgcolor=COLOR_SURFACE_HIGH,
     )
 
@@ -338,8 +287,6 @@ def crear_formulario_registro(
         col={"xs": 12, "sm": 12},
         border=borde_campo,
         text_size=13,
-        dense=True,
-        content_padding=14,
         bgcolor=COLOR_SURFACE_HIGH,
         options=[
             ft.dropdown.Option(key="Ingreso", text="Ingreso"),
@@ -360,17 +307,13 @@ def crear_formulario_registro(
             if tasa_activa["valor"] > 0 and monto_bs > 0:
                 calculado = monto_bs / tasa_activa["valor"]
                 txt_monto_usd_calc.value = f"{simbolo}{calculado:,.2f}"
-                txt_indicador_reactivo.value = f"≈ {simbolo}{calculado:,.2f} {tasa_activa['moneda']} (@ {tasa_activa['valor']:.2f})"
             else:
                 txt_monto_usd_calc.value = f"{simbolo}0.00"
-                txt_indicador_reactivo.value = f"≈ {simbolo}0.00 {tasa_activa['moneda']} (@ {tasa_activa['valor']:.2f})"
         except Exception:
             txt_monto_usd_calc.value = "$ 0.00"
-            txt_indicador_reactivo.value = "≈ $ 0.00 USD"
 
         try:
             txt_monto_usd_calc.update()
-            txt_indicador_reactivo.update()
         except Exception:
             pass
 
@@ -381,17 +324,13 @@ def crear_formulario_registro(
             if tasa_activa["valor"] > 0 and monto_usd > 0:
                 calculado_bs = monto_usd * tasa_activa["valor"]
                 txt_monto_bs_equivalente.value = f"Bs. {calculado_bs:,.2f}"
-                txt_indicador_reactivo.value = f"≈ Bs. {calculado_bs:,.2f} (@ {tasa_activa['valor']:.2f})"
             else:
                 txt_monto_bs_equivalente.value = "Bs. 0.00"
-                txt_indicador_reactivo.value = f"≈ Bs. 0.00 (@ {tasa_activa['valor']:.2f})"
         except Exception:
             txt_monto_bs_equivalente.value = "Bs. 0.00"
-            txt_indicador_reactivo.value = "≈ Bs. 0.00"
 
         try:
             txt_monto_bs_equivalente.update()
-            txt_indicador_reactivo.update()
         except Exception:
             pass
 
@@ -403,7 +342,6 @@ def crear_formulario_registro(
         tasa_activa["moneda"] = moneda
         tasa_activa["valor"] = tasas[moneda]
         txt_tasa_display.value = f"Bs. {tasa_activa['valor']:.2f}"
-        txt_tasa_header.value = f"1 {moneda} = Bs. {tasa_activa['valor']:.2f}"
 
         btn_usd.bgcolor = COLOR_ACCENT if moneda == "USD" else COLOR_SURFACE_HIGH
         btn_usd.content.color = "#0B0F19" if moneda == "USD" else ft.Colors.WHITE
@@ -417,7 +355,6 @@ def crear_formulario_registro(
             btn_usd.update()
             btn_eur.update()
             txt_tasa_display.update()
-            txt_tasa_header.update()
         except Exception:
             pass
 
@@ -437,35 +374,6 @@ def crear_formulario_registro(
         border_radius=ft.BorderRadius.all(10),
         ink=True,
         on_click=lambda _: cambiar_tasa("EUR"),
-    )
-
-    # Tarjeta compacta de cálculo para divisas con tasa BCV activa
-    card_calculo_divisas = ft.Container(
-        bgcolor=COLOR_SURFACE_HIGH,
-        border_radius=ft.BorderRadius.all(12),
-        padding=ft.Padding.all(12),
-        border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
-        visible=False,
-        content=ft.Column(
-            spacing=8,
-            controls=[
-                ft.Row(
-                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                    controls=[
-                        ft.Row(
-                            spacing=6,
-                            controls=[
-                                ft.Icon(ft.Icons.CURRENCY_EXCHANGE_ROUNDED, size=16, color=COLOR_ACCENT),
-                                ft.Text("Tasa Oficial BCV", size=11, color=COLOR_TEXT_MUTED, weight=ft.FontWeight.W_500),
-                            ],
-                        ),
-                        txt_tasa_display,
-                    ],
-                ),
-                ft.Row(spacing=8, controls=[btn_usd, btn_eur]),
-                txt_monto_bs_equivalente,
-            ],
-        ),
     )
 
     # --- PROCESAMIENTO OCR DESBLOQUEADO (ASYNC THREAD) ---
@@ -563,45 +471,29 @@ def crear_formulario_registro(
             page.update()
             mostrar_snackbar(page, f"Error al abrir selector: {ex}", es_exito=False)
 
-    # --- CONTENEDOR OCR COMPACTO (PAGO MÓVIL) ---
+    # --- CONTENEDOR OCR CONDICIONAL ---
     card_ocr = ft.Container(
-        bgcolor=COLOR_SURFACE,
-        border_radius=ft.BorderRadius.all(12),
-        padding=ft.Padding.all(12),
-        border=ft.Border.all(1, ft.Colors.with_opacity(0.35, COLOR_ACCENT)),
+        bgcolor=COLOR_SURFACE_HIGH,
+        border_radius=ft.BorderRadius.all(16),
+        padding=ft.Padding.all(16),
+        border=ft.Border.all(1, COLOR_BORDER),
         visible=True,
-        content=ft.Row(
-            spacing=10,
-            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        content=ft.Column(
+            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+            spacing=8,
             controls=[
-                ft.Container(
-                    width=38,
-                    height=38,
-                    border_radius=ft.BorderRadius.all(10),
-                    bgcolor=ft.Colors.with_opacity(0.12, COLOR_ACCENT),
-                    alignment=ft.Alignment(0, 0),
-                    content=ft.Icon(ft.Icons.DOCUMENT_SCANNER_ROUNDED, color=COLOR_ACCENT, size=20),
+                ft.Icon(ft.Icons.DOCUMENT_SCANNER_ROUNDED, size=32, color=COLOR_ACCENT),
+                ft.Text(
+                    "Cargar Comprobante Pago Móvil",
+                    size=13,
+                    weight=ft.FontWeight.BOLD,
+                    color=ft.Colors.WHITE,
                 ),
-                ft.Column(
-                    spacing=2,
-                    expand=True,
-                    controls=[
-                        ft.Text(
-                            "Auto-completar Comprobante",
-                            size=12,
-                            weight=ft.FontWeight.BOLD,
-                            color=ft.Colors.WHITE,
-                        ),
-                        lbl_estado_ocr,
-                        progreso_ocr,
-                    ],
-                ),
+                progreso_ocr,
+                lbl_estado_ocr,
                 ft.FilledTonalButton(
-                    "Subir Captura",
+                    "Buscar Archivo",
                     icon=ft.Icons.IMAGE_SEARCH,
-                    style=ft.ButtonStyle(
-                        shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(8)),
-                    ),
                     on_click=abrir_selector,
                 ),
             ],
@@ -636,39 +528,36 @@ def crear_formulario_registro(
 
         if modo == "pago_movil":
             card_ocr.visible = True
-            txt_monto_bs.visible = True
-            txt_monto_usd_calc.visible = True
-            txt_monto_usd_input.visible = False
-            card_calculo_divisas.visible = False
+            row_monto_bs_group.visible = True
+            row_monto_usd_group.visible = False
             dropdown_banco.visible = True
             dropdown_banco.label = "Banco Emisor"
             dropdown_banco.options = list(OPCIONES_BANCOS_VES)
             dropdown_banco.value = "Banco de Venezuela"
-            txt_referencia.hint_text = "Nro. comprobante (Requerido)"
-            txt_origen.label = "Cliente / Pagador"
+            txt_referencia.label = "Referencia"
+            txt_referencia.hint_text = "Nro. de comprobante (Requerido)"
+            txt_origen.label = "Nombre / Emisor"
             txt_origen.hint_text = "Nombre del pagador o cliente"
         elif modo == "cash_usd":
             card_ocr.visible = False
-            txt_monto_bs.visible = False
-            txt_monto_usd_calc.visible = False
-            txt_monto_usd_input.visible = True
-            card_calculo_divisas.visible = True
+            row_monto_bs_group.visible = False
+            row_monto_usd_group.visible = True
             dropdown_banco.visible = False
+            txt_referencia.label = "Referencia"
             txt_referencia.hint_text = "Nro. recibo (Opcional)"
             txt_origen.label = "Cliente / Pagador"
             txt_origen.hint_text = "Nombre del cliente en caja"
             recalcular_conversion_usd()
         else:  # digital_usd
             card_ocr.visible = False
-            txt_monto_bs.visible = False
-            txt_monto_usd_calc.visible = False
-            txt_monto_usd_input.visible = True
-            card_calculo_divisas.visible = True
+            row_monto_bs_group.visible = False
+            row_monto_usd_group.visible = True
             dropdown_banco.visible = True
-            dropdown_banco.label = "Plataforma"
+            dropdown_banco.label = "Plataforma Digital"
             dropdown_banco.options = list(OPCIONES_DIGITAL_USD)
             dropdown_banco.value = "Zelle"
-            txt_referencia.hint_text = "ID confirmación (Opcional)"
+            txt_referencia.label = "Referencia"
+            txt_referencia.hint_text = "ID confirmación o remitente (Opcional)"
             txt_origen.label = "Cliente / Pagador"
             txt_origen.hint_text = "Nombre o correo del pagador"
             recalcular_conversion_usd()
@@ -843,7 +732,6 @@ def crear_formulario_registro(
             txt_monto_usd_calc.value = "$ 0.00"
             txt_monto_usd_input.value = ""
             txt_monto_bs_equivalente.value = "Bs. 0.00"
-            txt_indicador_reactivo.value = f"≈ $ 0.00 USD (@ {tasa_activa['valor']:.2f})"
             txt_descripcion.value = ""
             dropdown_tipo.value = "Ingreso"
             actualizar_categorias_por_tipo("Ingreso")
@@ -857,144 +745,81 @@ def crear_formulario_registro(
         except Exception as ex:
             mostrar_snackbar(page, f"Error al registrar cobro: {ex}", es_exito=False)
 
-    # --- TARJETA PRINCIPAL DESTACADA: MONTO Y DESTINO (ESTILO NEOBANCO / POS) ---
-    card_hero_monto = ft.Container(
-        bgcolor=COLOR_SURFACE,
-        border_radius=ft.BorderRadius.all(16),
-        padding=ft.Padding.all(14),
-        border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
-        content=ft.Column(
-            spacing=12,
-            controls=[
-                # Cabecera de sección con tasa BCV activa en chip
-                ft.Row(
-                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+    # --- RETORNO DE LA VISTA COMPLETA (ListView Slate) ---
+    form_container = ft.ListView(
+        expand=True,
+        spacing=14,
+        padding=ft.Padding.symmetric(horizontal=16, vertical=12),
+        controls=[
+            # 1. Selector de Tipo de Cobro Multimoneda
+            ft.Container(
+                alignment=ft.Alignment(0, 0),
+                content=seg_tipo_cobro,
+            ),
+
+            # 2. Tarjeta Selección Dinámica de Tasa BCV
+            ft.Container(
+                bgcolor=COLOR_SURFACE,
+                padding=ft.Padding.all(12),
+                border_radius=ft.BorderRadius.all(14),
+                border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+                content=ft.Column(
+                    spacing=8,
                     controls=[
                         ft.Row(
-                            spacing=6,
+                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                             controls=[
-                                ft.Icon(ft.Icons.POINT_OF_SALE_ROUNDED, size=16, color=COLOR_ACCENT),
-                                ft.Text("MONTO Y DESTINO", size=11, weight=ft.FontWeight.BOLD, color=COLOR_ACCENT),
+                                ft.Text(
+                                    "Tasa Oficial BCV de Referencia",
+                                    size=12,
+                                    color=COLOR_TEXT_MUTED,
+                                    weight=ft.FontWeight.W_600,
+                                ),
+                                txt_tasa_display,
                             ],
                         ),
-                        ft.Container(
-                            padding=ft.Padding.symmetric(horizontal=8, vertical=3),
-                            border_radius=ft.BorderRadius.all(6),
-                            bgcolor=COLOR_SURFACE_HIGH,
-                            content=txt_tasa_header,
-                        ),
+                        ft.Row(spacing=8, controls=[btn_usd, btn_eur]),
                     ],
                 ),
-                # Selector Segmentado de Moneda
-                seg_tipo_cobro,
-                # Contenedor Hero de Monto Grande e Indicador Reactivo
-                ft.Container(
-                    bgcolor=COLOR_SURFACE_HIGH,
-                    border_radius=ft.BorderRadius.all(14),
-                    padding=ft.Padding.symmetric(vertical=8, horizontal=12),
-                    border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
-                    content=ft.Column(
-                        horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-                        spacing=4,
-                        controls=[
-                            txt_monto_bs,
-                            txt_monto_usd_calc,
-                            txt_monto_usd_input,
-                            txt_indicador_reactivo,
-                        ],
-                    ),
-                ),
-                # Tarjeta de Cálculo para Divisas (BCV)
-                card_calculo_divisas,
-                # Selector Estilizado de Billetera Receptora
-                dropdown_billetera,
-            ],
-        ),
-    )
-
-    # --- TARJETA SECUNDARIA ÚNICA DE DATOS DEL PAGO Y CLASIFICACIÓN ---
-    card_detalles_cobro = ft.Container(
-        bgcolor=COLOR_SURFACE,
-        border_radius=ft.BorderRadius.all(16),
-        padding=ft.Padding.all(14),
-        border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
-        content=ft.Column(
-            spacing=12,
-            controls=[
-                ft.Row(
-                    spacing=6,
-                    controls=[
-                        ft.Icon(ft.Icons.RECEIPT_LONG_ROUNDED, size=16, color=COLOR_ACCENT),
-                        ft.Text("DATOS DEL PAGO", size=11, weight=ft.FontWeight.BOLD, color=COLOR_ACCENT),
-                    ],
-                ),
-                dropdown_banco,
-                txt_origen,
-                txt_referencia,
-                txt_fecha,
-                ft.Divider(color=COLOR_BORDER_SUBTLE, height=8),
-                ft.Row(
-                    spacing=6,
-                    controls=[
-                        ft.Icon(ft.Icons.CATEGORY_OUTLINED, size=15, color=COLOR_TEXT_MUTED),
-                        ft.Text("CLASIFICACIÓN (OPCIONAL)", size=11, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_MUTED),
-                    ],
-                ),
-                dropdown_tipo,
-                dropdown_categoria,
-                txt_descripcion,
-            ],
-        ),
-    )
-
-    # --- BOTÓN DE ACCIÓN INFERIOR DESTACADO ---
-    btn_confirmar_cobro = ft.FilledButton(
-        content=ft.Row(
-            alignment=ft.MainAxisAlignment.CENTER,
-            spacing=8,
-            controls=[
-                ft.Icon(ft.Icons.CHECK_CIRCLE, color="#0B0F19", size=20),
-                ft.Text("Confirmar y Registrar Cobro", weight=ft.FontWeight.BOLD, color="#0B0F19", size=14),
-            ],
-        ),
-        style=ft.ButtonStyle(
-            bgcolor=COLOR_ACCENT,
-            shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(12)),
-        ),
-        height=50,
-        on_click=confirmar_guardar,
-    )
-
-    # --- CONTENEDOR MÓVIL CENTRALIZADO (ESTILO APP NATIVA, MAX 480PX) ---
-    ancho_formulario = 480
-    if page:
-        ancho_pantalla = getattr(page, "width", None) or (
-            getattr(getattr(page, "window", None), "width", None)
-        )
-        if ancho_pantalla and ancho_pantalla < 480:
-            ancho_formulario = None
-
-    form_container = ft.Container(
-        alignment=ft.Alignment(0, -1),
-        expand=True,
-        content=ft.Container(
-            width=ancho_formulario,
-            expand=True if ancho_formulario is None else False,
-            content=ft.ListView(
-                expand=True,
-                spacing=14,
-                padding=ft.Padding.symmetric(horizontal=14, vertical=12),
-                controls=[
-                    card_hero_monto,
-                    card_ocr,
-                    card_detalles_cobro,
-                    ft.Container(height=4),
-                    btn_confirmar_cobro,
-                    ft.Container(height=36),
-                ],
             ),
-        ),
+
+            # 3. Tarjeta Cargar y Escanear Comprobante (Solo visible en Pago Móvil)
+            card_ocr,
+
+            # 4. Datos del Cobro
+            ft.Text(
+                "Datos del Cobro y Tesorería",
+                size=13,
+                weight=ft.FontWeight.BOLD,
+                color=COLOR_TEXT_MUTED,
+            ),
+            ft.ResponsiveRow([txt_fecha, txt_referencia], spacing=8, run_spacing=8),
+            txt_origen,
+            row_monto_bs_group,
+            row_monto_usd_group,
+            dropdown_billetera,
+            dropdown_tipo,
+            dropdown_banco,
+            dropdown_categoria,
+            txt_descripcion,
+
+            # 5. Botón de Confirmación
+            ft.Container(height=4),
+            ft.FilledButton(
+                content=ft.Row(
+                    alignment=ft.MainAxisAlignment.CENTER,
+                    spacing=8,
+                    controls=[
+                        ft.Icon(ft.Icons.CHECK_CIRCLE, color="#0B0F19"),
+                        ft.Text("Confirmar y Guardar Cobro", weight=ft.FontWeight.BOLD, color="#0B0F19"),
+                    ],
+                ),
+                style=ft.ButtonStyle(bgcolor=COLOR_ACCENT),
+                height=48,
+                on_click=confirmar_guardar,
+            ),
+            ft.Container(height=36),
+        ],
     )
 
     # 6. Tarea en segundo plano para refrescar tasa BCV desde la web oficial sin bloquear UI
