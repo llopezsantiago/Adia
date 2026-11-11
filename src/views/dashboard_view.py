@@ -162,22 +162,33 @@ def crear_vista_dashboard(
         card_kpi_3.data = {"tipo": "patrimonio_usd", "valor": metricas_tesoreria["patrimonio_usd"]}
 
         # 2. Resumen Rápido de Billeteras (Desglose Compacto e Interactivo)
-        txt_chip_efectivo = ft.Text(f"${metricas_tesoreria['cash_usd']:,.2f}", size=11, color=ft.Colors.WHITE, weight=ft.FontWeight.BOLD)
-        txt_chip_zelle = ft.Text(f"${metricas_tesoreria['digital_usd']:,.2f}", size=11, color=ft.Colors.WHITE, weight=ft.FontWeight.BOLD)
-        txt_chip_banco = ft.Text(f"Bs. {metricas_tesoreria['bank_ves']:,.2f}", size=11, color=ft.Colors.WHITE, weight=ft.FontWeight.BOLD)
+        def formatear_monto_chip(monto: float, moneda: str = "USD") -> str:
+            simbolo = "$" if moneda == "USD" else "Bs."
+            if monto >= 1_000_000:
+                return f"{simbolo} {monto / 1_000_000:.1f}M"
+            elif monto >= 10_000:
+                return f"{simbolo} {monto / 1_000:.1f}K"
+            elif monto >= 1_000:
+                return f"{simbolo} {monto:,.0f}"
+            else:
+                return f"{simbolo} {monto:,.2f}"
+
+        txt_chip_efectivo = ft.Text(formatear_monto_chip(metricas_tesoreria['cash_usd'], "USD"), size=11, color=ft.Colors.WHITE, weight=ft.FontWeight.BOLD)
+        txt_chip_zelle = ft.Text(formatear_monto_chip(metricas_tesoreria['digital_usd'], "USD"), size=11, color=ft.Colors.WHITE, weight=ft.FontWeight.BOLD)
+        txt_chip_banco = ft.Text(formatear_monto_chip(metricas_tesoreria['bank_ves'], "VES"), size=11, color=ft.Colors.WHITE, weight=ft.FontWeight.BOLD)
 
         def crear_chip_billetera(etiqueta: str, txt_control: ft.Text, icono: str, color_ico: str):
             return ft.Container(
                 expand=True,
                 bgcolor=COLOR_SURFACE,
-                padding=ft.Padding.symmetric(horizontal=8, vertical=6),
+                padding=ft.Padding.symmetric(horizontal=6, vertical=6),
                 border_radius=ft.BorderRadius.all(10),
                 border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
                 ink=True,
                 tooltip="Toca para gestionar en Tesorería FX",
                 on_click=lambda _: ir_a_pestana(2) if ir_a_pestana else None,
                 content=ft.Row(
-                    spacing=6,
+                    spacing=5,
                     alignment=ft.MainAxisAlignment.CENTER,
                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
                     controls=[
@@ -186,7 +197,7 @@ def crear_vista_dashboard(
                             spacing=1,
                             tight=True,
                             controls=[
-                                ft.Text(etiqueta, size=9, color=COLOR_TEXT_MUTED, weight=ft.FontWeight.W_500),
+                                ft.Text(etiqueta, size=9, color=COLOR_TEXT_MUTED, weight=ft.FontWeight.W_500, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
                                 txt_control,
                             ],
                         ),
@@ -198,7 +209,7 @@ def crear_vista_dashboard(
             spacing=8,
             controls=[
                 crear_chip_billetera("Efectivo", txt_chip_efectivo, ft.Icons.PAYMENTS_ROUNDED, COLOR_INCOME),
-                crear_chip_billetera("Zelle / Digital", txt_chip_zelle, ft.Icons.ACCOUNT_BALANCE_WALLET_ROUNDED, COLOR_ACCENT),
+                crear_chip_billetera("Zelle", txt_chip_zelle, ft.Icons.ACCOUNT_BALANCE_WALLET_ROUNDED, COLOR_ACCENT),
                 crear_chip_billetera("Banco VES", txt_chip_banco, ft.Icons.ACCOUNT_BALANCE_ROUNDED, ft.Colors.AMBER_400),
             ],
         )
@@ -337,19 +348,53 @@ def crear_vista_dashboard(
                 )
             ]
         else:
-            columna_transacciones.controls = [
-                MobileTransaccion(
-                    banco=str(t.get("banco", "Banco")),
-                    ref=str(t.get("referencia", "")),
-                    fecha=str(t.get("fecha", "")),
-                    bs=f"{limpiar_monto(t.get('monto_bs', 0)):,.2f}",
-                    usd=f"{'€' if str(t.get('moneda', 'USD')).upper() == 'EUR' else '$'}{limpiar_monto(t.get('monto_usd', 0)):,.2f}",
-                    es_ingreso=(t.get("tipo", "Ingreso") == "Ingreso"),
-                    on_click=lambda _, trans=t: ver_detalle_transaccion(trans),
-                    descripcion=str(t.get("descripcion", "")).strip(),
+            controles_tarjetas = []
+            for t in transacciones_a_mostrar:
+                monto_bs_val = limpiar_monto(t.get("monto_bs", 0))
+                monto_usd_val = limpiar_monto(t.get("monto_usd", 0))
+                moneda_t = str(t.get("moneda", "USD")).upper()
+                tipo_cobro_t = str(t.get("tipo_cobro", "")).lower()
+                banco_t = str(t.get("banco", "Banco"))
+                banco_lower = banco_t.lower()
+                es_ingreso = (t.get("tipo", "Ingreso") == "Ingreso")
+                prefijo = "+" if es_ingreso else "-"
+
+                # Detección inteligente de cobro originado en USD (Efectivo / Zelle / etc.)
+                es_usd_original = (
+                    moneda_t == "USD"
+                    or tipo_cobro_t in ("cash_usd", "digital_usd")
+                    or "efectivo" in banco_lower
+                    or "zelle" in banco_lower
+                    or "paypal" in banco_lower
+                    or "binance" in banco_lower
+                    or "zinli" in banco_lower
+                    or (monto_usd_val > 0 and monto_bs_val == 0)
                 )
-                for t in transacciones_a_mostrar
-            ]
+
+                if es_usd_original and monto_usd_val > 0:
+                    # Enfatizar monto USD en grande y el contravalor en Bs. discreto
+                    monto_principal = f"{prefijo}${monto_usd_val:,.2f} USD"
+                    monto_secundario = f"≈ Bs. {monto_bs_val:,.2f}" if monto_bs_val > 0 else "USD Directo"
+                else:
+                    simbolo_div = "€" if moneda_t == "EUR" else "$"
+                    monto_principal = f"{prefijo}Bs. {monto_bs_val:,.2f}"
+                    monto_secundario = f"≈ {simbolo_div}{monto_usd_val:,.2f}" if monto_usd_val > 0 else f"{simbolo_div}0.00"
+
+                controles_tarjetas.append(
+                    MobileTransaccion(
+                        banco=banco_t,
+                        ref=str(t.get("referencia", "")),
+                        fecha=str(t.get("fecha", "")),
+                        bs=f"{monto_bs_val:,.2f}",
+                        usd=f"${monto_usd_val:,.2f}",
+                        es_ingreso=es_ingreso,
+                        on_click=lambda _, trans=t: ver_detalle_transaccion(trans),
+                        descripcion=str(t.get("descripcion", "")).strip(),
+                        monto_principal=monto_principal,
+                        monto_secundario=monto_secundario,
+                    )
+                )
+            columna_transacciones.controls = controles_tarjetas
 
     # --- CONTROLES DE FILTRADO AVANZADO ---
     borde_campo = ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(12))
@@ -536,9 +581,9 @@ def crear_vista_dashboard(
             )
             card_kpi_3.data = {"tipo": "patrimonio_usd", "valor": metricas_tesoreria["patrimonio_usd"]}
 
-            txt_chip_efectivo.value = f"${metricas_tesoreria['cash_usd']:,.2f}"
-            txt_chip_zelle.value = f"${metricas_tesoreria['digital_usd']:,.2f}"
-            txt_chip_banco.value = f"Bs. {metricas_tesoreria['bank_ves']:,.2f}"
+            txt_chip_efectivo.value = formatear_monto_chip(metricas_tesoreria['cash_usd'], "USD")
+            txt_chip_zelle.value = formatear_monto_chip(metricas_tesoreria['digital_usd'], "USD")
+            txt_chip_banco.value = formatear_monto_chip(metricas_tesoreria['bank_ves'], "VES")
 
             # Actualizar ventas del día
             v_hoy = [
@@ -657,10 +702,14 @@ def crear_vista_dashboard(
         controles_vista.append(banner_empleado)
         controles_vista.extend([
             ft.Text("Métricas de Mi Turno", size=13, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_MUTED),
-            ft.Row(
-                scroll=ft.ScrollMode.ADAPTIVE,
-                spacing=12,
-                controls=[card_kpi_1, card_kpi_2, card_kpi_3],
+            ft.ResponsiveRow(
+                spacing=8,
+                run_spacing=8,
+                controls=[
+                    ft.Container(card_kpi_1, col={"xs": 12, "sm": 4}),
+                    ft.Container(card_kpi_2, col={"xs": 6, "sm": 4}),
+                    ft.Container(card_kpi_3, col={"xs": 6, "sm": 4}),
+                ],
             ),
         ])
     else:
@@ -678,10 +727,14 @@ def crear_vista_dashboard(
                     ),
                 ],
             ),
-            ft.Row(
-                scroll=ft.ScrollMode.ADAPTIVE,
-                spacing=12,
-                controls=[card_kpi_1, card_kpi_2, card_kpi_3],
+            ft.ResponsiveRow(
+                spacing=8,
+                run_spacing=8,
+                controls=[
+                    ft.Container(card_kpi_1, col={"xs": 12, "sm": 4}),
+                    ft.Container(card_kpi_2, col={"xs": 6, "sm": 4}),
+                    ft.Container(card_kpi_3, col={"xs": 6, "sm": 4}),
+                ],
             ),
             chips_billeteras_row,
             ft.Container(height=4),

@@ -30,6 +30,17 @@ class TestDashboardTreasurySync(unittest.TestCase):
     def setUp(self):
         inicializar_bd(forzar=True)
 
+    def _buscar_kpi_cards(self, control):
+        cards = []
+        if isinstance(control, MobileKPICard):
+            cards.append(control)
+        elif hasattr(control, "controls") and control.controls:
+            for sub in control.controls:
+                cards.extend(self._buscar_kpi_cards(sub))
+        elif hasattr(control, "content") and control.content:
+            cards.extend(self._buscar_kpi_cards(control.content))
+        return cards
+
     def test_01_dashboard_kpis_match_treasury_summary(self):
         """Verifica que los valores numéricos de las tarjetas KPI del Dashboard coincidan con treasury_service."""
         # 1. Obtener saldos reales directos de treasury_service
@@ -44,12 +55,7 @@ class TestDashboardTreasurySync(unittest.TestCase):
         self.assertIsNotNone(vista)
 
         # 3. Buscar las tarjetas KPI en la vista
-        kpi_cards = []
-        for ctrl in vista.controls:
-            if isinstance(ctrl, ft.Row) and hasattr(ctrl, "controls"):
-                for c in ctrl.controls:
-                    if isinstance(c, MobileKPICard):
-                        kpi_cards.append(c)
+        kpi_cards = self._buscar_kpi_cards(vista)
 
         self.assertGreaterEqual(len(kpi_cards), 3, "El dashboard debe tener al menos 3 tarjetas KPI principales.")
 
@@ -82,12 +88,7 @@ class TestDashboardTreasurySync(unittest.TestCase):
 
         # Re-construir dashboard y comprobar sincronización
         vista_nueva = crear_vista_dashboard(page=None)
-        kpi_cards = []
-        for ctrl in vista_nueva.controls:
-            if isinstance(ctrl, ft.Row) and hasattr(ctrl, "controls"):
-                for c in ctrl.controls:
-                    if isinstance(c, MobileKPICard):
-                        kpi_cards.append(c)
+        kpi_cards = self._buscar_kpi_cards(vista_nueva)
 
         card_usd = kpi_cards[0]
         nuevo_esperado = round(bal_inicio + monto_deposito + next(

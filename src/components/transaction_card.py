@@ -20,6 +20,8 @@ class MobileTransaccion(ft.Container):
         es_ingreso: bool,
         on_click=None,
         descripcion: str = "",
+        monto_principal: str = None,
+        monto_secundario: str = None,
     ):
         super().__init__()
         self.bgcolor = COLOR_SURFACE_HIGH
@@ -33,6 +35,10 @@ class MobileTransaccion(ft.Container):
         icono_tipo = ft.Icons.ARROW_DOWNWARD if es_ingreso else ft.Icons.ARROW_UPWARD
         prefijo = "+" if es_ingreso else "-"
         subtitulo = f"{descripcion} · Ref: {ref}" if descripcion else f"Ref: {ref} · {fecha}"
+
+        # Texto principal y secundario con soporte inteligente (USD prioritario si fue en divisas)
+        texto_principal = monto_principal if monto_principal is not None else f"{prefijo}{bs}"
+        texto_secundario = monto_secundario if monto_secundario is not None else usd
 
         self.content = ft.Row(
             alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
@@ -73,14 +79,13 @@ class MobileTransaccion(ft.Container):
                     spacing=2,
                     controls=[
                         ft.Text(
-                            f"{prefijo}{bs}",
+                            texto_principal,
                             size=14,
                             weight=ft.FontWeight.BOLD,
                             color=color_tipo,
                         ),
-                        ft.Text(usd, size=11, color=COLOR_TEXT_MUTED),
+                        ft.Text(texto_secundario, size=11, color=COLOR_TEXT_MUTED),
                     ],
                 ),
             ],
         )
-

@@ -22,7 +22,7 @@ class MobileKPICard(ft.Container):
         self.bgcolor = COLOR_SURFACE_HIGH
         self.border_radius = ft.BorderRadius.all(16)
         self.padding = ft.Padding.all(16)
-        self.width = 175
+        self.expand = True  # Adaptable al ancho del contenedor padre (sin píxeles fijos)
         self.border = ft.Border.all(1, COLOR_BORDER)
         if on_click:
             self.on_click = on_click

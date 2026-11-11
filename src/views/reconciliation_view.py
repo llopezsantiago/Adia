@@ -641,16 +641,17 @@ def crear_vista_conciliacion(
       controls=[
           ft.Row(
               alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+              vertical_alignment=ft.CrossAxisAlignment.CENTER,
               controls=[
-                  ft.TextButton(
-                      "Volver a Empresa",
-                      icon=ft.Icons.ARROW_BACK_IOS_NEW_ROUNDED,
-                      on_click=(
-                          lambda _: ir_a_pestana(2) if ir_a_pestana else None
-                      ),
+                  ft.Text(
+                      "Conciliación Bancaria",
+                      size=16,
+                      weight=ft.FontWeight.BOLD,
+                      color=ft.Colors.WHITE,
                   ),
                   ft.Row(
                       spacing=4,
+                      vertical_alignment=ft.CrossAxisAlignment.CENTER,
                       controls=[
                           ft.IconButton(
                               icon=ft.Icons.CLEANING_SERVICES_ROUNDED,
@@ -661,19 +662,13 @@ def crear_vista_conciliacion(
                           ),
                           ft.Text(
                               "Auditoría Doble Vía",
-                              size=12,
+                              size=11,
                               color=COLOR_ACCENT,
                               weight=ft.FontWeight.W_600,
                           ),
                       ],
                   ),
               ],
-          ),
-          ft.Text(
-              "Conciliación Bancaria Oficial",
-              size=18,
-              weight=ft.FontWeight.BOLD,
-              color=ft.Colors.WHITE,
           ),
           # 1. Cédula de Auditoría con Saldo Certificado y Comisiones
           card_balance_bancario,

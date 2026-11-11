@@ -480,14 +480,22 @@ def crear_vista_negocio(
                             ft.ListTile(
                                 content_padding=0,
                                 leading=contenedor_icono_enlace,
-                                title=ft.Row(
-                                    spacing=8,
+                                title=ft.Text("Estado Enlace OCR", size=13, weight=ft.FontWeight.W_600),
+                                subtitle=ft.Column(
+                                    spacing=4,
+                                    tight=True,
                                     controls=[
-                                        ft.Text("Estado Enlace OCR Supabase", size=13, weight=ft.FontWeight.W_600),
-                                        badge_enlace,
+                                        ft.Row(
+                                            spacing=6,
+                                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                            controls=[
+                                                badge_enlace,
+                                                ft.Text("Supabase Cloud", size=10, color=COLOR_TEXT_MUTED),
+                                            ],
+                                        ),
+                                        txt_subtitulo_enlace,
                                     ],
                                 ),
-                                subtitle=txt_subtitulo_enlace,
                                 trailing=ft.IconButton(
                                     icon=ft.Icons.REFRESH,
                                     icon_color=COLOR_TEXT_MUTED,

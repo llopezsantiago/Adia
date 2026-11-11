@@ -86,8 +86,8 @@ def crear_formulario_registro(
 
     # Dropdown de Billetera Destino
     dropdown_billetera = ft.Dropdown(
-        label="Billetera Destino",
-        expand=1,
+        label="Billetera",
+        col={"xs": 12, "sm": 12},
         border=borde_campo,
         text_size=13,
         bgcolor=COLOR_SURFACE_HIGH,
@@ -108,9 +108,23 @@ def crear_formulario_registro(
         opciones = []
         sel_id = None
         for b in billeteras:
-            simbolo = "$" if b.get("currency") == "USD" else "Bs."
+            nom_raw = str(b.get("name") or "")
+            if "Efectivo" in nom_raw:
+                nom_corto = "Efectivo"
+            elif "Zelle" in nom_raw or "Digital" in nom_raw:
+                nom_corto = "Zelle"
+            elif "Banco" in nom_raw or "Pago Móvil" in nom_raw or b.get("currency") == "VES":
+                nom_corto = "Banco"
+            else:
+                nom_corto = nom_raw.split()[0] if nom_raw else "Billetera"
+
             bal = float(b.get("balance", 0.0) or 0.0)
-            texto = f"{b.get('name')} ({simbolo} {bal:,.2f})"
+            bal_fmt = f"{int(bal):,}" if bal.is_integer() else f"{bal:,.2f}"
+            if b.get("currency") == "USD":
+                texto = f"{nom_corto} (${bal_fmt})"
+            else:
+                texto = f"{nom_corto} (Bs. {bal_fmt})"
+
             opciones.append(ft.dropdown.Option(key=b.get("id"), text=texto))
             if b.get("type") == default_pref or b.get("id") == default_pref:
                 sel_id = b.get("id")
@@ -128,7 +142,7 @@ def crear_formulario_registro(
     txt_fecha = ft.TextField(
         label="Fecha",
         value=datetime.now().strftime("%Y-%m-%d"),
-        expand=1,
+        col={"xs": 12, "sm": 6},
         border=borde_campo,
         text_size=13,
         bgcolor=COLOR_SURFACE_HIGH,
@@ -137,8 +151,8 @@ def crear_formulario_registro(
     txt_referencia = ft.TextField(
         label="Referencia",
         value="",
-        hint_text="Nro. de comprobante",
-        expand=1,
+        hint_text="Nro. de comprobante (Requerido)",
+        col={"xs": 12, "sm": 6},
         border=borde_campo,
         text_size=13,
         bgcolor=COLOR_SURFACE_HIGH,
@@ -156,10 +170,10 @@ def crear_formulario_registro(
 
     # 1. Campos para Modo Bs. Pago Móvil
     txt_monto_bs = ft.TextField(
-        label="Monto Bs.",
+        label="Monto (Bs.)",
         value="",
         hint_text="0.00",
-        expand=1,
+        col={"xs": 12, "sm": 6},
         border=borde_campo,
         text_size=13,
         keyboard_type=ft.KeyboardType.NUMBER,
@@ -167,9 +181,9 @@ def crear_formulario_registro(
     )
 
     txt_monto_usd_calc = ft.TextField(
-        label="Monto Convertido (USD)",
+        label="Equivalente ($)",
         value="$ 0.00",
-        expand=1,
+        col={"xs": 12, "sm": 6},
         border=borde_campo,
         text_size=13,
         read_only=True,
@@ -178,10 +192,10 @@ def crear_formulario_registro(
 
     # 2. Campos para Modo $ Efectivo / $ Digital
     txt_monto_usd_input = ft.TextField(
-        label="Monto USD ($)",
+        label="Monto ($)",
         value="",
         hint_text="0.00",
-        expand=1,
+        col={"xs": 12, "sm": 6},
         border=borde_campo,
         text_size=13,
         keyboard_type=ft.KeyboardType.NUMBER,
@@ -189,18 +203,18 @@ def crear_formulario_registro(
     )
 
     txt_monto_bs_equivalente = ft.TextField(
-        label="Equivalente en Bs. (BCV)",
+        label="Equivalente (Bs.)",
         value="Bs. 0.00",
-        expand=1,
+        col={"xs": 12, "sm": 6},
         border=borde_campo,
         text_size=13,
         read_only=True,
         bgcolor=COLOR_SURFACE_HIGH,
     )
 
-    # Fila de montos condicionales
-    row_monto_bs_group = ft.Row([txt_monto_bs, txt_monto_usd_calc], spacing=10, visible=True)
-    row_monto_usd_group = ft.Row([txt_monto_usd_input, txt_monto_bs_equivalente], spacing=10, visible=False)
+    # Fila responsiva de montos condicionales
+    row_monto_bs_group = ft.ResponsiveRow([txt_monto_bs, txt_monto_usd_calc], spacing=8, run_spacing=8, visible=True)
+    row_monto_usd_group = ft.ResponsiveRow([txt_monto_usd_input, txt_monto_bs_equivalente], spacing=8, run_spacing=8, visible=False)
 
     txt_tasa_display = ft.Text(
         f"Bs. {tasa_activa['valor']:.2f}",
@@ -212,7 +226,7 @@ def crear_formulario_registro(
     dropdown_banco = ft.Dropdown(
         label="Banco Emisor",
         value="Banco de Venezuela",
-        expand=1,
+        col={"xs": 12, "sm": 12},
         border=borde_campo,
         text_size=13,
         bgcolor=COLOR_SURFACE_HIGH,
@@ -222,7 +236,7 @@ def crear_formulario_registro(
     dropdown_categoria = ft.Dropdown(
         label="Categoría Contable",
         value=CATEGORIAS_POR_TIPO["Ingreso"][0],
-        expand=1,
+        col={"xs": 12, "sm": 12},
         border=borde_campo,
         text_size=13,
         bgcolor=COLOR_SURFACE_HIGH,
@@ -236,7 +250,6 @@ def crear_formulario_registro(
         label="Descripción Corta",
         hint_text="Ej: Pago almuerzo / Venta mostrador",
         value="",
-        expand=1,
         border=borde_campo,
         text_size=13,
         bgcolor=COLOR_SURFACE_HIGH,
@@ -271,7 +284,7 @@ def crear_formulario_registro(
     dropdown_tipo = ft.Dropdown(
         label="Tipo Flujo",
         value="Ingreso",
-        expand=1,
+        col={"xs": 12, "sm": 12},
         border=borde_campo,
         text_size=13,
         bgcolor=COLOR_SURFACE_HIGH,
@@ -530,8 +543,8 @@ def crear_formulario_registro(
             row_monto_bs_group.visible = False
             row_monto_usd_group.visible = True
             dropdown_banco.visible = False
-            txt_referencia.label = "Referencia / Recibo (Opcional)"
-            txt_referencia.hint_text = "Nro. recibo o dejar vacío para auto-asignar"
+            txt_referencia.label = "Referencia"
+            txt_referencia.hint_text = "Nro. recibo (Opcional)"
             txt_origen.label = "Cliente / Pagador"
             txt_origen.hint_text = "Nombre del cliente en caja"
             recalcular_conversion_usd()
@@ -543,8 +556,8 @@ def crear_formulario_registro(
             dropdown_banco.label = "Plataforma Digital"
             dropdown_banco.options = list(OPCIONES_DIGITAL_USD)
             dropdown_banco.value = "Zelle"
-            txt_referencia.label = "Ref. Digital / Confirmación (Opcional)"
-            txt_referencia.hint_text = "ID de confirmación Zelle o remitente"
+            txt_referencia.label = "Referencia"
+            txt_referencia.hint_text = "ID confirmación o remitente (Opcional)"
             txt_origen.label = "Cliente / Pagador"
             txt_origen.hint_text = "Nombre o correo del pagador"
             recalcular_conversion_usd()
@@ -780,12 +793,14 @@ def crear_formulario_registro(
                 weight=ft.FontWeight.BOLD,
                 color=COLOR_TEXT_MUTED,
             ),
-            ft.Row([txt_fecha, txt_referencia], spacing=10),
+            ft.ResponsiveRow([txt_fecha, txt_referencia], spacing=8, run_spacing=8),
             txt_origen,
             row_monto_bs_group,
             row_monto_usd_group,
-            ft.Row([dropdown_billetera, dropdown_tipo], spacing=10),
-            ft.Row([dropdown_banco, dropdown_categoria], spacing=10),
+            dropdown_billetera,
+            dropdown_tipo,
+            dropdown_banco,
+            dropdown_categoria,
             txt_descripcion,
 
             # 5. Botón de Confirmación
@@ -803,7 +818,7 @@ def crear_formulario_registro(
                 height=48,
                 on_click=confirmar_guardar,
             ),
-            ft.Container(height=20),
+            ft.Container(height=36),
         ],
     )
 

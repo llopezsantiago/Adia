@@ -363,24 +363,12 @@ def crear_vista_gestion_personal(page: ft.Page, on_volver=None):
         ),
     )
 
-    # Barra superior con botón de regreso
+    # Barra superior limpia sin flechas obsoletas (navegación vía barra inferior / tabs)
     barra_superior = ft.Row(
         alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
         vertical_alignment=ft.CrossAxisAlignment.CENTER,
         controls=[
-            ft.Row(
-                spacing=8,
-                controls=[
-                    ft.IconButton(
-                        icon=ft.Icons.ARROW_BACK_IOS_NEW_ROUNDED,
-                        icon_color=COLOR_TEXT_MUTED,
-                        icon_size=18,
-                        tooltip="Volver a Mi Negocio",
-                        on_click=lambda _: on_volver() if on_volver else None,
-                    ),
-                    ft.Text("Equipo y Vinculación", size=16, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE),
-                ],
-            ),
+            ft.Text("Equipo y Vinculación", size=16, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE),
             ft.IconButton(
                 icon=ft.Icons.PERSON_ADD_ROUNDED,
                 icon_color=COLOR_ACCENT,

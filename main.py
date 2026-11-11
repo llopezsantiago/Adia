@@ -51,16 +51,14 @@ def main(page: ft.Page):
     page.title = "Adia Mobile"
     page.theme_mode = ft.ThemeMode.DARK
     page.bgcolor = COLOR_BG
-    page.padding = 0
+    page.padding = 12  # Padding seguro para bordes de pantalla móvil
 
-    # Adaptabilidad responsiva de ventana: en desktop permite redimensionar libremente;
-    # en dispositivos móviles se adapta de forma 100% fluida a la pantalla nativa.
+    # Configuración de Viewport de pruebas para simular un teléfono real (ej. 390x844)
     try:
         if hasattr(page, "window"):
+            page.window.width = 390
+            page.window.height = 844
             page.window.resizable = True
-            if not (hasattr(page, "platform") and page.platform in [ft.PagePlatform.ANDROID, ft.PagePlatform.IOS]):
-                page.window.width = 412
-                page.window.height = 890
     except Exception:
         pass
 

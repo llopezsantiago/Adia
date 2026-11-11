@@ -55,6 +55,7 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
     txt_bal_cash_usd = ft.Text("$ 0.00", size=17, weight=ft.FontWeight.BOLD, color=COLOR_INCOME)
     txt_bal_digital_usd = ft.Text("$ 0.00", size=17, weight=ft.FontWeight.BOLD, color=COLOR_ACCENT)
     txt_bal_bank_ves = ft.Text("Bs. 0.00", size=17, weight=ft.FontWeight.BOLD, color=ft.Colors.AMBER_400)
+    txt_equiv_bank_usd = ft.Text("≈ $ 0.00", size=11, color=COLOR_TEXT_MUTED)
 
     txt_total_usd_consolidado = ft.Text("$ 0.00", size=12, weight=ft.FontWeight.BOLD, color=COLOR_INCOME)
     txt_total_ves_consolidado = ft.Text("Bs. 0.00", size=12, weight=ft.FontWeight.BOLD, color=ft.Colors.AMBER_400)
@@ -80,6 +81,11 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
             txt_bal_digital_usd.value = f"$ {sal_dig:,.2f}"
             txt_bal_bank_ves.value = f"Bs. {sal_ves:,.2f}"
 
+            t_bcv, _ = obtener_tasas_bcv_cache()
+            t_calc = t_bcv if t_bcv > 0 else 56.50
+            equiv_usd = (sal_ves / t_calc) if t_calc > 0 else 0.0
+            txt_equiv_bank_usd.value = f"≈ ${equiv_usd:,.2f} (@ {t_calc:.2f})"
+
             txt_total_usd_consolidado.value = f"$ {resumen.total_usd:,.2f}"
             txt_total_ves_consolidado.value = f"Bs. {resumen.total_ves:,.2f}"
 
@@ -87,6 +93,7 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
                 txt_bal_cash_usd.update()
                 txt_bal_digital_usd.update()
                 txt_bal_bank_ves.update()
+                txt_equiv_bank_usd.update()
                 txt_total_usd_consolidado.update()
                 txt_total_ves_consolidado.update()
             except Exception:
@@ -119,56 +126,38 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
     tarjetas_saldos_grid = ft.Column(
         spacing=8,
         controls=[
-            ft.Row(
+            ft.ResponsiveRow(
                 spacing=8,
+                run_spacing=8,
                 controls=[
-                    crear_tarjeta_billetera("Caja Efectivo USD", txt_bal_cash_usd, ft.Icons.PAYMENTS_ROUNDED, COLOR_INCOME),
-                    crear_tarjeta_billetera("Zelle / Digital", txt_bal_digital_usd, ft.Icons.ACCOUNT_BALANCE_WALLET_ROUNDED, COLOR_ACCENT),
+                    ft.Container(crear_tarjeta_billetera("Caja Efectivo USD", txt_bal_cash_usd, ft.Icons.PAYMENTS_ROUNDED, COLOR_INCOME), col={"xs": 6, "sm": 6}),
+                    ft.Container(crear_tarjeta_billetera("Zelle / Digital", txt_bal_digital_usd, ft.Icons.ACCOUNT_BALANCE_WALLET_ROUNDED, COLOR_ACCENT), col={"xs": 6, "sm": 6}),
                 ],
             ),
             ft.Container(
                 bgcolor=COLOR_SURFACE,
-                padding=ft.Padding.all(12),
+                padding=ft.Padding.symmetric(horizontal=14, vertical=12),
                 border_radius=ft.BorderRadius.all(14),
                 border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
                 content=ft.Row(
-                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                    spacing=12,
                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
                     controls=[
-                        ft.Row(
-                            spacing=10,
-                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                            controls=[
-                                ft.Container(
-                                    width=36,
-                                    height=36,
-                                    border_radius=ft.BorderRadius.all(10),
-                                    bgcolor=ft.Colors.with_opacity(0.12, ft.Colors.AMBER_400),
-                                    alignment=ft.Alignment(0, 0),
-                                    content=ft.Icon(ft.Icons.ACCOUNT_BALANCE_ROUNDED, color=ft.Colors.AMBER_400, size=20),
-                                ),
-                                ft.Column(
-                                    spacing=1,
-                                    controls=[
-                                        ft.Text("Bancos Pago Móvil (VES)", size=11, color=COLOR_TEXT_MUTED),
-                                        txt_bal_bank_ves,
-                                    ],
-                                ),
-                            ],
+                        ft.Container(
+                            width=38,
+                            height=38,
+                            border_radius=ft.BorderRadius.all(10),
+                            bgcolor=ft.Colors.with_opacity(0.12, ft.Colors.AMBER_400),
+                            alignment=ft.Alignment(0, 0),
+                            content=ft.Icon(ft.Icons.ACCOUNT_BALANCE_ROUNDED, color=ft.Colors.AMBER_400, size=20),
                         ),
                         ft.Column(
-                            horizontal_alignment=ft.CrossAxisAlignment.END,
                             spacing=2,
+                            expand=True,
                             controls=[
-                                ft.Text("Total Consolidado", size=10, color=COLOR_TEXT_MUTED),
-                                ft.Row(
-                                    spacing=6,
-                                    controls=[
-                                        txt_total_usd_consolidado,
-                                        ft.Text("·", size=11, color=COLOR_TEXT_MUTED),
-                                        txt_total_ves_consolidado,
-                                    ],
-                                ),
+                                ft.Text("Banco VES (Pago Móvil)", size=11, color=COLOR_TEXT_MUTED, weight=ft.FontWeight.W_500),
+                                txt_bal_bank_ves,
+                                txt_equiv_bank_usd,
                             ],
                         ),
                     ],
@@ -181,25 +170,25 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
     # 2. FORMULARIO DE OPERACIÓN CAMBIARIA (FX)
     # ==========================================
     txt_monto_usd = ft.TextField(
-        label="Monto en Dólares ($)",
+        label="Monto ($)",
         value="",
         hint_text="0.00",
         border=borde_campo,
         text_size=13,
         keyboard_type=ft.KeyboardType.NUMBER,
         bgcolor=COLOR_SURFACE_HIGH,
-        expand=True,
+        col={"xs": 12, "sm": 6},
     )
 
     txt_tasa_cambio = ft.TextField(
-        label="Tasa de Cambio (VES/USD)",
+        label="Tasa (VES/USD)",
         value=f"{tasa_inicial:.2f}",
         hint_text="56.50",
         border=borde_campo,
         text_size=13,
         keyboard_type=ft.KeyboardType.NUMBER,
         bgcolor=COLOR_SURFACE_HIGH,
-        expand=True,
+        col={"xs": 12, "sm": 6},
     )
 
     dropdown_usd_wallet = ft.Dropdown(
@@ -215,19 +204,21 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
     )
 
     txt_referencia_fx = ft.TextField(
-        label="Referencia / Nro. Comprobante (Opcional)",
+        label="Referencia (Opcional)",
         hint_text="Ej: Nro. Pago Móvil o recibo",
         border=borde_campo,
         text_size=13,
         bgcolor=COLOR_SURFACE_HIGH,
+        col={"xs": 12},
     )
 
     txt_notas_fx = ft.TextField(
-        label="Notas / Detalle de la Operación",
+        label="Notas / Detalle",
         hint_text="Ej: Cambio a proveedor o cliente",
         border=borde_campo,
         text_size=13,
         bgcolor=COLOR_SURFACE_HIGH,
+        col={"xs": 12},
     )
 
     txt_subtitulo_flujo = ft.Text(
@@ -605,11 +596,19 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
     contenido = ft.ListView(
         expand=True,
         spacing=14,
-        padding=ft.Padding.symmetric(horizontal=16, vertical=12),
+        padding=ft.Padding.only(top=16, left=16, right=16, bottom=24),
         controls=[
-            # A. Tarjetas de Saldos
-            ft.Text("ARQUEO DE SALDOS Y BILLETERAS", size=11, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_MUTED),
-            tarjetas_saldos_grid,
+            # A. Tarjetas de Saldos con espaciado seguro superior
+            ft.Container(
+                content=ft.Column(
+                    spacing=8,
+                    controls=[
+                        ft.Text("ARQUEO DE SALDOS Y BILLETERAS", size=11, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_MUTED),
+                        tarjetas_saldos_grid,
+                    ],
+                ),
+                margin=ft.Margin.only(top=6, bottom=4),
+            ),
 
             # B. Selector Operación Cambiaria
             ft.Text("OPERACIÓN CAMBIARIA (COMPRA / VENTA)", size=11, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_MUTED),
@@ -617,7 +616,7 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
             txt_subtitulo_flujo,
 
             # C. Formulario
-            ft.Row([txt_monto_usd, txt_tasa_cambio], spacing=10),
+            ft.ResponsiveRow([txt_monto_usd, txt_tasa_cambio], spacing=8, run_spacing=8),
             dropdown_usd_wallet,
 
             # D. Total Calculado en Bolívares
@@ -642,8 +641,8 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
                 ),
             ),
 
-            # E. Campos Opcionales y Validación
-            ft.Row([txt_referencia_fx, txt_notas_fx], spacing=10),
+            # E. Campos Opcionales y Validación (apilados verticalmente para evitar desbordes)
+            ft.ResponsiveRow([txt_referencia_fx, txt_notas_fx], spacing=8, run_spacing=8),
             banner_validacion,
 
             # F. Botón de Acción
@@ -664,7 +663,7 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
                 ],
             ),
             lista_historial_fx,
-            ft.Container(height=16),
+            ft.Container(height=36),
         ],
     )
 
