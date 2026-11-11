@@ -2,13 +2,61 @@
 import os
 import re
 import sqlite3
+import uuid
 from datetime import datetime
 
 # Ruta absoluta canónica para evitar bases de datos huérfanas si cambia el directorio de trabajo
+def obtener_ruta_bd() -> str:
+  storage_app = os.environ.get("FLET_APP_STORAGE_DATA")
+  if storage_app and os.path.isdir(storage_app):
+    return os.path.join(storage_app, "transacciones_local.db")
+  db_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+  return os.path.join(db_dir, "transacciones_local.db")
+
 DB_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-DB_PATH = os.path.join(DB_DIR, "transacciones_local.db")
+DB_PATH = obtener_ruta_bd()
 
 _bd_inicializada = False
+
+# Billeteras maestras sembradas por defecto en el módulo de Tesorería
+DEFAULT_WALLETS = [
+    {
+        "id": "e1280414-e6b7-532d-b0d8-ab52a56aa8bb",
+        "name": "Caja Efectivo USD",
+        "type": "cash_usd",
+        "currency": "USD",
+        "balance": 0.0,
+    },
+    {
+        "id": "ca708537-134f-5183-b432-a16281087f11",
+        "name": "Zelle / Digital",
+        "type": "digital_usd",
+        "currency": "USD",
+        "balance": 0.0,
+    },
+    {
+        "id": "4087c3c5-917c-5da1-b3a1-16c12094f031",
+        "name": "Bancos Pago Móvil",
+        "type": "bank_ves",
+        "currency": "VES",
+        "balance": 0.0,
+    },
+]
+
+
+def sembrar_billeteras_default(cursor: sqlite3.Cursor):
+  """Siembra de forma segura e idempotente las 3 billeteras maestras de tesorería si no existen."""
+  ahora_iso = datetime.now().isoformat()
+  for w in DEFAULT_WALLETS:
+    cursor.execute(
+        "SELECT id FROM wallets WHERE type = ? OR id = ?", (w["type"], w["id"])
+    )
+    if not cursor.fetchone():
+      cursor.execute(
+          """INSERT INTO wallets (id, name, type, currency, balance, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?)""",
+          (w["id"], w["name"], w["type"], w["currency"], w["balance"], ahora_iso),
+      )
 
 
 def obtener_conexion_bd(row_factory: bool = False) -> sqlite3.Connection:
@@ -19,6 +67,8 @@ def obtener_conexion_bd(row_factory: bool = False) -> sqlite3.Connection:
   conn.execute("PRAGMA journal_mode = WAL;")
   conn.execute("PRAGMA synchronous = NORMAL;")
   conn.execute("PRAGMA foreign_keys = ON;")
+  conn.execute("PRAGMA cache_size = -8000;")
+  conn.execute("PRAGMA temp_store = MEMORY;")
   return conn
 
 
@@ -194,6 +244,10 @@ def inicializar_bd(forzar: bool = False):
     cursor.execute(
         "UPDATE transacciones SET fecha_registro = fecha WHERE fecha_registro IS NULL OR fecha_registro = ''"
     )
+    if "wallet_id" not in cols_t:
+      cursor.execute(
+          "ALTER TABLE transacciones ADD COLUMN wallet_id TEXT DEFAULT NULL"
+      )
 
     # 4. Tabla de negocios / comercios
     cursor.execute("""
@@ -257,7 +311,44 @@ def inicializar_bd(forzar: bool = False):
         )
     """)
 
+    # 8. Tabla de billeteras / cuentas de tesorería
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS wallets (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            type TEXT NOT NULL CHECK(type IN ('cash_usd', 'digital_usd', 'bank_ves')),
+            currency TEXT NOT NULL CHECK(currency IN ('USD', 'VES')),
+            balance REAL DEFAULT 0.0,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
+    # 9. Tabla de transacciones cambiarias / compra-venta de divisas (FX)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS fx_transactions (
+            id TEXT PRIMARY KEY,
+            operation_type TEXT NOT NULL CHECK(operation_type IN ('BUY_USD', 'SELL_USD')),
+            usd_amount REAL NOT NULL,
+            exchange_rate REAL NOT NULL,
+            ves_amount REAL NOT NULL,
+            source_wallet_id TEXT REFERENCES wallets(id),
+            target_wallet_id TEXT REFERENCES wallets(id),
+            reference_pago_movil TEXT NULL,
+            notes TEXT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
     # Índices optimizados
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_trans_ref_neg ON transacciones(referencia, negocio_id)"
+    )
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_trans_neg_id ON transacciones(negocio_id, id DESC)"
+    )
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_banco_ref_monto ON movimientos_banco(referencia, monto_bs, fecha)"
+    )
     cursor.execute(
         "CREATE INDEX IF NOT EXISTS idx_trans_sufijo ON transacciones(referencia_sufijo)"
     )
@@ -297,6 +388,27 @@ def inicializar_bd(forzar: bool = False):
     cursor.execute(
         "CREATE INDEX IF NOT EXISTS idx_empleados_neg ON empleados(negocio_id)"
     )
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_trans_wallet_id ON transacciones(wallet_id)"
+    )
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_wallets_type ON wallets(type)"
+    )
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_wallets_currency ON wallets(currency)"
+    )
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_fx_created_at ON fx_transactions(created_at)"
+    )
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_fx_source_wallet ON fx_transactions(source_wallet_id)"
+    )
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_fx_target_wallet ON fx_transactions(target_wallet_id)"
+    )
+
+    # Migración de sembrado de billeteras maestras por defecto si no existen
+    sembrar_billeteras_default(cursor)
 
     conn.commit()
     _bd_inicializada = True
@@ -347,22 +459,29 @@ def guardar_transaccion(datos: dict) -> tuple[bool, str]:
   """Inserta un comprobante o transacción con validación financiera de duplicados blindada."""
   inicializar_bd()
   ref_ingresada = str(datos.get("referencia", "")).strip()
-  if not ref_ingresada:
-    return False, "⚠️ La referencia no puede estar vacía."
-
   monto_bs = limpiar_monto(datos.get("monto_bs", 0))
-  if monto_bs <= 0:
-    return False, "⚠️ El monto en Bs debe ser mayor a cero."
-
   monto_usd = limpiar_monto(datos.get("monto_usd", 0))
+  moneda = str(datos.get("moneda", "USD")).upper().strip()
+  banco = str(datos.get("banco", "Banco de Venezuela")).strip()
+  wallet_id = str(datos.get("wallet_id") or "").strip() or None
+  tipo_cobro = str(datos.get("tipo_cobro") or "").strip()
+
+  if not ref_ingresada:
+    if moneda == "USD" or tipo_cobro in ("cash_usd", "digital_usd") or "efectivo" in banco.lower() or "zelle" in banco.lower():
+      prefijo = "EFEC" if (tipo_cobro == "cash_usd" or "efectivo" in banco.lower()) else "DIG"
+      ref_ingresada = f"{prefijo}-{datetime.now().strftime('%y%m%d%H%M%S')}"
+    else:
+      return False, "⚠️ La referencia no puede estar vacía."
+
+  if monto_bs <= 0 and monto_usd <= 0:
+    return False, "⚠️ El monto debe ser mayor a cero."
+
   fecha = (
       str(datos.get("fecha") or "").strip()
       or datetime.now().strftime("%Y-%m-%d")
   )
-  banco = str(datos.get("banco", "Banco de Venezuela")).strip()
   tipo = str(datos.get("tipo", "Ingreso")).strip()
   categoria = str(datos.get("categoria", "General")).strip()
-  moneda = str(datos.get("moneda", "USD")).upper().strip()
   descripcion = str(datos.get("descripcion", "")).strip()
   origen = str(datos.get("origen", "No especificado")).strip()
   sufijo = extraer_sufijo_referencia(ref_ingresada)
@@ -418,8 +537,8 @@ def guardar_transaccion(datos: dict) -> tuple[bool, str]:
             INSERT INTO transacciones (
                 fecha, referencia, referencia_sufijo, origen, monto_bs, monto_usd,
                 banco, tipo, categoria, moneda, descripcion, estado_conciliacion,
-                negocio_id, creado_por_id, creado_por_rol, fecha_registro
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDIENTE', ?, ?, ?, ?)
+                negocio_id, creado_por_id, creado_por_rol, fecha_registro, wallet_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDIENTE', ?, ?, ?, ?, ?)
         """,
         (
             fecha,
@@ -437,6 +556,7 @@ def guardar_transaccion(datos: dict) -> tuple[bool, str]:
             creado_por_id,
             creado_por_rol,
             fecha_reg,
+            wallet_id,
         ),
     )
     conn.commit()
@@ -1372,4 +1492,92 @@ def sincronizar_transacciones_remotas_a_local(negocio_id: int, codigo_negocio: s
   except Exception as e:
     print(f"⚠️ Aviso al sincronizar transacciones remotas: {e}")
     return 0
+
+
+# ==========================================
+# GESTIÓN DE TESORERÍA Y BILLETERAS (WALLETS)
+# ==========================================
+
+def obtener_todas_las_billeteras() -> list[dict]:
+  """Retorna todas las billeteras registradas en el módulo de Tesorería."""
+  inicializar_bd()
+  conn = obtener_conexion_bd(row_factory=True)
+  cursor = conn.cursor()
+  try:
+    cursor.execute("SELECT * FROM wallets ORDER BY currency DESC, name ASC")
+    return [dict(r) for r in cursor.fetchall()]
+  except Exception as e:
+    print(f"⚠️ Error al obtener billeteras: {e}")
+    return []
+  finally:
+    conn.close()
+
+
+def obtener_billetera_por_id(wallet_id: str) -> dict | None:
+  """Busca una billetera por su ID único o por su clave de tipo (ej: 'cash_usd')."""
+  if not wallet_id:
+    return None
+  inicializar_bd()
+  conn = obtener_conexion_bd(row_factory=True)
+  cursor = conn.cursor()
+  try:
+    cursor.execute(
+        "SELECT * FROM wallets WHERE id = ? OR type = ? LIMIT 1",
+        (str(wallet_id).strip(), str(wallet_id).strip()),
+    )
+    row = cursor.fetchone()
+    return dict(row) if row else None
+  except Exception as e:
+    print(f"⚠️ Error al buscar billetera '{wallet_id}': {e}")
+    return None
+  finally:
+    conn.close()
+
+
+def actualizar_saldo_billetera(wallet_id: str, nuevo_saldo: float) -> bool:
+  """Actualiza de forma directa el saldo y marca de tiempo de una billetera."""
+  if not wallet_id:
+    return False
+  inicializar_bd()
+  conn = obtener_conexion_bd()
+  cursor = conn.cursor()
+  ahora_iso = datetime.now().isoformat()
+  try:
+    cursor.execute(
+        "UPDATE wallets SET balance = ?, updated_at = ? WHERE id = ? OR type = ?",
+        (round(float(nuevo_saldo), 2), ahora_iso, str(wallet_id).strip(), str(wallet_id).strip()),
+    )
+    conn.commit()
+    return cursor.rowcount > 0
+  except Exception as e:
+    print(f"⚠️ Error al actualizar saldo de billetera '{wallet_id}': {e}")
+    return False
+  finally:
+    conn.close()
+
+
+def obtener_transacciones_fx(limite: int = 50) -> list[dict]:
+  """Retorna el historial reciente de operaciones cambiarias (FX) con nombres de billeteras."""
+  inicializar_bd()
+  conn = obtener_conexion_bd(row_factory=True)
+  cursor = conn.cursor()
+  try:
+    cursor.execute(
+        """SELECT fx.*,
+                  sw.name as source_wallet_name, sw.currency as source_currency,
+                  tw.name as target_wallet_name, tw.currency as target_currency
+           FROM fx_transactions fx
+           LEFT JOIN wallets sw ON fx.source_wallet_id = sw.id
+           LEFT JOIN wallets tw ON fx.target_wallet_id = tw.id
+           ORDER BY fx.created_at DESC, fx.id DESC
+           LIMIT ?""",
+        (max(1, int(limite)),),
+    )
+    return [dict(r) for r in cursor.fetchall()]
+  except Exception as e:
+    print(f"⚠️ Error al obtener transacciones FX: {e}")
+    return []
+  finally:
+    conn.close()
+
 

@@ -150,7 +150,8 @@ def main(page: ft.Page):
     # Función de navegación centralizada con UI Guard para RBAC y cambio instantáneo (0 ms)
     def ir_a_pestana(indice: int):
         # 1. Retroalimentación táctil inmediata en la barra de navegación (0 ms)
-        indice_visual = 1 if indice in (1, 4, 5) else (2 if indice in (2, 3) else indice)
+        # 0: Dashboard/Mi Turno, 1: Cobros, 2: Negocio (y subvistas 4, 5)
+        indice_visual = 2 if indice in (2, 4, 5) else (1 if indice == 1 else 0)
         bottom_bar.actualizar_pestana_visual(indice_visual)
 
         # 2. Validación ultra-rápida en SQLite local (sin bloquear con llamadas a la nube)
@@ -162,7 +163,7 @@ def main(page: ft.Page):
         es_empleado = SessionManager.es_empleado()
 
         # UI Guard: Si es operador/empleado, bloquear acceso a configuración de negocio, personal y conciliación
-        if es_empleado and indice in (1, 4, 5):
+        if es_empleado and indice in (2, 4, 5):
             mostrar_snackbar(
                 page,
                 "⚠️ Acceso restringido. Esta sección es exclusiva para el Administrador del negocio.",
@@ -172,16 +173,16 @@ def main(page: ft.Page):
             indice_visual = 0
             bottom_bar.actualizar_pestana_visual(indice_visual)
 
-        if indice == 0:
-            cuerpo.content = crear_formulario_registro(page, file_picker, ir_a_pestana)
-        elif indice == 1:
-            cuerpo.content = crear_vista_negocio(page, file_picker, ir_a_pestana, on_logout=al_cerrar_sesion)
-        elif indice in (2, 3):
+        if indice in (0, 3):
             cuerpo.content = crear_vista_dashboard(page, file_picker, ir_a_pestana, on_logout=al_cerrar_sesion)
+        elif indice == 1:
+            cuerpo.content = crear_formulario_registro(page, file_picker, ir_a_pestana)
+        elif indice == 2:
+            cuerpo.content = crear_vista_negocio(page, file_picker, ir_a_pestana, on_logout=al_cerrar_sesion)
         elif indice == 4:
             cuerpo.content = crear_vista_conciliacion(page, file_picker, ir_a_pestana)
         elif indice == 5:
-            cuerpo.content = crear_vista_gestion_personal(page, on_volver=lambda: ir_a_pestana(1))
+            cuerpo.content = crear_vista_gestion_personal(page, on_volver=lambda: ir_a_pestana(2))
 
         page.update()
 

@@ -4,9 +4,15 @@ import flet as ft
 from src.core.session import SessionManager
 from src.api.config_remoto import enviar_comprobante_remoto as procesar_comprobante
 from src.database.database import guardar_transaccion, limpiar_monto
+from src.services.treasury_service import (
+    get_wallets_summary,
+    deposit_funds,
+    withdraw_funds,
+)
 from src.utils.bcv_module import actualizar_tasas_bcv_red, obtener_tasas_bcv_cache
 from src.utils.feedback import mostrar_snackbar, mostrar_alerta
 from src.theme.colors import (
+    COLOR_BG,
     COLOR_SURFACE,
     COLOR_SURFACE_HIGH,
     COLOR_ACCENT,
@@ -32,11 +38,30 @@ CATEGORIAS_POR_TIPO = {
     ],
 }
 
+OPCIONES_BANCOS_VES = [
+    ft.dropdown.Option(key="Banco de Venezuela", text="Venezuela (BDV)"),
+    ft.dropdown.Option(key="Banco Mercantil", text="Mercantil"),
+    ft.dropdown.Option(key="Banesco", text="Banesco"),
+    ft.dropdown.Option(key="BBVA Banco Provincial", text="Provincial"),
+    ft.dropdown.Option(key="BNC", text="BNC"),
+    ft.dropdown.Option(key="Otros / Pago Móvil", text="Otros / Pago Móvil"),
+]
+
+OPCIONES_DIGITAL_USD = [
+    ft.dropdown.Option(key="Zelle", text="Zelle"),
+    ft.dropdown.Option(key="PayPal", text="PayPal"),
+    ft.dropdown.Option(key="Binance Pay", text="Binance Pay (USDT)"),
+    ft.dropdown.Option(key="Zinli", text="Zinli"),
+    ft.dropdown.Option(key="Banesco Panamá", text="Banesco Panamá"),
+    ft.dropdown.Option(key="Wally Tech", text="Wally Tech"),
+    ft.dropdown.Option(key="Otros / Digital", text="Otros / Digital"),
+]
+
 
 def crear_formulario_registro(
     page: ft.Page, file_picker: ft.FilePicker = None, ir_a_pestana=None
 ):
-    """Vista de Escaneo de Comprobantes y Registro con diseño Slate/Neobanco."""
+    """Vista de Registro de Cobros Multimoneda (Pago Móvil / Efectivo $ / Digital $) con diseño Neobanco."""
 
     # 1. Obtención de tasas oficiales BCV (desde caché local SQLite para evitar freeze de inicio 0ms)
     tasa_usd_real, tasa_eur_real = obtener_tasas_bcv_cache()
@@ -48,35 +73,58 @@ def crear_formulario_registro(
 
     borde_campo = ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(12))
 
+    # --- CARGA DINÁMICA DE BILLETERAS ---
+    def cargar_billeteras_disponibles(moneda_filtro: str = None) -> list[dict]:
+        try:
+            resumen = get_wallets_summary()
+            if moneda_filtro:
+                return [w for w in resumen if w.get("currency") == moneda_filtro]
+            return list(resumen)
+        except Exception as ex:
+            print(f"⚠️ Error cargando billeteras: {ex}")
+            return []
+
+    # Dropdown de Billetera Destino
+    dropdown_billetera = ft.Dropdown(
+        label="Billetera Destino",
+        expand=1,
+        border=borde_campo,
+        text_size=13,
+        bgcolor=COLOR_SURFACE_HIGH,
+        options=[],
+    )
+
+    def actualizar_dropdown_billeteras(modo: str):
+        if modo == "pago_movil":
+            billeteras = cargar_billeteras_disponibles("VES")
+            default_pref = "bank_ves"
+        elif modo == "cash_usd":
+            billeteras = cargar_billeteras_disponibles("USD")
+            default_pref = "cash_usd"
+        else:  # digital_usd
+            billeteras = cargar_billeteras_disponibles("USD")
+            default_pref = "digital_usd"
+
+        opciones = []
+        sel_id = None
+        for b in billeteras:
+            simbolo = "$" if b.get("currency") == "USD" else "Bs."
+            bal = float(b.get("balance", 0.0) or 0.0)
+            texto = f"{b.get('name')} ({simbolo} {bal:,.2f})"
+            opciones.append(ft.dropdown.Option(key=b.get("id"), text=texto))
+            if b.get("type") == default_pref or b.get("id") == default_pref:
+                sel_id = b.get("id")
+
+        if not sel_id and opciones:
+            sel_id = opciones[0].key
+
+        dropdown_billetera.options = opciones
+        dropdown_billetera.value = sel_id
+
+    # Inicializar con billeteras de Pago Móvil (VES)
+    actualizar_dropdown_billeteras("pago_movil")
+
     # --- CAMPOS DEL FORMULARIO ---
-    txt_monto_bs = ft.TextField(
-        label="Monto Bs.",
-        value="",
-        hint_text="0.00",
-        expand=1,
-        border=borde_campo,
-        text_size=13,
-        keyboard_type=ft.KeyboardType.NUMBER,
-        bgcolor=COLOR_SURFACE_HIGH,
-    )
-
-    txt_monto_usd = ft.TextField(
-        label="Monto Convertido (USD)",
-        value="$ 0.00",
-        expand=1,
-        border=borde_campo,
-        text_size=13,
-        read_only=True,
-        bgcolor=COLOR_SURFACE_HIGH,
-    )
-
-    txt_tasa_display = ft.Text(
-        f"Bs. {tasa_activa['valor']:.2f}",
-        size=14,
-        weight=ft.FontWeight.BOLD,
-        color=COLOR_INCOME,
-    )
-
     txt_fecha = ft.TextField(
         label="Fecha",
         value=datetime.now().strftime("%Y-%m-%d"),
@@ -106,21 +154,69 @@ def crear_formulario_registro(
         bgcolor=COLOR_SURFACE_HIGH,
     )
 
+    # 1. Campos para Modo Bs. Pago Móvil
+    txt_monto_bs = ft.TextField(
+        label="Monto Bs.",
+        value="",
+        hint_text="0.00",
+        expand=1,
+        border=borde_campo,
+        text_size=13,
+        keyboard_type=ft.KeyboardType.NUMBER,
+        bgcolor=COLOR_SURFACE_HIGH,
+    )
+
+    txt_monto_usd_calc = ft.TextField(
+        label="Monto Convertido (USD)",
+        value="$ 0.00",
+        expand=1,
+        border=borde_campo,
+        text_size=13,
+        read_only=True,
+        bgcolor=COLOR_SURFACE_HIGH,
+    )
+
+    # 2. Campos para Modo $ Efectivo / $ Digital
+    txt_monto_usd_input = ft.TextField(
+        label="Monto USD ($)",
+        value="",
+        hint_text="0.00",
+        expand=1,
+        border=borde_campo,
+        text_size=13,
+        keyboard_type=ft.KeyboardType.NUMBER,
+        bgcolor=COLOR_SURFACE_HIGH,
+    )
+
+    txt_monto_bs_equivalente = ft.TextField(
+        label="Equivalente en Bs. (BCV)",
+        value="Bs. 0.00",
+        expand=1,
+        border=borde_campo,
+        text_size=13,
+        read_only=True,
+        bgcolor=COLOR_SURFACE_HIGH,
+    )
+
+    # Fila de montos condicionales
+    row_monto_bs_group = ft.Row([txt_monto_bs, txt_monto_usd_calc], spacing=10, visible=True)
+    row_monto_usd_group = ft.Row([txt_monto_usd_input, txt_monto_bs_equivalente], spacing=10, visible=False)
+
+    txt_tasa_display = ft.Text(
+        f"Bs. {tasa_activa['valor']:.2f}",
+        size=14,
+        weight=ft.FontWeight.BOLD,
+        color=COLOR_INCOME,
+    )
+
     dropdown_banco = ft.Dropdown(
-        label="Banco",
+        label="Banco Emisor",
         value="Banco de Venezuela",
         expand=1,
         border=borde_campo,
         text_size=13,
         bgcolor=COLOR_SURFACE_HIGH,
-        options=[
-            ft.dropdown.Option(key="Banco de Venezuela", text="Venezuela (BDV)"),
-            ft.dropdown.Option(key="Banco Mercantil", text="Mercantil"),
-            ft.dropdown.Option(key="Banesco", text="Banesco"),
-            ft.dropdown.Option(key="BBVA Banco Provincial", text="Provincial"),
-            ft.dropdown.Option(key="BNC", text="BNC"),
-            ft.dropdown.Option(key="Otros / Pago Móvil", text="Otros / Pago Móvil"),
-        ],
+        options=list(OPCIONES_BANCOS_VES),
     )
 
     dropdown_categoria = ft.Dropdown(
@@ -138,7 +234,7 @@ def crear_formulario_registro(
 
     txt_descripcion = ft.TextField(
         label="Descripción Corta",
-        hint_text="Ej: Pago almuerzo / Venta lote",
+        hint_text="Ej: Pago almuerzo / Venta mostrador",
         value="",
         expand=1,
         border=borde_campo,
@@ -171,10 +267,6 @@ def crear_formulario_registro(
             dropdown_categoria.update()
         except Exception:
             pass
-        try:
-            page.update()
-        except Exception:
-            pass
 
     dropdown_tipo = ft.Dropdown(
         label="Tipo Flujo",
@@ -191,28 +283,46 @@ def crear_formulario_registro(
     )
     dropdown_tipo.on_change = on_tipo_flujo_cambiado
 
-    # --- RECALCULAR CONVERSIÓN OPTIMIZADO (Sin page.update() para evitar lag al escribir) ---
-    def recalcular_conversion(e=None):
+    # --- RECALCULAR CONVERSIONES EN TIEMPO REAL ---
+    def recalcular_conversion_bs(e=None):
+        """Calcula monto USD cuando se escribe en Bs."""
         try:
             monto_bs = limpiar_monto(txt_monto_bs.value)
             simbolo = "€ " if tasa_activa["moneda"] == "EUR" else "$ "
-            txt_monto_usd.label = f"Monto Convertido ({tasa_activa['moneda']})"
+            txt_monto_usd_calc.label = f"Monto Convertido ({tasa_activa['moneda']})"
 
             if tasa_activa["valor"] > 0 and monto_bs > 0:
                 calculado = monto_bs / tasa_activa["valor"]
-                txt_monto_usd.value = f"{simbolo}{calculado:,.2f}"
+                txt_monto_usd_calc.value = f"{simbolo}{calculado:,.2f}"
             else:
-                txt_monto_usd.value = f"{simbolo}0.00"
+                txt_monto_usd_calc.value = f"{simbolo}0.00"
         except Exception:
-            txt_monto_usd.value = "$ 0.00"
+            txt_monto_usd_calc.value = "$ 0.00"
 
-        # Actualiza únicamente el control de resultado, sin recalcular todo el DOM de Flet
         try:
-            txt_monto_usd.update()
+            txt_monto_usd_calc.update()
         except Exception:
             pass
 
-    txt_monto_bs.on_change = recalcular_conversion
+    def recalcular_conversion_usd(e=None):
+        """Calcula equivalente en Bs. cuando se escribe en USD ($)."""
+        try:
+            monto_usd = limpiar_monto(txt_monto_usd_input.value)
+            if tasa_activa["valor"] > 0 and monto_usd > 0:
+                calculado_bs = monto_usd * tasa_activa["valor"]
+                txt_monto_bs_equivalente.value = f"Bs. {calculado_bs:,.2f}"
+            else:
+                txt_monto_bs_equivalente.value = "Bs. 0.00"
+        except Exception:
+            txt_monto_bs_equivalente.value = "Bs. 0.00"
+
+        try:
+            txt_monto_bs_equivalente.update()
+        except Exception:
+            pass
+
+    txt_monto_bs.on_change = recalcular_conversion_bs
+    txt_monto_usd_input.on_change = recalcular_conversion_usd
 
     # --- SELECTOR DE TASAS (USD / EUR) ---
     def cambiar_tasa(moneda: str):
@@ -226,7 +336,8 @@ def crear_formulario_registro(
         btn_eur.bgcolor = COLOR_ACCENT if moneda == "EUR" else COLOR_SURFACE_HIGH
         btn_eur.content.color = "#0B0F19" if moneda == "EUR" else ft.Colors.WHITE
 
-        recalcular_conversion()
+        recalcular_conversion_bs()
+        recalcular_conversion_usd()
         try:
             btn_usd.update()
             btn_eur.update()
@@ -252,7 +363,7 @@ def crear_formulario_registro(
         on_click=lambda _: cambiar_tasa("EUR"),
     )
 
-    # --- ESTADO Y PROCESAMIENTO OCR DESBLOQUEADO (ASYNC THREAD) ---
+    # --- PROCESAMIENTO OCR DESBLOQUEADO (ASYNC THREAD) ---
     progreso_ocr = ft.ProgressRing(width=22, height=22, stroke_width=2.5, visible=False, color=COLOR_ACCENT)
     lbl_estado_ocr = ft.Text(
         "Selecciona una captura para auto-completar los datos",
@@ -301,7 +412,6 @@ def crear_formulario_registro(
                     lbl_estado_ocr.color = COLOR_ACCENT
                     page.update()
 
-                    # ✅ Desacoplado al hilo de fondo para evitar freeze de la UI y ANRs en Android
                     resultado_ocr = await asyncio.to_thread(procesar_comprobante, ruta_archivo)
                     progreso_ocr.visible = False
 
@@ -326,7 +436,7 @@ def crear_formulario_registro(
                         if desc_detectada:
                             txt_descripcion.value = str(desc_detectada)
 
-                        recalcular_conversion()
+                        recalcular_conversion_bs()
                         lbl_estado_ocr.value = "✓ Comprobante analizado con éxito"
                         lbl_estado_ocr.color = COLOR_INCOME
                         mostrar_snackbar(page, "Comprobante procesado con éxito", es_exito=True)
@@ -348,92 +458,306 @@ def crear_formulario_registro(
             page.update()
             mostrar_snackbar(page, f"Error al abrir selector: {ex}", es_exito=False)
 
-    # --- GUARDAR TRANSACCIÓN CON SOPORTE MULTIDIVISA ---
+    # --- CONTENEDOR OCR CONDICIONAL ---
+    card_ocr = ft.Container(
+        bgcolor=COLOR_SURFACE_HIGH,
+        border_radius=ft.BorderRadius.all(16),
+        padding=ft.Padding.all(16),
+        border=ft.Border.all(1, COLOR_BORDER),
+        visible=True,
+        content=ft.Column(
+            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+            spacing=8,
+            controls=[
+                ft.Icon(ft.Icons.DOCUMENT_SCANNER_ROUNDED, size=32, color=COLOR_ACCENT),
+                ft.Text(
+                    "Cargar Comprobante Pago Móvil",
+                    size=13,
+                    weight=ft.FontWeight.BOLD,
+                    color=ft.Colors.WHITE,
+                ),
+                progreso_ocr,
+                lbl_estado_ocr,
+                ft.FilledTonalButton(
+                    "Buscar Archivo",
+                    icon=ft.Icons.IMAGE_SEARCH,
+                    on_click=abrir_selector,
+                ),
+            ],
+        ),
+    )
+
+    # --- LÓGICA DE CAMBIO DE MODO MULTIMONEDA ---
+    def al_cambiar_tipo_cobro(e=None):
+        modo = "pago_movil"
+        if hasattr(seg_tipo_cobro, "selected") and seg_tipo_cobro.selected:
+            sel = seg_tipo_cobro.selected
+            if isinstance(sel, (list, tuple, set)):
+                modo = list(sel)[0] if len(sel) > 0 else "pago_movil"
+            elif isinstance(sel, str):
+                modo = sel
+
+        if e is not None and getattr(e, "data", None):
+            import json
+            try:
+                d = json.loads(e.data)
+                if isinstance(d, list) and d:
+                    modo = d[0]
+                elif isinstance(d, str):
+                    modo = d
+            except Exception:
+                if isinstance(e.data, str) and e.data:
+                    modo = e.data
+
+        # Garantizar que selected sea siempre una lista serializable por MsgPack
+        seg_tipo_cobro.selected = [modo]
+        actualizar_dropdown_billeteras(modo)
+
+        if modo == "pago_movil":
+            card_ocr.visible = True
+            row_monto_bs_group.visible = True
+            row_monto_usd_group.visible = False
+            dropdown_banco.visible = True
+            dropdown_banco.label = "Banco Emisor"
+            dropdown_banco.options = list(OPCIONES_BANCOS_VES)
+            dropdown_banco.value = "Banco de Venezuela"
+            txt_referencia.label = "Referencia"
+            txt_referencia.hint_text = "Nro. de comprobante (Requerido)"
+            txt_origen.label = "Nombre / Emisor"
+            txt_origen.hint_text = "Nombre del pagador o cliente"
+        elif modo == "cash_usd":
+            card_ocr.visible = False
+            row_monto_bs_group.visible = False
+            row_monto_usd_group.visible = True
+            dropdown_banco.visible = False
+            txt_referencia.label = "Referencia / Recibo (Opcional)"
+            txt_referencia.hint_text = "Nro. recibo o dejar vacío para auto-asignar"
+            txt_origen.label = "Cliente / Pagador"
+            txt_origen.hint_text = "Nombre del cliente en caja"
+            recalcular_conversion_usd()
+        else:  # digital_usd
+            card_ocr.visible = False
+            row_monto_bs_group.visible = False
+            row_monto_usd_group.visible = True
+            dropdown_banco.visible = True
+            dropdown_banco.label = "Plataforma Digital"
+            dropdown_banco.options = list(OPCIONES_DIGITAL_USD)
+            dropdown_banco.value = "Zelle"
+            txt_referencia.label = "Ref. Digital / Confirmación (Opcional)"
+            txt_referencia.hint_text = "ID de confirmación Zelle o remitente"
+            txt_origen.label = "Cliente / Pagador"
+            txt_origen.hint_text = "Nombre o correo del pagador"
+            recalcular_conversion_usd()
+
+        try:
+            page.update()
+        except Exception:
+            pass
+
+    # --- SELECTOR SEGMENTADO DE TIPO DE COBRO ---
+    seg_tipo_cobro = ft.SegmentedButton(
+        selected=["pago_movil"],
+        allow_empty_selection=False,
+        allow_multiple_selection=False,
+        show_selected_icon=False,
+        segments=[
+            ft.Segment(
+                value="pago_movil",
+                label=ft.Text("Bs. Pago Móvil", size=11, weight=ft.FontWeight.BOLD),
+                icon=ft.Icon(ft.Icons.PHONE_ANDROID_ROUNDED, size=15),
+            ),
+            ft.Segment(
+                value="cash_usd",
+                label=ft.Text("$ Efectivo", size=11, weight=ft.FontWeight.BOLD),
+                icon=ft.Icon(ft.Icons.PAYMENTS_OUTLINED, size=15),
+            ),
+            ft.Segment(
+                value="digital_usd",
+                label=ft.Text("$ Digital", size=11, weight=ft.FontWeight.BOLD),
+                icon=ft.Icon(ft.Icons.ACCOUNT_BALANCE_WALLET_OUTLINED, size=15),
+            ),
+        ],
+        on_change=al_cambiar_tipo_cobro,
+    )
+
+    # --- CONFIRMAR Y GUARDAR COBRO MULTIDIVISA ---
     def confirmar_guardar(e):
         if SessionManager.es_empleado() and not SessionManager.validar_sesion_vigente():
             mostrar_snackbar(page, "⚠️ Tu cuenta de operador se encuentra suspendida.", es_exito=False)
             return
+
         try:
+            modo = "pago_movil"
+            if hasattr(seg_tipo_cobro, "selected") and seg_tipo_cobro.selected:
+                sel = seg_tipo_cobro.selected
+                if isinstance(sel, (list, tuple, set)):
+                    modo = list(sel)[0] if len(sel) > 0 else "pago_movil"
+                elif isinstance(sel, str):
+                    modo = sel
             ref_val = str(txt_referencia.value or "").strip()
-            monto_bs_num = limpiar_monto(txt_monto_bs.value)
-
-            if not ref_val:
-                mostrar_snackbar(page, "⚠️ El número de referencia es obligatorio.", es_exito=False)
-                return
-
-            if monto_bs_num <= 0:
-                mostrar_snackbar(page, "⚠️ Ingrese un monto en Bs. válido mayor a cero.", es_exito=False)
-                return
-
-            # Calcular monto en divisas según la tasa activa
             tasa_v = tasa_activa["valor"] if tasa_activa["valor"] > 0 else 1.0
-            monto_divisa_num = round(monto_bs_num / tasa_v, 2)
+
+            # 1. Validaciones específicas según el tipo de cobro
+            if modo == "pago_movil":
+                monto_bs_num = limpiar_monto(txt_monto_bs.value)
+                if monto_bs_num <= 0:
+                    mostrar_snackbar(page, "⚠️ Ingrese un monto en Bs. válido mayor a cero.", es_exito=False)
+                    return
+                if not ref_val:
+                    mostrar_snackbar(page, "⚠️ El número de referencia es obligatorio para Pago Móvil.", es_exito=False)
+                    return
+
+                monto_usd_num = round(monto_bs_num / tasa_v, 2)
+                monto_operacion = monto_bs_num
+                moneda_op = "VES"
+                banco_op = dropdown_banco.value or "Banco de Venezuela"
+
+            elif modo == "cash_usd":
+                monto_usd_num = limpiar_monto(txt_monto_usd_input.value)
+                if monto_usd_num <= 0:
+                    mostrar_snackbar(page, "⚠️ Ingrese un monto en USD ($) válido mayor a cero.", es_exito=False)
+                    return
+
+                if not ref_val:
+                    ref_val = f"EFEC-{datetime.now().strftime('%y%m%d%H%M%S')}"
+
+                monto_bs_num = round(monto_usd_num * tasa_v, 2)
+                monto_operacion = monto_usd_num
+                moneda_op = "USD"
+                banco_op = "Caja Efectivo USD"
+
+            else:  # digital_usd
+                monto_usd_num = limpiar_monto(txt_monto_usd_input.value)
+                if monto_usd_num <= 0:
+                    mostrar_snackbar(page, "⚠️ Ingrese un monto en USD ($) válido mayor a cero.", es_exito=False)
+                    return
+
+                if not ref_val:
+                    ref_val = f"DIG-{datetime.now().strftime('%y%m%d%H%M%S')}"
+
+                monto_bs_num = round(monto_usd_num * tasa_v, 2)
+                monto_operacion = monto_usd_num
+                moneda_op = "USD"
+                banco_op = dropdown_banco.value or "Zelle / Digital"
+
+            # 2. Billetera destino
+            wallet_id = dropdown_billetera.value
+            if not wallet_id:
+                # Billetera por defecto como fallback seguro
+                wallet_id = "4087c3c5-917c-5da1-b3a1-16c12094f031" if moneda_op == "VES" else (
+                    "e1280414-e6b7-532d-b0d8-ab52a56aa8bb" if modo == "cash_usd" else "ca708537-134f-5183-b432-a16281087f11"
+                )
 
             fecha_val = str(txt_fecha.value or "").strip() or datetime.now().strftime("%Y-%m-%d")
             tipo_sel = dropdown_tipo.value or "Ingreso"
             cats_validas = CATEGORIAS_POR_TIPO.get(tipo_sel, CATEGORIAS_POR_TIPO["Ingreso"])
             cat_sel = dropdown_categoria.value
             if cat_sel not in cats_validas:
-                cat_sel = cats_validas[0] if cats_validas else "General"
+                cat_sel = cats_validas[0] if cats_validas else "Ventas / Facturación"
 
             sesion_actual = SessionManager.obtener_sesion() or {}
             datos = {
                 "fecha": fecha_val,
                 "referencia": ref_val,
-                "origen": str(txt_origen.value or "").strip() or "No especificado",
+                "origen": str(txt_origen.value or "").strip() or ("Cliente Mostrador" if modo != "pago_movil" else "No especificado"),
                 "monto_bs": monto_bs_num,
-                "monto_usd": monto_divisa_num,
-                "moneda": tasa_activa["moneda"],
-                "banco": dropdown_banco.value or "Banco de Venezuela",
+                "monto_usd": monto_usd_num,
+                "moneda": moneda_op,
+                "banco": banco_op,
                 "tipo": tipo_sel,
                 "categoria": cat_sel,
                 "descripcion": str(txt_descripcion.value or "").strip(),
                 "negocio_id": sesion_actual.get("negocio_id"),
                 "creado_por_id": sesion_actual.get("usuario_id"),
                 "creado_por_rol": sesion_actual.get("rol", "ADMIN"),
+                "wallet_id": wallet_id,
+                "tipo_cobro": modo,
             }
 
+            # 3. Guardar la venta en la base de datos local
             exito, mensaje = guardar_transaccion(datos)
-            if exito:
-                mostrar_snackbar(page, "✅ Transacción registrada con éxito", es_exito=True)
-                # Limpiar formulario para nuevo registro
-                txt_referencia.value = ""
-                txt_origen.value = ""
-                txt_monto_bs.value = ""
-                txt_monto_usd.value = "$ 0.00"
-                txt_descripcion.value = ""
-                dropdown_tipo.value = "Ingreso"
-                actualizar_categorias_por_tipo("Ingreso")
-                txt_fecha.value = datetime.now().strftime("%Y-%m-%d")
-                lbl_estado_ocr.value = "Selecciona una captura para auto-completar los datos"
-                lbl_estado_ocr.color = COLOR_TEXT_MUTED
-            else:
+            if not exito:
                 mostrar_alerta(page, "Atención", str(mensaje))
+                return
+
+            # 4. Actualizar inmediatamente el balance de la billetera afectada vía TreasuryService
+            res_billetera = None
+            try:
+                if tipo_sel == "Ingreso":
+                    res_billetera = deposit_funds(
+                        wallet_id=wallet_id,
+                        amount=monto_operacion,
+                        notes=f"Cobro {modo} ref {ref_val}",
+                    )
+                else:
+                    res_billetera = withdraw_funds(
+                        wallet_id=wallet_id,
+                        amount=monto_operacion,
+                        notes=f"Egreso {modo} ref {ref_val}",
+                    )
+            except Exception as ex_b:
+                print(f"⚠️ Error actualizando balance de tesorería: {ex_b}")
+
+            # 5. Feedback al usuario con saldo en tiempo real
+            if res_billetera and res_billetera.get("success"):
+                nom_b = res_billetera.get("wallet_name", "Billetera")
+                nuevo_sal = res_billetera.get("new_balance", 0.0)
+                mon_b = res_billetera.get("currency", moneda_op)
+                simbolo_sal = "$" if mon_b == "USD" else "Bs."
+                mostrar_snackbar(
+                    page,
+                    f"✅ Cobro registrado con éxito. Saldo {nom_b}: {simbolo_sal} {nuevo_sal:,.2f}",
+                    es_exito=True,
+                )
+            else:
+                mostrar_snackbar(page, "✅ Transacción registrada con éxito", es_exito=True)
+
+            # 6. Limpieza para nuevo cobro y actualización del dropdown de billeteras
+            txt_referencia.value = ""
+            txt_origen.value = ""
+            txt_monto_bs.value = ""
+            txt_monto_usd_calc.value = "$ 0.00"
+            txt_monto_usd_input.value = ""
+            txt_monto_bs_equivalente.value = "Bs. 0.00"
+            txt_descripcion.value = ""
+            dropdown_tipo.value = "Ingreso"
+            actualizar_categorias_por_tipo("Ingreso")
+            txt_fecha.value = datetime.now().strftime("%Y-%m-%d")
+            lbl_estado_ocr.value = "Selecciona una captura para auto-completar los datos"
+            lbl_estado_ocr.color = COLOR_TEXT_MUTED
+            actualizar_dropdown_billeteras(modo)
 
             page.update()
+
         except Exception as ex:
-            mostrar_snackbar(page, f"Error al registrar: {ex}", es_exito=False)
+            mostrar_snackbar(page, f"Error al registrar cobro: {ex}", es_exito=False)
 
     # --- RETORNO DE LA VISTA COMPLETA (ListView Slate) ---
     form_container = ft.ListView(
         expand=True,
-        spacing=16,
+        spacing=14,
         padding=ft.Padding.symmetric(horizontal=16, vertical=12),
         controls=[
-            # 1. Tarjeta Selección Dinámica de Tasa BCV
+            # 1. Selector de Tipo de Cobro Multimoneda
+            ft.Container(
+                alignment=ft.Alignment(0, 0),
+                content=seg_tipo_cobro,
+            ),
+
+            # 2. Tarjeta Selección Dinámica de Tasa BCV
             ft.Container(
                 bgcolor=COLOR_SURFACE,
-                padding=ft.Padding.all(14),
+                padding=ft.Padding.all(12),
                 border_radius=ft.BorderRadius.all(14),
                 border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
                 content=ft.Column(
-                    spacing=10,
+                    spacing=8,
                     controls=[
                         ft.Row(
                             alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                             controls=[
                                 ft.Text(
-                                    "Tasa para Conversión (BCV)",
+                                    "Tasa Oficial BCV de Referencia",
                                     size=12,
                                     color=COLOR_TEXT_MUTED,
                                     weight=ft.FontWeight.W_600,
@@ -446,48 +770,25 @@ def crear_formulario_registro(
                 ),
             ),
 
-            # 2. Tarjeta Cargar y Escanear Comprobante
-            ft.Container(
-                bgcolor=COLOR_SURFACE_HIGH,
-                border_radius=ft.BorderRadius.all(16),
-                padding=ft.Padding.all(18),
-                border=ft.Border.all(1, COLOR_BORDER),
-                content=ft.Column(
-                    horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-                    spacing=8,
-                    controls=[
-                        ft.Icon(ft.Icons.DOCUMENT_SCANNER_ROUNDED, size=34, color=COLOR_ACCENT),
-                        ft.Text(
-                            "Cargar Comprobante",
-                            size=14,
-                            weight=ft.FontWeight.BOLD,
-                            color=ft.Colors.WHITE,
-                        ),
-                        progreso_ocr,
-                        lbl_estado_ocr,
-                        ft.FilledTonalButton(
-                            "Buscar Archivo",
-                            icon=ft.Icons.IMAGE_SEARCH,
-                            on_click=abrir_selector,
-                        ),
-                    ],
-                ),
-            ),
+            # 3. Tarjeta Cargar y Escanear Comprobante (Solo visible en Pago Móvil)
+            card_ocr,
 
-            # 3. Datos clasificados y formulario
+            # 4. Datos del Cobro
             ft.Text(
-                "Datos extraídos y Clasificación",
+                "Datos del Cobro y Tesorería",
                 size=13,
                 weight=ft.FontWeight.BOLD,
                 color=COLOR_TEXT_MUTED,
             ),
             ft.Row([txt_fecha, txt_referencia], spacing=10),
             txt_origen,
-            ft.Row([txt_monto_bs, txt_monto_usd], spacing=10),
-            ft.Row([dropdown_banco, dropdown_tipo], spacing=10),
-            ft.Row([dropdown_categoria, txt_descripcion], spacing=10),
+            row_monto_bs_group,
+            row_monto_usd_group,
+            ft.Row([dropdown_billetera, dropdown_tipo], spacing=10),
+            ft.Row([dropdown_banco, dropdown_categoria], spacing=10),
+            txt_descripcion,
 
-            # 4. Botón de Confirmación
+            # 5. Botón de Confirmación
             ft.Container(height=4),
             ft.FilledButton(
                 content=ft.Row(
@@ -495,7 +796,7 @@ def crear_formulario_registro(
                     spacing=8,
                     controls=[
                         ft.Icon(ft.Icons.CHECK_CIRCLE, color="#0B0F19"),
-                        ft.Text("Confirmar y Guardar", weight=ft.FontWeight.BOLD, color="#0B0F19"),
+                        ft.Text("Confirmar y Guardar Cobro", weight=ft.FontWeight.BOLD, color="#0B0F19"),
                     ],
                 ),
                 style=ft.ButtonStyle(bgcolor=COLOR_ACCENT),
@@ -506,7 +807,7 @@ def crear_formulario_registro(
         ],
     )
 
-    # 5. Tarea en segundo plano para refrescar tasa BCV desde la web oficial sin bloquear UI
+    # 6. Tarea en segundo plano para refrescar tasa BCV desde la web oficial sin bloquear UI
     async def refrescar_tasas_segundo_plano():
         try:
             usd, eur = await asyncio.to_thread(actualizar_tasas_bcv_red)
@@ -515,7 +816,8 @@ def crear_formulario_registro(
                 tasas["EUR"] = eur
                 tasa_activa["valor"] = tasas[tasa_activa["moneda"]]
                 txt_tasa_display.value = f"Bs. {tasa_activa['valor']:.2f}"
-                recalcular_conversion()
+                recalcular_conversion_bs()
+                recalcular_conversion_usd()
                 try:
                     txt_tasa_display.update()
                 except Exception:

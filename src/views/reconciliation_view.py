@@ -645,7 +645,7 @@ def crear_vista_conciliacion(
                       "Volver a Empresa",
                       icon=ft.Icons.ARROW_BACK_IOS_NEW_ROUNDED,
                       on_click=(
-                          lambda _: ir_a_pestana(1) if ir_a_pestana else None
+                          lambda _: ir_a_pestana(2) if ir_a_pestana else None
                       ),
                   ),
                   ft.Row(

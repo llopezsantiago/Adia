@@ -21,6 +21,20 @@ from src.services.employee_service import (
     eliminar_empleado,
     consultar_resumen_turno,
 )
+from src.services.treasury_service import (
+    get_wallets_summary,
+    get_treasury_summary,
+    get_wallet_by_id,
+    validate_funds,
+    register_fx_transaction,
+    deposit_funds,
+    withdraw_funds,
+    list_fx_transactions,
+    TreasuryError,
+    InsufficientFundsError,
+    WalletNotFoundError,
+    InvalidOperationError,
+)
 
 __all__ = [
     "parsear_extracto_bancario",
@@ -40,5 +54,17 @@ __all__ = [
     "toggle_estado_empleado",
     "eliminar_empleado",
     "consultar_resumen_turno",
+    "get_wallets_summary",
+    "get_treasury_summary",
+    "get_wallet_by_id",
+    "validate_funds",
+    "register_fx_transaction",
+    "deposit_funds",
+    "withdraw_funds",
+    "list_fx_transactions",
+    "TreasuryError",
+    "InsufficientFundsError",
+    "WalletNotFoundError",
+    "InvalidOperationError",
 ]
 
