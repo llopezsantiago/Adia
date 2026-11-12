@@ -3,7 +3,7 @@ from datetime import datetime
 import flet as ft
 from src.core.session import SessionManager
 from src.api.config_remoto import enviar_comprobante_remoto as procesar_comprobante
-from src.database.database import guardar_transaccion, limpiar_monto
+from src.database.database import guardar_transaccion, limpiar_monto, eliminar_transaccion_por_referencia
 from src.services.treasury_service import (
     get_wallets_summary,
     deposit_funds,
@@ -656,9 +656,9 @@ def crear_formulario_registro(
             # 2. Billetera destino
             wallet_id = dropdown_billetera.value
             if not wallet_id:
-                # Billetera por defecto como fallback seguro
-                wallet_id = "4087c3c5-917c-5da1-b3a1-16c12094f031" if moneda_op == "VES" else (
-                    "e1280414-e6b7-532d-b0d8-ab52a56aa8bb" if modo == "cash_usd" else "ca708537-134f-5183-b432-a16281087f11"
+                # Billetera canónica por defecto según el modo de cobro
+                wallet_id = "bank_ves" if moneda_op == "VES" else (
+                    "cash_usd" if modo == "cash_usd" else "digital_usd"
                 )
 
             fecha_val = str(txt_fecha.value or "").strip() or datetime.now().strftime("%Y-%m-%d")
@@ -708,22 +708,34 @@ def crear_formulario_registro(
                         amount=monto_operacion,
                         notes=f"Egreso {modo} ref {ref_val}",
                     )
+
+                if not (res_billetera and res_billetera.get("success")):
+                    raise Exception("No se pudo confirmar la actualización en la billetera.")
             except Exception as ex_b:
                 print(f"⚠️ Error actualizando balance de tesorería: {ex_b}")
+                eliminar_transaccion_por_referencia(
+                    referencia=ref_val,
+                    banco=banco_op,
+                    negocio_id=sesion_actual.get("negocio_id"),
+                )
+                mostrar_alerta(
+                    page,
+                    "Error de Tesorería",
+                    f"⚠️ No se pudo impactar el balance de la bóveda/billetera: {ex_b}.\n\n"
+                    "El registro de venta fue cancelado para evitar inconsistencias contables.",
+                )
+                return
 
             # 5. Feedback al usuario con saldo en tiempo real
-            if res_billetera and res_billetera.get("success"):
-                nom_b = res_billetera.get("wallet_name", "Billetera")
-                nuevo_sal = res_billetera.get("new_balance", 0.0)
-                mon_b = res_billetera.get("currency", moneda_op)
-                simbolo_sal = "$" if mon_b == "USD" else "Bs."
-                mostrar_snackbar(
-                    page,
-                    f"✅ Cobro registrado con éxito. Saldo {nom_b}: {simbolo_sal} {nuevo_sal:,.2f}",
-                    es_exito=True,
-                )
-            else:
-                mostrar_snackbar(page, "✅ Transacción registrada con éxito", es_exito=True)
+            nom_b = res_billetera.get("wallet_name", "Billetera")
+            nuevo_sal = res_billetera.get("new_balance", 0.0)
+            mon_b = res_billetera.get("currency", moneda_op)
+            simbolo_sal = "$" if mon_b == "USD" else "Bs."
+            mostrar_snackbar(
+                page,
+                f"✅ Cobro registrado con éxito. Saldo {nom_b}: {simbolo_sal} {nuevo_sal:,.2f}",
+                es_exito=True,
+            )
 
             # 6. Limpieza para nuevo cobro y actualización del dropdown de billeteras
             txt_referencia.value = ""

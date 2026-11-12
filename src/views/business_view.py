@@ -44,6 +44,7 @@ def crear_vista_negocio(
     file_picker: ft.FilePicker = None,
     ir_a_pestana=None,
     on_logout=None,
+    on_cambio_balance=None,
 ):
     """Vista principal de Administración y Negocio estructurada como Hub Modular."""
 
@@ -56,6 +57,16 @@ def crear_vista_negocio(
     )
     nombre_admin = sesion_actual.get("nombre_usuario", "Administrador")
     negocio_id = sesion_actual.get("negocio_id", 1)
+
+    # Callback para notificar cambios de balance ejecutados en Tesorería FX
+    def al_cambiar_balance_fx():
+        if page:
+            setattr(page, "_balance_modificado", True)
+        if callable(on_cambio_balance):
+            try:
+                on_cambio_balance()
+            except Exception:
+                pass
 
     # Contenedor dinámico de la sub-vista activa dentro del Hub
     cuerpo_subvista = ft.Container(expand=True)
@@ -638,7 +649,7 @@ def crear_vista_negocio(
             btn_tab_fx.content.controls[0].color = "#0B0F19"
             btn_tab_fx.content.controls[1].color = "#0B0F19"
             btn_tab_fx.content.controls[1].weight = ft.FontWeight.BOLD
-            cuerpo_subvista.content = crear_componente_tesoreria_fx(page)
+            cuerpo_subvista.content = crear_componente_tesoreria_fx(page, on_cambio_balance=al_cambiar_balance_fx)
 
         elif idx == 1:
             btn_tab_concil.bgcolor = COLOR_ACCENT
@@ -685,8 +696,8 @@ def crear_vista_negocio(
         ),
     )
 
-    # Vista inicial: Pestaña 0 (Tesorería FX)
-    cuerpo_subvista.content = crear_componente_tesoreria_fx(page)
+    # Vista inicial: Pestaña 0 (Tesorería FX) con callback para refresco de balance
+    cuerpo_subvista.content = crear_componente_tesoreria_fx(page, on_cambio_balance=al_cambiar_balance_fx)
 
     return ft.Column(
         expand=True,

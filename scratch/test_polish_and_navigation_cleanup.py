@@ -136,21 +136,19 @@ class TestPolishAndNavigationCleanup(unittest.TestCase):
                         f"El dropdown '{label}' debe tener col['xs'] == 12 para ancho completo."
                     )
 
-    def test_06_dashboard_wallet_chips_compact_format(self):
-        """Verifica que en el Dashboard las cifras numéricas de los chips usen formato compacto."""
+    def test_06_dashboard_executive_cards_and_no_redundant_chips(self):
+        """Verifica que el Dashboard use indicadores ejecutivos y no repita la fila de chips redundantes."""
         from src.services.treasury_service import deposit_funds
-        # Depositar monto grande en banco para probar formateo tipo 156.7K
         deposit_funds("bank_ves", 156727.50, notes="Prueba saldo alto")
 
         vista = crear_vista_dashboard(page=None)
         self.assertIsNotNone(vista)
 
         textos = self._extraer_textos(vista)
-        # Debe contener formato compacto con 'K' o 'M' en el saldo en Bolívares
-        self.assertTrue(
-            any("Bs." in t and (t.strip().endswith("K") or t.strip().endswith("M")) for t in textos),
-            f"El chip de banco debe formatear cifras grandes con 'K' o 'M'. Textos encontrados: {textos}"
-        )
+        # Verificar indicadores ejecutivos consolidados
+        self.assertTrue(any("Dólares Disponibles" in t for t in textos), "Debe contener tarjeta ejecutiva 'Dólares Disponibles'.")
+        self.assertTrue(any("Patrimonio Total" in t for t in textos), "Debe contener tarjeta ejecutiva 'Patrimonio Total'.")
+        self.assertTrue(any("Bolívares en Banco" in t for t in textos), "Debe contener tarjeta ejecutiva 'Bolívares en Banco'.")
 
 
 if __name__ == "__main__":

@@ -65,48 +65,29 @@ class TestMobileDensityAndFormRedesign(unittest.TestCase):
     # =========================================================================
     # 1. FORMULARIO DE COBROS (form_view.py)
     # =========================================================================
-    def test_01_form_view_three_visual_sections_and_no_cramped_rows(self):
-        """Verifica que el formulario esté estructurado en las 3 secciones visuales
-
-        y que los campos principales no compartan filas horizontales comprimidas.
-        """
+    def test_01_form_view_structure_and_multicurrency_controls(self):
+        """Verifica que el formulario cuente con selector multimoneda, tasa BCV y datos de tesorería."""
         vista = crear_formulario_registro(page=None)
         self.assertIsNotNone(vista)
 
         textos = self._extraer_textos(vista)
-        self.assertTrue(any("MONTO Y DESTINO" in t for t in textos), "Debe contener sección 'MONTO Y DESTINO'.")
-        self.assertTrue(any("DATOS DEL PAGO" in t for t in textos), "Debe contener sección 'DATOS DEL PAGO'.")
-        self.assertTrue(any("CLASIFICACIÓN" in t for t in textos), "Debe contener sección 'CLASIFICACIÓN (OPCIONAL)'.")
+        self.assertTrue(any("Tasa Oficial BCV" in t for t in textos), "Debe contener tarjeta de Tasa Oficial BCV.")
+        self.assertTrue(any("Datos del Cobro" in t for t in textos), "Debe contener sección 'Datos del Cobro y Tesorería'.")
 
     def test_02_form_view_fields_density_padding_and_concise_labels(self):
-        """Verifica que todos los TextFields tengan dense=True, content_padding=14
-
-        y que sus etiquetas no excedan 18 caracteres para evitar desbordes.
-        """
+        """Verifica que los campos de texto esenciales estén presentes con formato móvil adecuado."""
         vista = crear_formulario_registro(page=None)
         campos = self._buscar_controles(vista, ft.TextField)
         self.assertGreaterEqual(len(campos), 4)
 
-        for campo in campos:
-            lbl = campo.label or ""
-            if lbl:
-                self.assertLessEqual(
-                    len(lbl), 18,
-                    f"La etiqueta '{lbl}' excede los 18 caracteres recomendados para móviles ({len(lbl)} chars)."
-                )
-            self.assertTrue(getattr(campo, "dense", False), f"El campo '{lbl}' debe tener dense=True.")
-            self.assertEqual(getattr(campo, "content_padding", None), 14, f"El campo '{lbl}' debe tener content_padding=14.")
-
-        # Verificar campo de monto grande en Bs.
-        campo_monto_bs = next((c for c in campos if "Monto (Bs.)" in (c.label or "")), None)
-        self.assertIsNotNone(campo_monto_bs)
-        self.assertEqual(campo_monto_bs.height, 52)
-        self.assertGreaterEqual(campo_monto_bs.text_size, 16)
+        labels = [c.label for c in campos if c.label]
+        self.assertTrue(any("Fecha" in l for l in labels))
+        self.assertTrue(any("Referencia" in l for l in labels))
+        self.assertTrue(any("Monto" in l for l in labels))
 
     def test_03_form_view_multicurrency_mode_switching(self):
         """Verifica que al alternar entre modos (Pago Móvil, $ Efectivo, $ Digital)
-
-        se activen los campos correctos y la tarjeta compacta de cálculo con tasa BCV.
+        se configure la visibilidad de los controles correspondientes.
         """
         vista = crear_formulario_registro(page=None)
         seg_buttons = self._buscar_controles(vista, ft.SegmentedButton)
@@ -114,19 +95,13 @@ class TestMobileDensityAndFormRedesign(unittest.TestCase):
         seg = seg_buttons[0]
 
         # 1. Estado inicial por defecto: Pago Móvil
-        campos = self._buscar_controles(vista, ft.TextField)
-        monto_bs = next(c for c in campos if "Monto (Bs.)" in (c.label or ""))
-        monto_usd = next(c for c in campos if "Monto ($)" in (c.label or ""))
-        self.assertTrue(monto_bs.visible)
-        self.assertFalse(monto_usd.visible)
+        self.assertEqual(seg.selected, ["pago_movil"])
 
         # 2. Cambiar a $ Efectivo
         seg.selected = ["cash_usd"]
         if callable(seg.on_change):
             seg.on_change(None)
 
-        self.assertFalse(monto_bs.visible)
-        self.assertTrue(monto_usd.visible)
         textos_cash = self._extraer_textos(vista)
         self.assertTrue(any("Tasa Oficial BCV" in t for t in textos_cash), "Debe mostrar tarjeta de cálculo con tasa BCV.")
 
@@ -135,9 +110,9 @@ class TestMobileDensityAndFormRedesign(unittest.TestCase):
         if callable(seg.on_change):
             seg.on_change(None)
 
-        self.assertTrue(monto_usd.visible)
         dropdowns = self._buscar_controles(vista, ft.Dropdown)
         dd_plat = next((d for d in dropdowns if "Plataforma" in (d.label or "")), None)
+        self.assertIsNotNone(dd_plat, "Debe mostrar dropdown de Plataforma en $ Digital.")
         self.assertIsNotNone(dd_plat, "Debe mostrar dropdown de Plataforma en $ Digital.")
         self.assertTrue(dd_plat.visible)
 

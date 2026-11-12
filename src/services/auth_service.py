@@ -289,13 +289,23 @@ def vincular_o_login_empleado(
     # Cargar datos completos con hash de seguridad
     empleado = obtener_empleado_por_id(matched_op["id"]) if matched_op else None
 
-    # Coincidencia 3: Si no coincidió por nombre, verificar si el PIN numérico pertenece a un operador del negocio
+    # Validación de seguridad: Si no coincidió por nombre, verificar que el PIN no pertenezca a otro operador
     if not empleado:
         for op in todos_operadores:
             op_full = obtener_empleado_por_id(op["id"])
             if op_full and verify_pin(pin_limpio, op_full.get("pin_hash", "")):
-                empleado = op_full
-                break
+                if not bool(op_full.get("activo", 1)):
+                    return (
+                        False,
+                        f"⚠️ El operador '{op_full.get('nombre')}' está SUSPENDIDO por la administración. No puede iniciar sesión.",
+                        None,
+                    )
+                else:
+                    return (
+                        False,
+                        f"⚠️ El PIN ingresado ya pertenece a otro operador ('{op_full.get('nombre')}'). Ingrese con su nombre registrado o elija un PIN diferente.",
+                        None,
+                    )
 
     if empleado:
         # ¡VERIFICACIÓN CRÍTICA DE SUSPENSIÓN!

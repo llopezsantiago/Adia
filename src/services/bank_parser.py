@@ -47,7 +47,7 @@ def _normalizar_fecha(fecha_str: str) -> str:
 def _detectar_banco_en_texto(texto_completo: str) -> str:
     t = _normalizar_texto(texto_completo)
     # 1. Códigos bancarios venezolanos en cuentas o rutas
-    if "0105" in t or "mercantil" in t or "cuenta corriente" in t and "disponible bs" in t:
+    if "0105" in t or "mercantil" in t or ("cuenta corriente" in t and "disponible bs" in t):
         return "Banco Mercantil"
     if "0191" in t or "bnc" in t or "nacional de credito" in t or "debitmc" in t:
         return "BNC"
@@ -57,7 +57,7 @@ def _detectar_banco_en_texto(texto_completo: str) -> str:
         return "BBVA Banco Provincial"
     if "0102" in t or "venezuela" in t or "bdv" in t:
         return "Banco de Venezuela"
-    return "Banco Mercantil"
+    return "Generico"
 
 
 def _parse_biff_rk(rk_val: int) -> float:

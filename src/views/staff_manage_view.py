@@ -375,12 +375,29 @@ def crear_vista_gestion_personal(page: ft.Page, on_volver=None):
         ),
     )
 
-    # Barra superior limpia sin flechas obsoletas (navegación vía barra inferior / tabs)
+    # Barra superior con navegación de retorno hacia Empresa si se abrió como subvista
+    btn_volver = None
+    if on_volver:
+        btn_volver = ft.IconButton(
+            icon=ft.Icons.ARROW_BACK_IOS_NEW_ROUNDED,
+            icon_color=COLOR_ACCENT,
+            icon_size=18,
+            tooltip="Volver a Empresa",
+            on_click=lambda _: on_volver() if callable(on_volver) else None,
+        )
+
     barra_superior = ft.Row(
         alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
         vertical_alignment=ft.CrossAxisAlignment.CENTER,
         controls=[
-            ft.Text("Equipo y Vinculación", size=16, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE),
+            ft.Row(
+                spacing=4,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[
+                    *([btn_volver] if btn_volver else []),
+                    ft.Text("Equipo y Vinculación", size=16, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE),
+                ],
+            ),
             ft.IconButton(
                 icon=ft.Icons.PERSON_ADD_ROUNDED,
                 icon_color=COLOR_ACCENT,

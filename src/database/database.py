@@ -162,7 +162,9 @@ def inicializar_bd(forzar: bool = False):
                 descripcion TEXT DEFAULT '',
                 estado_conciliacion TEXT DEFAULT 'PENDIENTE',
                 banco_movimiento_id INTEGER,
-                fecha_conciliado TEXT
+                fecha_conciliado TEXT,
+                wallet_id TEXT DEFAULT NULL,
+                tipo_cobro TEXT DEFAULT 'pago_movil'
             )
         """)
 
@@ -252,6 +254,19 @@ def inicializar_bd(forzar: bool = False):
       cursor.execute(
           "ALTER TABLE transacciones ADD COLUMN wallet_id TEXT DEFAULT NULL"
       )
+    if "tipo_cobro" not in cols_t:
+      cursor.execute(
+          "ALTER TABLE transacciones ADD COLUMN tipo_cobro TEXT DEFAULT 'pago_movil'"
+      )
+    cursor.execute("""
+        UPDATE transacciones 
+        SET tipo_cobro = CASE
+            WHEN wallet_id = 'cash_usd' OR LOWER(banco) LIKE '%efectivo%' OR (moneda = 'USD' AND LOWER(banco) LIKE '%caja%') THEN 'cash_usd'
+            WHEN wallet_id = 'digital_usd' OR LOWER(banco) LIKE '%zelle%' OR LOWER(banco) LIKE '%paypal%' OR LOWER(banco) LIKE '%binance%' OR LOWER(banco) LIKE '%zinli%' THEN 'digital_usd'
+            ELSE 'pago_movil'
+        END
+        WHERE tipo_cobro IS NULL OR tipo_cobro = ''
+    """)
 
     # 4. Tabla de negocios / comercios
     cursor.execute("""
@@ -469,6 +484,13 @@ def guardar_transaccion(datos: dict) -> tuple[bool, str]:
   banco = str(datos.get("banco", "Banco de Venezuela")).strip()
   wallet_id = str(datos.get("wallet_id") or "").strip() or None
   tipo_cobro = str(datos.get("tipo_cobro") or "").strip()
+  if not tipo_cobro:
+    if moneda == "USD" or "efectivo" in banco.lower() or wallet_id == "cash_usd":
+      tipo_cobro = "cash_usd"
+    elif "zelle" in banco.lower() or wallet_id == "digital_usd":
+      tipo_cobro = "digital_usd"
+    else:
+      tipo_cobro = "pago_movil"
 
   if not ref_ingresada:
     if moneda == "USD" or tipo_cobro in ("cash_usd", "digital_usd") or "efectivo" in banco.lower() or "zelle" in banco.lower():
@@ -541,8 +563,9 @@ def guardar_transaccion(datos: dict) -> tuple[bool, str]:
             INSERT INTO transacciones (
                 fecha, referencia, referencia_sufijo, origen, monto_bs, monto_usd,
                 banco, tipo, categoria, moneda, descripcion, estado_conciliacion,
-                negocio_id, creado_por_id, creado_por_rol, fecha_registro, wallet_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDIENTE', ?, ?, ?, ?, ?)
+                negocio_id, creado_por_id, creado_por_rol, fecha_registro, wallet_id,
+                tipo_cobro
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDIENTE', ?, ?, ?, ?, ?, ?)
         """,
         (
             fecha,
@@ -561,6 +584,7 @@ def guardar_transaccion(datos: dict) -> tuple[bool, str]:
             creado_por_rol,
             fecha_reg,
             wallet_id,
+            tipo_cobro,
         ),
     )
     conn.commit()
@@ -592,6 +616,8 @@ def guardar_transaccion(datos: dict) -> tuple[bool, str]:
             "estado_conciliacion": "PENDIENTE",
             "creado_por_nombre": sesion.get("nombre_usuario", "Operador"),
             "creado_por_rol": creado_por_rol,
+            "wallet_id": wallet_id,
+            "tipo_cobro": tipo_cobro,
         }
         cloud_sync.sincronizar_transaccion_cloud(cloud_payload)
     except Exception as e_cloud:
@@ -601,6 +627,33 @@ def guardar_transaccion(datos: dict) -> tuple[bool, str]:
   except Exception as e:
     conn.rollback()
     return False, f"⚠️ Error al guardar en BD: {e}"
+  finally:
+    conn.close()
+
+
+def eliminar_transaccion_por_referencia(
+    referencia: str, banco: str = None, negocio_id: int | None = None
+) -> bool:
+  """Elimina una transacción (utilizado para reversión compensatoria si falla el impacto en tesorería)."""
+  inicializar_bd()
+  conn = obtener_conexion_bd()
+  cursor = conn.cursor()
+  try:
+    sql = "DELETE FROM transacciones WHERE referencia = ?"
+    params = [referencia]
+    if banco:
+      sql += " AND banco = ?"
+      params.append(banco)
+    if negocio_id is not None:
+      sql += " AND (negocio_id = ? OR negocio_id IS NULL)"
+      params.append(negocio_id)
+    cursor.execute(sql, params)
+    conn.commit()
+    return cursor.rowcount > 0
+  except Exception as e:
+    conn.rollback()
+    print(f"⚠️ Error al revertir transacción '{referencia}': {e}")
+    return False
   finally:
     conn.close()
 
@@ -785,7 +838,9 @@ def obtener_detalles_conciliacion_todos(banco_filtro: str = None) -> dict:
 
     query_no_acred = """
         SELECT * FROM transacciones
-        WHERE (estado_conciliacion = 'NO_ACREDITADO' OR estado_conciliacion IS NULL) AND tipo = 'Ingreso'
+        WHERE (estado_conciliacion = 'NO_ACREDITADO' OR estado_conciliacion IS NULL) 
+          AND tipo = 'Ingreso'
+          AND (moneda = 'VES' OR wallet_id = 'bank_ves' OR tipo_cobro = 'pago_movil')
     """
     params_no_acred = []
     if filtrar_banco:
@@ -877,7 +932,13 @@ def obtener_balance_bancario_y_comisiones(banco_filtro: str = None) -> dict:
     monto_conc, cant_conc = cursor.fetchone()
 
     # 6. Comprobantes No Acreditados
-    query_no_acred = "SELECT COALESCE(SUM(monto_bs), 0.0), COUNT(*) FROM transacciones WHERE (estado_conciliacion = 'NO_ACREDITADO' OR estado_conciliacion IS NULL) AND tipo = 'Ingreso'"
+    query_no_acred = """
+        SELECT COALESCE(SUM(monto_bs), 0.0), COUNT(*) 
+        FROM transacciones 
+        WHERE (estado_conciliacion = 'NO_ACREDITADO' OR estado_conciliacion IS NULL) 
+          AND tipo = 'Ingreso'
+          AND (moneda = 'VES' OR wallet_id = 'bank_ves' OR tipo_cobro = 'pago_movil')
+    """
     params_no_acred = []
     if filtrar_banco:
       query_no_acred += " AND banco = ?"
@@ -1378,9 +1439,13 @@ def obtener_resumen_turno_empleado(
   try:
     sql = """
         SELECT
-            COUNT(*) as total_comprobantes,
-            COALESCE(SUM(monto_bs), 0.0) as total_bs,
-            COALESCE(SUM(monto_usd), 0.0) as total_usd
+            COUNT(CASE WHEN tipo = 'Ingreso' THEN 1 END) as total_comprobantes,
+            COALESCE(SUM(CASE WHEN tipo = 'Ingreso' THEN monto_bs ELSE -monto_bs END), 0.0) as total_bs,
+            COALESCE(SUM(CASE WHEN tipo = 'Ingreso' THEN monto_usd ELSE -monto_usd END), 0.0) as total_usd,
+            COALESCE(SUM(CASE WHEN tipo = 'Ingreso' THEN monto_bs ELSE 0 END), 0.0) as total_ingresos_bs,
+            COALESCE(SUM(CASE WHEN tipo = 'Egreso' THEN monto_bs ELSE 0 END), 0.0) as total_egresos_bs,
+            COALESCE(SUM(CASE WHEN tipo = 'Ingreso' THEN monto_usd ELSE 0 END), 0.0) as total_ingresos_usd,
+            COALESCE(SUM(CASE WHEN tipo = 'Egreso' THEN monto_usd ELSE 0 END), 0.0) as total_egresos_usd
         FROM transacciones
         WHERE creado_por_id = ? AND creado_por_rol = 'EMPLEADO'
     """
@@ -1461,13 +1526,28 @@ def sincronizar_transacciones_remotas_a_local(negocio_id: int, codigo_negocio: s
           (ref, banco, negocio_id),
       )
       if not cursor.fetchone():
+        moneda_t = str(t.get("moneda", "USD")).upper()
+        t_cobro = t.get("tipo_cobro")
+        if not t_cobro:
+          if "efectivo" in banco.lower() or (moneda_t == "USD" and "caja" in banco.lower()):
+            t_cobro = "cash_usd"
+          elif any(k in banco.lower() for k in ["zelle", "paypal", "binance", "zinli", "digital"]):
+            t_cobro = "digital_usd"
+          else:
+            t_cobro = "pago_movil"
+
+        w_id = t.get("wallet_id")
+        if not w_id:
+          w_id = "cash_usd" if t_cobro == "cash_usd" else ("digital_usd" if t_cobro == "digital_usd" else "bank_ves")
+
         cursor.execute(
             """
             INSERT INTO transacciones (
                 fecha, referencia, referencia_sufijo, origen, monto_bs, monto_usd,
                 banco, tipo, categoria, moneda, descripcion, estado_conciliacion,
-                negocio_id, creado_por_id, creado_por_rol, fecha_registro
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+                negocio_id, creado_por_id, creado_por_rol, fecha_registro, wallet_id,
+                tipo_cobro
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)
             """,
             (
                 t.get("fecha", ""),
@@ -1479,15 +1559,28 @@ def sincronizar_transacciones_remotas_a_local(negocio_id: int, codigo_negocio: s
                 banco,
                 t.get("tipo", "Ingreso"),
                 t.get("categoria", "General"),
-                t.get("moneda", "USD"),
+                moneda_t,
                 t.get("descripcion", ""),
                 t.get("estado_conciliacion", "PENDIENTE"),
                 negocio_id,
                 t.get("creado_por_rol", "EMPLEADO"),
                 t.get("fecha_registro", t.get("fecha", "")),
+                w_id,
+                t_cobro,
             ),
         )
         insertadas += 1
+
+        try:
+          from src.services.treasury_service import deposit_funds, withdraw_funds
+          m_op = float(t.get("monto_usd", 0.0)) if moneda_t == "USD" else float(t.get("monto_bs", 0.0))
+          if m_op > 0:
+            if t.get("tipo", "Ingreso") == "Ingreso":
+              deposit_funds(w_id, m_op, notes=f"Sync remoto ref {ref}")
+            else:
+              withdraw_funds(w_id, m_op, notes=f"Sync remoto egreso ref {ref}")
+        except Exception:
+          pass
 
     if insertadas > 0:
       conn.commit()

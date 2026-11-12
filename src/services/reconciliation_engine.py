@@ -109,7 +109,9 @@ def ejecutar_conciliacion_completa(banco_filtro: str = None, negocio_id: int | N
 
     query_t = """
       SELECT * FROM transacciones
-      WHERE tipo = 'Ingreso' AND (estado_conciliacion != 'CONCILIADO' OR estado_conciliacion IS NULL)
+      WHERE tipo = 'Ingreso' 
+        AND (estado_conciliacion != 'CONCILIADO' OR estado_conciliacion IS NULL)
+        AND (moneda = 'VES' OR wallet_id = 'bank_ves' OR tipo_cobro = 'pago_movil')
     """
     params_t = []
     if negocio_id is not None:
@@ -222,6 +224,7 @@ def ejecutar_conciliacion_completa(banco_filtro: str = None, negocio_id: int | N
     cursor.execute(
         "SELECT COUNT(*) FROM transacciones WHERE estado_conciliacion ="
         " 'NO_ACREDITADO' AND tipo = 'Ingreso'"
+        " AND (moneda = 'VES' OR wallet_id = 'bank_ves' OR tipo_cobro = 'pago_movil')"
     )
     no_acred_cnt = cursor.fetchone()[0]
 

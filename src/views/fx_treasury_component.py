@@ -60,7 +60,7 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
     txt_total_usd_consolidado = ft.Text("$ 0.00", size=12, weight=ft.FontWeight.BOLD, color=COLOR_INCOME)
     txt_total_ves_consolidado = ft.Text("Bs. 0.00", size=12, weight=ft.FontWeight.BOLD, color=ft.Colors.AMBER_400)
 
-    def refrescar_tarjetas_saldos():
+    def refrescar_tarjetas_saldos(inicial: bool = False):
         try:
             resumen = get_wallets_summary()
             sal_cash = 0.0
@@ -89,15 +89,16 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
             txt_total_usd_consolidado.value = f"$ {resumen.total_usd:,.2f}"
             txt_total_ves_consolidado.value = f"Bs. {resumen.total_ves:,.2f}"
 
-            try:
-                txt_bal_cash_usd.update()
-                txt_bal_digital_usd.update()
-                txt_bal_bank_ves.update()
-                txt_equiv_bank_usd.update()
-                txt_total_usd_consolidado.update()
-                txt_total_ves_consolidado.update()
-            except Exception:
-                pass
+            if not inicial:
+                try:
+                    txt_bal_cash_usd.update()
+                    txt_bal_digital_usd.update()
+                    txt_bal_bank_ves.update()
+                    txt_equiv_bank_usd.update()
+                    txt_total_usd_consolidado.update()
+                    txt_total_ves_consolidado.update()
+                except Exception:
+                    pass
         except Exception as ex:
             print(f"⚠️ Error al refrescar saldos de tesorería: {ex}")
 
@@ -403,7 +404,7 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
     # ==========================================
     lista_historial_fx = ft.Column(spacing=8)
 
-    def refrescar_historial_fx():
+    def refrescar_historial_fx(inicial: bool = False):
         lista_historial_fx.controls.clear()
         try:
             transacciones = list_fx_transactions(limit=5)
@@ -498,10 +499,11 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
                     )
                     lista_historial_fx.controls.append(card_tx)
 
-            try:
-                lista_historial_fx.update()
-            except Exception:
-                pass
+            if not inicial:
+                try:
+                    lista_historial_fx.update()
+                except Exception:
+                    pass
         except Exception as ex:
             print(f"⚠️ Error al refrescar historial FX: {ex}")
 
@@ -527,12 +529,12 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
         # Definir billetera origen y destino según el tipo de cambio
         if op_tipo == "BUY_USD":
             # Compra: Se pagan VES (origen) y se reciben USD (destino)
-            src_id = "4087c3c5-917c-5da1-b3a1-16c12094f031"  # bank_ves
-            tgt_id = "e1280414-e6b7-532d-b0d8-ab52a56aa8bb" if usd_wid == "cash_usd" else "ca708537-134f-5183-b432-a16281087f11"
+            src_id = "bank_ves"
+            tgt_id = usd_wid  # 'cash_usd' o 'digital_usd'
         else:  # SELL_USD
             # Venta: Se entregan USD (origen) y se reciben VES (destino)
-            src_id = "e1280414-e6b7-532d-b0d8-ab52a56aa8bb" if usd_wid == "cash_usd" else "ca708537-134f-5183-b432-a16281087f11"
-            tgt_id = "4087c3c5-917c-5da1-b3a1-16c12094f031"  # bank_ves
+            src_id = usd_wid  # 'cash_usd' o 'digital_usd'
+            tgt_id = "bank_ves"
 
         try:
             res = register_fx_transaction(
@@ -586,9 +588,9 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
 
     btn_confirmar_fx.on_click = ejecutar_operacion_fx
 
-    # Cargar datos iniciales
-    refrescar_tarjetas_saldos()
-    refrescar_historial_fx()
+    # Cargar datos iniciales sin llamadas prematuras a .update() antes de montar en page
+    refrescar_tarjetas_saldos(inicial=True)
+    refrescar_historial_fx(inicial=True)
 
     # ==========================================
     # 5. CONTENEDOR PRINCIPAL SCROLLABLE
