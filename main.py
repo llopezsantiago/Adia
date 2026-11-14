@@ -146,7 +146,7 @@ def main(page: ft.Page):
         )
 
     # Función de navegación centralizada con UI Guard para RBAC y cambio instantáneo (0 ms)
-    def ir_a_pestana(indice: int):
+    def ir_a_pestana(indice: int, subpestana: int = 0):
         # 1. Retroalimentación táctil inmediata en la barra de navegación (0 ms)
         # 0: Dashboard/Mi Turno, 1: Cobros, 2: Negocio (y subvistas 4, 5)
         indice_visual = 2 if indice in (2, 4, 5) else (1 if indice == 1 else 0)
@@ -176,11 +176,13 @@ def main(page: ft.Page):
         elif indice == 1:
             cuerpo.content = crear_formulario_registro(page, file_picker, ir_a_pestana)
         elif indice == 2:
-            cuerpo.content = crear_vista_negocio(page, file_picker, ir_a_pestana, on_logout=al_cerrar_sesion)
+            cuerpo.content = crear_vista_negocio(
+                page, file_picker, ir_a_pestana, on_logout=al_cerrar_sesion, subpestana_inicial=subpestana
+            )
         elif indice == 4:
             cuerpo.content = crear_vista_conciliacion(page, file_picker, ir_a_pestana)
         elif indice == 5:
-            cuerpo.content = crear_vista_gestion_personal(page, on_volver=lambda: ir_a_pestana(2))
+            cuerpo.content = crear_vista_gestion_personal(page, on_volver=lambda: ir_a_pestana(2, subpestana=2))
 
         page.update()
 

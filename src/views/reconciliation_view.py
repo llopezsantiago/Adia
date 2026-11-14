@@ -75,6 +75,7 @@ def crear_vista_conciliacion(
       size=11,
       color=COLOR_TEXT_MUTED,
       weight=ft.FontWeight.W_500,
+      no_wrap=True,
   )
 
   card_balance_bancario = ft.Container(
@@ -87,6 +88,7 @@ def crear_vista_conciliacion(
           controls=[
               ft.Row(
                   alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                  spacing=8,
                   controls=[
                       ft.Row(
                           [
@@ -96,12 +98,14 @@ def crear_vista_conciliacion(
                                   size=22,
                               ),
                               ft.Text(
-                                  "Saldo Real Certificado en Banco",
+                                  "Saldo Real en Banco",
                                   size=13,
                                   weight=ft.FontWeight.BOLD,
+                                  expand=True,
                               ),
                           ],
                           spacing=8,
+                          expand=True,
                       ),
                       lbl_cuadre_estado,
                   ],
@@ -287,7 +291,7 @@ def crear_vista_conciliacion(
     else:
       page.open(dlg_editar)
 
-  def renderizar_lista_actual():
+  def renderizar_lista_actual(inicial: bool = False):
     idx = tab_activa["index"]
     items = []
 
@@ -307,6 +311,8 @@ def crear_vista_conciliacion(
       else:
         for t in lista:
           b_ref = t.get("b_ref") or "Coincidencia"
+          es_egr = str(t.get("tipo", "Ingreso")).lower() == "egreso"
+          pref_m = "-" if es_egr else "+"
           items.append(
               ft.Container(
                   bgcolor=COLOR_SURFACE,
@@ -315,29 +321,36 @@ def crear_vista_conciliacion(
                   border=ft.Border.all(
                       1, ft.Colors.with_opacity(0.3, COLOR_INCOME)
                   ),
-                  content=ft.Row(
-                      alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                  content=ft.Column(
+                      spacing=4,
                       controls=[
-                          ft.Column(
-                              spacing=2,
+                          ft.Row(
+                              alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                              spacing=8,
                               controls=[
                                   ft.Text(
                                       f"Ref #{t.get('referencia')}",
                                       size=13,
                                       weight=ft.FontWeight.BOLD,
+                                      expand=True,
                                   ),
                                   ft.Text(
-                                      f"{t.get('fecha')} · Acreditado en"
-                                      f" {t.get('banco')} (Ref: {b_ref})",
-                                      size=11,
-                                      color=COLOR_TEXT_MUTED,
+                                      f"{pref_m}Bs. {limpiar_monto(t.get('monto_bs')):,.2f}",
+                                      size=13,
+                                      weight=ft.FontWeight.BOLD,
+                                      color=COLOR_INCOME,
+                                      no_wrap=True,
                                   ),
                               ],
                           ),
                           ft.Text(
-                              f"Bs. {limpiar_monto(t.get('monto_bs')):,.2f}",
-                              size=13,
-                              weight=ft.FontWeight.BOLD,
+                              f"{t.get('fecha')} · {t.get('banco') or 'Banco'}",
+                              size=11,
+                              color=COLOR_TEXT_MUTED,
+                          ),
+                          ft.Text(
+                              f"✓ Acreditado en extracto (Ref Banco: {b_ref})",
+                              size=11,
                               color=COLOR_INCOME,
                           ),
                       ],
@@ -359,6 +372,8 @@ def crear_vista_conciliacion(
         ]
       else:
         for t in lista:
+          es_egr = str(t.get("tipo", "Ingreso")).lower() == "egreso"
+          pref_m = "-" if es_egr else ""
           items.append(
               ft.Container(
                   bgcolor=COLOR_SURFACE,
@@ -371,32 +386,37 @@ def crear_vista_conciliacion(
                   on_click=lambda _, item=t: (
                       abrir_dialogo_correccion_referencia(item)
                   ),
-                  content=ft.Row(
-                      alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                  content=ft.Column(
+                      spacing=4,
                       controls=[
-                          ft.Column(
-                              spacing=2,
+                          ft.Row(
+                              alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                              spacing=8,
                               controls=[
                                   ft.Text(
-                                      f"Ref #{t.get('referencia')} (Toque para"
-                                      " corregir)",
+                                      f"Ref #{t.get('referencia')}",
                                       size=13,
                                       weight=ft.FontWeight.BOLD,
+                                      expand=True,
                                   ),
                                   ft.Text(
-                                      f"{t.get('fecha')} ·"
-                                      f" {t.get('origen','Cliente')} (No"
-                                      " aparece en extracto)",
-                                      size=11,
-                                      color="#FDA4AF",
+                                      f"{pref_m}Bs. {limpiar_monto(t.get('monto_bs')):,.2f}",
+                                      size=13,
+                                      weight=ft.FontWeight.BOLD,
+                                      color=COLOR_EXPENSE,
+                                      no_wrap=True,
                                   ),
                               ],
                           ),
                           ft.Text(
-                              f"Bs. {limpiar_monto(t.get('monto_bs')):,.2f}",
-                              size=13,
-                              weight=ft.FontWeight.BOLD,
-                              color=COLOR_EXPENSE,
+                              f"{t.get('fecha')} · {t.get('origen') or t.get('banco') or 'Cliente'}",
+                              size=11,
+                              color=COLOR_TEXT_MUTED,
+                          ),
+                          ft.Text(
+                              "⚠️ No aparece en extracto · Toque para corregir",
+                              size=11,
+                              color="#FDA4AF",
                           ),
                       ],
                   ),
@@ -427,30 +447,32 @@ def crear_vista_conciliacion(
                   border=ft.Border.all(
                       1, ft.Colors.with_opacity(0.3, COLOR_ACCENT)
                   ),
-                  content=ft.Row(
-                      alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                  content=ft.Column(
+                      spacing=4,
                       controls=[
-                          ft.Column(
-                              spacing=2,
+                          ft.Row(
+                              alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                              spacing=8,
                               controls=[
                                   ft.Text(
                                       f"Ref Banco #{b.get('referencia')}",
                                       size=13,
                                       weight=ft.FontWeight.BOLD,
+                                      expand=True,
                                   ),
                                   ft.Text(
-                                      f"{b.get('fecha')} ·"
-                                      f" {b.get('descripcion')[:30]}",
-                                      size=11,
-                                      color=COLOR_TEXT_MUTED,
+                                      f"+Bs. {limpiar_monto(b.get('monto_bs')):,.2f}",
+                                      size=13,
+                                      weight=ft.FontWeight.BOLD,
+                                      color=COLOR_ACCENT,
+                                      no_wrap=True,
                                   ),
                               ],
                           ),
                           ft.Text(
-                              f"+Bs. {limpiar_monto(b.get('monto_bs')):,.2f}",
-                              size=13,
-                              weight=ft.FontWeight.BOLD,
-                              color=COLOR_ACCENT,
+                              f"{b.get('fecha')} · {b.get('descripcion') or 'Abono bancario sin comprobante'}",
+                              size=11,
+                              color=COLOR_TEXT_MUTED,
                           ),
                       ],
                   ),
@@ -458,10 +480,11 @@ def crear_vista_conciliacion(
           )
         columna_lista.controls = items
 
-    try:
-      columna_lista.update()
-    except Exception:
-      pass
+    if not inicial:
+      try:
+        columna_lista.update()
+      except Exception:
+        pass
 
   def cambiar_tab(indice: int):
     tab_activa["index"] = indice
@@ -484,14 +507,7 @@ def crear_vista_conciliacion(
   btn_tab_1.on_click = lambda _: cambiar_tab(1)
   btn_tab_2.on_click = lambda _: cambiar_tab(2)
 
-  async def recargar_datos_asincronos():
-    banco_sel = dropdown_banco.value if dropdown_banco else None
-    if banco_sel in ["Autodetectar", "Todos", "Todos los Bancos"]:
-      banco_sel = None
-
-    bal = await asyncio.to_thread(obtener_balance_bancario_y_comisiones, banco_sel)
-    detalles = await asyncio.to_thread(obtener_detalles_conciliacion_todos, banco_sel)
-
+  def _aplicar_datos_ui(bal: dict, detalles: dict, inicial: bool = False):
     datos_cache["conciliados"] = detalles.get("conciliados", [])
     datos_cache["no_acreditados"] = detalles.get("no_acreditados", [])
     datos_cache["abonos_huerfanos"] = detalles.get("abonos_huerfanos", [])
@@ -499,11 +515,11 @@ def crear_vista_conciliacion(
     # Actualizar Cédula de Saldo
     if bal["saldo_banco_real"] is not None:
       lbl_saldo_real_banco.value = f"Bs. {bal['saldo_banco_real']:,.2f}"
-      lbl_cuadre_estado.value = "✓ Certificado por Banco"
+      lbl_cuadre_estado.value = "✓ Certificado"
       lbl_cuadre_estado.color = COLOR_INCOME
     else:
       lbl_saldo_real_banco.value = "No disponible en archivo"
-      lbl_cuadre_estado.value = "Sin columna de saldo"
+      lbl_cuadre_estado.value = "Sin saldo"
       lbl_cuadre_estado.color = COLOR_TEXT_MUTED
 
     lbl_total_comisiones.value = f"-Bs. {bal['total_comisiones']:,.2f} ({bal['cant_comisiones']} tarifas)"
@@ -521,14 +537,27 @@ def crear_vista_conciliacion(
         f"Abonos Banco ({len(datos_cache['abonos_huerfanos'])})"
     )
 
-    renderizar_lista_actual()
-    try:
-      card_balance_bancario.update()
-      btn_tab_0.update()
-      btn_tab_1.update()
-      btn_tab_2.update()
-    except Exception:
-      pass
+    renderizar_lista_actual(inicial=inicial)
+    if not inicial:
+      try:
+        card_balance_bancario.update()
+        lbl_kpi_conciliados.update()
+        lbl_kpi_no_acred.update()
+        lbl_kpi_huerfanos.update()
+        btn_tab_0.update()
+        btn_tab_1.update()
+        btn_tab_2.update()
+      except Exception:
+        pass
+
+  async def recargar_datos_asincronos():
+    banco_sel = dropdown_banco.value if dropdown_banco else None
+    if banco_sel in ["Autodetectar", "Todos", "Todos los Bancos"]:
+      banco_sel = None
+
+    bal = await asyncio.to_thread(obtener_balance_bancario_y_comisiones, banco_sel)
+    detalles = await asyncio.to_thread(obtener_detalles_conciliacion_todos, banco_sel)
+    _aplicar_datos_ui(bal, detalles, inicial=False)
 
   def on_banco_filtro_cambiado(e=None):
     page.run_task(recargar_datos_asincronos)
@@ -636,7 +665,17 @@ def crear_vista_conciliacion(
     await recargar_datos_asincronos()
     mostrar_snackbar(page, f"✓ Base de datos optimizada ({purgados} duplicados purgados y espacio liberado).", es_exito=True)
 
-  # Carga inicial asíncrona
+  # Poblado inicial síncrono sin invocar .update() antes de montar el árbol
+  try:
+    _aplicar_datos_ui(
+        obtener_balance_bancario_y_comisiones(None),
+        obtener_detalles_conciliacion_todos(None),
+        inicial=True,
+    )
+  except Exception:
+    pass
+
+  # Carga inicial asíncrona si hay sesión de página activa
   if page and hasattr(page, "run_task"):
     page.run_task(recargar_datos_asincronos)
 

@@ -49,14 +49,71 @@ def sembrar_billeteras_default(cursor: sqlite3.Cursor):
   ahora_iso = datetime.now().isoformat()
   for w in DEFAULT_WALLETS:
     cursor.execute(
-        "SELECT id FROM wallets WHERE type = ? OR id = ?", (w["type"], w["id"])
+        "SELECT id FROM wallets WHERE (type = ? OR id = ?) AND (negocio_id IS NULL OR negocio_id = 1)",
+        (w["type"], w["id"]),
     )
     if not cursor.fetchone():
       cursor.execute(
-          """INSERT INTO wallets (id, name, type, currency, balance, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?)""",
+          """INSERT OR IGNORE INTO wallets (id, name, type, currency, balance, updated_at, negocio_id)
+             VALUES (?, ?, ?, ?, ?, ?, 1)""",
           (w["id"], w["name"], w["type"], w["currency"], w["balance"], ahora_iso),
       )
+
+
+def _resolver_negocio_id_activo(cursor: sqlite3.Cursor = None) -> int | None:
+  """Resuelve el negocio_id de la sesión activa local sin abrir otra conexión si ya hay cursor."""
+  try:
+    if cursor is not None:
+      cursor.execute("SELECT negocio_id FROM sesion_activa LIMIT 1")
+      row = cursor.fetchone()
+      if row:
+        val = row[0] if not isinstance(row, sqlite3.Row) else row["negocio_id"]
+        return int(val) if val is not None else None
+      return None
+    conn = obtener_conexion_bd()
+    try:
+      c = conn.cursor()
+      c.execute("SELECT negocio_id FROM sesion_activa LIMIT 1")
+      row = c.fetchone()
+      return int(row[0]) if row and row[0] is not None else None
+    finally:
+      conn.close()
+  except Exception:
+    return None
+
+
+def _condicion_negocio_sql(negocio_id: int | None, alias: str = "") -> tuple[str, list]:
+  """Genera cláusula SQL y parámetros de aislamiento multi-tenant (compatible con negocio 1 / legacy NULL)."""
+  pref = f"{alias}." if alias else ""
+  if negocio_id is None or int(negocio_id) <= 1:
+    return f"({pref}negocio_id IS NULL OR {pref}negocio_id = 1)", []
+  return f"{pref}negocio_id = ?", [int(negocio_id)]
+
+
+def asegurar_billeteras_negocio(cursor: sqlite3.Cursor, negocio_id: int | None) -> bool:
+  """Garantiza que existan las 3 billeteras maestras para el negocio indicado."""
+  if negocio_id is None or int(negocio_id) <= 1:
+    sembrar_billeteras_default(cursor)
+    return False
+
+  neg_int = int(negocio_id)
+  ahora_iso = datetime.now().isoformat()
+  creadas = False
+  for w in DEFAULT_WALLETS:
+    cursor.execute(
+        "SELECT id FROM wallets WHERE type = ? AND negocio_id = ? LIMIT 1",
+        (w["type"], neg_int),
+    )
+    if not cursor.fetchone():
+      w_id_neg = f"{w['id']}-neg-{neg_int}"
+      cursor.execute(
+          """INSERT OR IGNORE INTO wallets (id, name, type, currency, balance, updated_at, negocio_id)
+             VALUES (?, ?, ?, ?, 0.0, ?, ?)""",
+          (w_id_neg, w["name"], w["type"], w["currency"], ahora_iso, neg_int),
+      )
+      creadas = True
+  return creadas
+
 
 
 def obtener_conexion_bd(row_factory: bool = False) -> sqlite3.Connection:
@@ -211,6 +268,14 @@ def inicializar_bd(forzar: bool = False):
       cursor.execute(
           "ALTER TABLE movimientos_banco ADD COLUMN negocio_id INTEGER DEFAULT NULL"
       )
+    if "fx_transaction_id" not in cols_mb:
+      cursor.execute(
+          "ALTER TABLE movimientos_banco ADD COLUMN fx_transaction_id TEXT DEFAULT NULL"
+      )
+    if "aplicado_tesoreria" not in cols_mb:
+      cursor.execute(
+          "ALTER TABLE movimientos_banco ADD COLUMN aplicado_tesoreria INTEGER DEFAULT 0"
+      )
 
     # Migraciones para tabla transacciones
     cursor.execute("PRAGMA table_info(transacciones)")
@@ -338,9 +403,16 @@ def inicializar_bd(forzar: bool = False):
             type TEXT NOT NULL CHECK(type IN ('cash_usd', 'digital_usd', 'bank_ves')),
             currency TEXT NOT NULL CHECK(currency IN ('USD', 'VES')),
             balance REAL DEFAULT 0.0,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            negocio_id INTEGER DEFAULT NULL
         )
     """)
+    cursor.execute("PRAGMA table_info(wallets)")
+    cols_w = [col[1] for col in cursor.fetchall()]
+    if "negocio_id" not in cols_w:
+      cursor.execute(
+          "ALTER TABLE wallets ADD COLUMN negocio_id INTEGER DEFAULT NULL"
+      )
 
     # 9. Tabla de transacciones cambiarias / compra-venta de divisas (FX)
     cursor.execute("""
@@ -354,9 +426,16 @@ def inicializar_bd(forzar: bool = False):
             target_wallet_id TEXT REFERENCES wallets(id),
             reference_pago_movil TEXT NULL,
             notes TEXT NULL,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            negocio_id INTEGER DEFAULT NULL
         )
     """)
+    cursor.execute("PRAGMA table_info(fx_transactions)")
+    cols_fx = [col[1] for col in cursor.fetchall()]
+    if "negocio_id" not in cols_fx:
+      cursor.execute(
+          "ALTER TABLE fx_transactions ADD COLUMN negocio_id INTEGER DEFAULT NULL"
+      )
 
     # Índices optimizados
     cursor.execute(
@@ -678,9 +757,9 @@ def obtener_todas_las_transacciones(negocio_id: int | None = None):
     conn.close()
 
 
-def insertar_movimientos_banco_lote(movimientos: list) -> int:
+def insertar_movimientos_banco_lote(movimientos: list, negocio_id: int | None = None) -> int:
   """Inserta una lista de movimientos bancarios evitando duplicados de forma estricta,
-  desacoplando la identidad de la transacción de la etiqueta de texto del banco."""
+  aislando por negocio_id y descontando comisiones bancarias de la billetera bank_ves."""
   if not movimientos:
     return 0
   inicializar_bd()
@@ -688,8 +767,11 @@ def insertar_movimientos_banco_lote(movimientos: list) -> int:
   cursor = conn.cursor()
   nuevos = 0
   fecha_actual = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+  ahora_iso = datetime.now().isoformat()
 
   try:
+    neg_activo = negocio_id if negocio_id is not None else _resolver_negocio_id_activo(cursor)
+
     for m in movimientos:
       ref = str(m.get("referencia", "")).strip()
       monto = limpiar_monto(m.get("monto_bs", 0))
@@ -700,11 +782,14 @@ def insertar_movimientos_banco_lote(movimientos: list) -> int:
       suf = m.get("referencia_sufijo") or extraer_sufijo_referencia(ref)
       saldo_post = m.get("saldo_posterior")
       es_com = 1 if m.get("es_comision") else 0
+      m_neg_id = m.get("negocio_id") if m.get("negocio_id") is not None else (neg_activo or 1)
 
       if monto <= 0:
         continue
 
-      # FILTRO ANTI-DUPLICADOS BLINDADO:
+      cond_neg, params_neg = _condicion_negocio_sql(m_neg_id)
+
+      # FILTRO ANTI-DUPLICADOS BLINDADO POR NEGOCIO:
       ref_digits = re.sub(r"\D", "", ref)
       es_significativa = bool(
           ref
@@ -715,26 +800,45 @@ def insertar_movimientos_banco_lote(movimientos: list) -> int:
 
       if es_significativa:
         cursor.execute(
-            """SELECT id FROM movimientos_banco
-               WHERE referencia = ? AND abs(monto_bs - ?) < 0.001 AND fecha = ?""",
-            (ref, monto, fecha),
+            f"""SELECT id FROM movimientos_banco
+               WHERE referencia = ? AND abs(monto_bs - ?) < 0.001 AND fecha = ? AND {cond_neg}""",
+            [ref, monto, fecha, *params_neg],
         )
       else:
         cursor.execute(
-            """SELECT id FROM movimientos_banco
-               WHERE abs(monto_bs - ?) < 0.001 AND fecha = ? AND descripcion = ?""",
-            (monto, fecha, desc),
+            f"""SELECT id FROM movimientos_banco
+               WHERE abs(monto_bs - ?) < 0.001 AND fecha = ? AND descripcion = ? AND {cond_neg}""",
+            [monto, fecha, desc, *params_neg],
         )
 
       if cursor.fetchone():
         continue
 
+      # Si es comisión bancaria certificada, se marca conciliada y se descuenta de bank_ves si hay saldo
+      aplicado_tes = 0
+      conciliado_ini = 1 if es_com == 1 else 0
+      if es_com == 1:
+        asegurar_billeteras_negocio(cursor, m_neg_id)
+        cond_w, params_w = _condicion_negocio_sql(m_neg_id)
+        cursor.execute(
+            f"SELECT id, balance FROM wallets WHERE type = 'bank_ves' AND {cond_w} LIMIT 1",
+            params_w,
+        )
+        row_w = cursor.fetchone()
+        if row_w and float(row_w[1] or 0.0) >= monto:
+          nuevo_bal_ves = round(float(row_w[1] or 0.0) - monto, 2)
+          cursor.execute(
+              "UPDATE wallets SET balance = ?, updated_at = ? WHERE id = ?",
+              (nuevo_bal_ves, ahora_iso, row_w[0]),
+          )
+          aplicado_tes = 1
+
       cursor.execute(
           """INSERT INTO movimientos_banco (
               fecha, referencia, referencia_sufijo, descripcion, monto_bs, tipo, banco,
-              saldo_posterior, es_comision, conciliado, fecha_carga
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)""",
-          (fecha, ref, suf, desc, monto, tipo, banco, saldo_post, es_com, fecha_actual),
+              saldo_posterior, es_comision, conciliado, fecha_carga, negocio_id, aplicado_tesoreria
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+          (fecha, ref, suf, desc, monto, tipo, banco, saldo_post, es_com, conciliado_ini, fecha_actual, m_neg_id, aplicado_tes),
       )
       nuevos += 1
 
@@ -809,26 +913,31 @@ def compactar_y_limpiar_base_datos() -> bool:
     return False
 
 
-def obtener_detalles_conciliacion_todos(banco_filtro: str = None) -> dict:
-  """Obtiene comprobantes conciliados, no acreditados y créditos huérfanos, con soporte para filtro por banco."""
+def obtener_detalles_conciliacion_todos(banco_filtro: str = None, negocio_id: int | None = None) -> dict:
+  """Obtiene comprobantes conciliados, no acreditados y créditos huérfanos, con soporte para filtro por banco y negocio."""
   inicializar_bd()
   conn = obtener_conexion_bd(row_factory=True)
   cursor = conn.cursor()
   try:
+    neg_activo = negocio_id if negocio_id is not None else _resolver_negocio_id_activo(cursor)
+    cond_t, params_t = _condicion_negocio_sql(neg_activo, alias="t")
+    cond_raw, params_raw = _condicion_negocio_sql(neg_activo)
+    cond_b, params_b = _condicion_negocio_sql(neg_activo, alias="b")
+
     filtrar_banco = bool(
         banco_filtro and banco_filtro not in ["Autodetectar", "Todos", "Todos los Bancos", ""]
     )
 
-    query_conc = """
+    query_conc = f"""
         SELECT t.id, t.fecha, t.referencia, t.referencia_sufijo, t.origen, t.monto_bs, t.banco,
                t.categoria, t.descripcion, t.estado_conciliacion, t.fecha_conciliado,
                b.id as b_id, b.fecha as b_fecha, b.referencia as b_ref, b.banco as b_banco,
                b.descripcion as b_desc, b.monto_bs as b_monto
         FROM transacciones t
         LEFT JOIN movimientos_banco b ON t.banco_movimiento_id = b.id
-        WHERE t.estado_conciliacion = 'CONCILIADO'
+        WHERE t.estado_conciliacion = 'CONCILIADO' AND {cond_t}
     """
-    params_conc = []
+    params_conc = list(params_t)
     if filtrar_banco:
       query_conc += " AND (t.banco = ? OR b.banco = ?)"
       params_conc.extend([banco_filtro, banco_filtro])
@@ -836,13 +945,51 @@ def obtener_detalles_conciliacion_todos(banco_filtro: str = None) -> dict:
     cursor.execute(query_conc, params_conc)
     conciliados = [dict(r) for r in cursor.fetchall()]
 
-    query_no_acred = """
-        SELECT * FROM transacciones
-        WHERE (estado_conciliacion = 'NO_ACREDITADO' OR estado_conciliacion IS NULL) 
-          AND tipo = 'Ingreso'
-          AND (moneda = 'VES' OR wallet_id = 'bank_ves' OR tipo_cobro = 'pago_movil')
+    # Incluir operaciones cambiarias (FX) conciliadas contra extracto bancario
+    query_fx_conc = f"""
+        SELECT b.id as b_id, b.fecha as b_fecha, b.referencia as b_ref, b.banco as b_banco,
+               b.descripcion as b_desc, b.monto_bs as b_monto, b.fecha_carga as fecha_conciliado,
+               fx.id as fx_id, fx.operation_type, fx.usd_amount, fx.ves_amount,
+               fx.reference_pago_movil, fx.notes, fx.created_at
+        FROM movimientos_banco b
+        JOIN fx_transactions fx ON b.fx_transaction_id = fx.id
+        WHERE b.conciliado = 1 AND {cond_b}
     """
-    params_no_acred = []
+    params_fx_conc = list(params_b)
+    if filtrar_banco:
+      query_fx_conc += " AND b.banco = ?"
+      params_fx_conc.append(banco_filtro)
+    cursor.execute(query_fx_conc, params_fx_conc)
+    for r_fx in cursor.fetchall():
+      d_fx = dict(r_fx)
+      op_lbl = "Venta Divisas FX" if d_fx.get("operation_type") == "SELL_USD" else "Compra Divisas FX"
+      conciliados.append({
+          "id": d_fx.get("fx_id"),
+          "fecha": str(d_fx.get("created_at", ""))[:10] or d_fx.get("b_fecha", ""),
+          "referencia": d_fx.get("reference_pago_movil") or d_fx.get("b_ref", ""),
+          "referencia_sufijo": extraer_sufijo_referencia(d_fx.get("reference_pago_movil") or d_fx.get("b_ref", "")),
+          "origen": op_lbl,
+          "monto_bs": float(d_fx.get("ves_amount") or d_fx.get("b_monto") or 0.0),
+          "banco": d_fx.get("b_banco", "Banco VES"),
+          "categoria": "Tesorería FX",
+          "descripcion": d_fx.get("notes") or op_lbl,
+          "estado_conciliacion": "CONCILIADO",
+          "fecha_conciliado": d_fx.get("fecha_conciliado", ""),
+          "b_id": d_fx.get("b_id"),
+          "b_fecha": d_fx.get("b_fecha"),
+          "b_ref": d_fx.get("b_ref"),
+          "b_banco": d_fx.get("b_banco"),
+          "b_desc": d_fx.get("b_desc"),
+          "b_monto": d_fx.get("b_monto"),
+      })
+
+    query_no_acred = f"""
+        SELECT * FROM transacciones
+        WHERE (estado_conciliacion IN ('NO_ACREDITADO', 'PENDIENTE') OR estado_conciliacion IS NULL)
+          AND (moneda = 'VES' OR wallet_id = 'bank_ves' OR tipo_cobro = 'pago_movil')
+          AND {cond_raw}
+    """
+    params_no_acred = list(params_raw)
     if filtrar_banco:
       query_no_acred += " AND banco = ?"
       params_no_acred.append(banco_filtro)
@@ -850,11 +997,11 @@ def obtener_detalles_conciliacion_todos(banco_filtro: str = None) -> dict:
     cursor.execute(query_no_acred, params_no_acred)
     no_acreditados = [dict(r) for r in cursor.fetchall()]
 
-    query_huerfanos = """
+    query_huerfanos = f"""
         SELECT * FROM movimientos_banco
-        WHERE (conciliado = 0 OR conciliado IS NULL) AND tipo = 'CREDITO'
+        WHERE (conciliado = 0 OR conciliado IS NULL) AND tipo = 'CREDITO' AND {cond_raw}
     """
-    params_huerfanos = []
+    params_huerfanos = list(params_raw)
     if filtrar_banco:
       query_huerfanos += " AND banco = ?"
       params_huerfanos.append(banco_filtro)
@@ -874,19 +1021,22 @@ def obtener_detalles_conciliacion_todos(banco_filtro: str = None) -> dict:
     conn.close()
 
 
-def obtener_balance_bancario_y_comisiones(banco_filtro: str = None) -> dict:
-  """Calcula comisiones reales, débitos, créditos y saldo final certificado, soportando filtro por banco."""
+def obtener_balance_bancario_y_comisiones(banco_filtro: str = None, negocio_id: int | None = None) -> dict:
+  """Calcula comisiones reales, débitos, créditos y saldo final certificado, soportando filtro por banco y negocio."""
   inicializar_bd()
   conn = obtener_conexion_bd()
   cursor = conn.cursor()
   try:
+    neg_activo = negocio_id if negocio_id is not None else _resolver_negocio_id_activo(cursor)
+    cond_raw, params_raw = _condicion_negocio_sql(neg_activo)
+
     filtrar_banco = bool(
         banco_filtro and banco_filtro not in ["Autodetectar", "Todos", "Todos los Bancos", ""]
     )
 
     # 1. Total Comisiones Reales Débitadas
-    query_com = "SELECT COALESCE(SUM(monto_bs), 0.0), COUNT(*) FROM movimientos_banco WHERE es_comision = 1"
-    params_com = []
+    query_com = f"SELECT COALESCE(SUM(monto_bs), 0.0), COUNT(*) FROM movimientos_banco WHERE es_comision = 1 AND {cond_raw}"
+    params_com = list(params_raw)
     if filtrar_banco:
       query_com += " AND banco = ?"
       params_com.append(banco_filtro)
@@ -894,8 +1044,8 @@ def obtener_balance_bancario_y_comisiones(banco_filtro: str = None) -> dict:
     total_comisiones, cant_comisiones = cursor.fetchone()
 
     # 2. Total Otros Débitos / Egresos bancarios (no comisiones)
-    query_deb = "SELECT COALESCE(SUM(monto_bs), 0.0) FROM movimientos_banco WHERE tipo = 'DEBITO' AND es_comision = 0"
-    params_deb = []
+    query_deb = f"SELECT COALESCE(SUM(monto_bs), 0.0) FROM movimientos_banco WHERE tipo = 'DEBITO' AND es_comision = 0 AND {cond_raw}"
+    params_deb = list(params_raw)
     if filtrar_banco:
       query_deb += " AND banco = ?"
       params_deb.append(banco_filtro)
@@ -903,8 +1053,8 @@ def obtener_balance_bancario_y_comisiones(banco_filtro: str = None) -> dict:
     total_otros_debitos = cursor.fetchone()[0]
 
     # 3. Total Créditos que entraron a la cuenta
-    query_cred = "SELECT COALESCE(SUM(monto_bs), 0.0) FROM movimientos_banco WHERE tipo = 'CREDITO'"
-    params_cred = []
+    query_cred = f"SELECT COALESCE(SUM(monto_bs), 0.0) FROM movimientos_banco WHERE tipo = 'CREDITO' AND {cond_raw}"
+    params_cred = list(params_raw)
     if filtrar_banco:
       query_cred += " AND banco = ?"
       params_cred.append(banco_filtro)
@@ -912,8 +1062,8 @@ def obtener_balance_bancario_y_comisiones(banco_filtro: str = None) -> dict:
     total_creditos_banco = cursor.fetchone()[0]
 
     # 4. Saldo Final Certificado del último movimiento con saldo (específico por banco si hay filtro)
-    query_saldo = "SELECT saldo_posterior FROM movimientos_banco WHERE saldo_posterior IS NOT NULL"
-    params_saldo = []
+    query_saldo = f"SELECT saldo_posterior FROM movimientos_banco WHERE saldo_posterior IS NOT NULL AND {cond_raw}"
+    params_saldo = list(params_raw)
     if filtrar_banco:
       query_saldo += " AND banco = ?"
       params_saldo.append(banco_filtro)
@@ -922,24 +1072,35 @@ def obtener_balance_bancario_y_comisiones(banco_filtro: str = None) -> dict:
     fila_saldo = cursor.fetchone()
     saldo_banco_real = float(fila_saldo[0]) if fila_saldo and fila_saldo[0] is not None else None
 
-    # 5. Comprobantes conciliados
-    query_conc = "SELECT COALESCE(SUM(monto_bs), 0.0), COUNT(*) FROM transacciones WHERE estado_conciliacion = 'CONCILIADO'"
-    params_conc = []
+    # 5. Comprobantes conciliados (Transacciones comerciales + FX conciliados)
+    query_conc = f"SELECT COALESCE(SUM(monto_bs), 0.0), COUNT(*) FROM transacciones WHERE estado_conciliacion = 'CONCILIADO' AND {cond_raw}"
+    params_conc = list(params_raw)
     if filtrar_banco:
       query_conc += " AND banco = ?"
       params_conc.append(banco_filtro)
     cursor.execute(query_conc, params_conc)
-    monto_conc, cant_conc = cursor.fetchone()
+    monto_conc_t, cant_conc_t = cursor.fetchone()
 
-    # 6. Comprobantes No Acreditados
-    query_no_acred = """
+    query_conc_fx = f"SELECT COALESCE(SUM(monto_bs), 0.0), COUNT(*) FROM movimientos_banco WHERE conciliado = 1 AND fx_transaction_id IS NOT NULL AND {cond_raw}"
+    params_conc_fx = list(params_raw)
+    if filtrar_banco:
+      query_conc_fx += " AND banco = ?"
+      params_conc_fx.append(banco_filtro)
+    cursor.execute(query_conc_fx, params_conc_fx)
+    monto_conc_fx, cant_conc_fx = cursor.fetchone()
+
+    monto_conc = float(monto_conc_t or 0.0) + float(monto_conc_fx or 0.0)
+    cant_conc = int(cant_conc_t or 0) + int(cant_conc_fx or 0)
+
+    # 6. Comprobantes No Acreditados (incluye PENDIENTE recién registrados)
+    query_no_acred = f"""
         SELECT COALESCE(SUM(monto_bs), 0.0), COUNT(*) 
         FROM transacciones 
-        WHERE (estado_conciliacion = 'NO_ACREDITADO' OR estado_conciliacion IS NULL) 
-          AND tipo = 'Ingreso'
+        WHERE (estado_conciliacion IN ('NO_ACREDITADO', 'PENDIENTE') OR estado_conciliacion IS NULL) 
           AND (moneda = 'VES' OR wallet_id = 'bank_ves' OR tipo_cobro = 'pago_movil')
+          AND {cond_raw}
     """
-    params_no_acred = []
+    params_no_acred = list(params_raw)
     if filtrar_banco:
       query_no_acred += " AND banco = ?"
       params_no_acred.append(banco_filtro)
@@ -947,8 +1108,8 @@ def obtener_balance_bancario_y_comisiones(banco_filtro: str = None) -> dict:
     monto_no_acred, cant_no_acred = cursor.fetchone()
 
     # 7. Abonos sin soporte (Huérfanos)
-    query_huerfanos = "SELECT COALESCE(SUM(monto_bs), 0.0), COUNT(*) FROM movimientos_banco WHERE (conciliado = 0 OR conciliado IS NULL) AND tipo = 'CREDITO'"
-    params_huerfanos = []
+    query_huerfanos = f"SELECT COALESCE(SUM(monto_bs), 0.0), COUNT(*) FROM movimientos_banco WHERE (conciliado = 0 OR conciliado IS NULL) AND tipo = 'CREDITO' AND {cond_raw}"
+    params_huerfanos = list(params_raw)
     if filtrar_banco:
       query_huerfanos += " AND banco = ?"
       params_huerfanos.append(banco_filtro)
@@ -1147,6 +1308,53 @@ def obtener_negocio_por_id(negocio_id: int) -> dict | None:
     conn.close()
 
 
+def actualizar_datos_negocio_db(negocio_id: int, nombre_comercio: str, rif: str) -> bool:
+  """Actualiza nombre y RIF del negocio en negocios, sesion_activa y configuracion."""
+  inicializar_bd()
+  conn = obtener_conexion_bd()
+  cursor = conn.cursor()
+  nombre_limpio = str(nombre_comercio or "").strip()
+  rif_limpio = str(rif or "").strip().upper()
+  try:
+    if negocio_id:
+      cursor.execute(
+          "UPDATE negocios SET nombre_comercio = ?, rif = ? WHERE id = ?",
+          (nombre_limpio, rif_limpio, int(negocio_id)),
+      )
+      cursor.execute(
+          "UPDATE sesion_activa SET nombre_negocio = ? WHERE negocio_id = ?",
+          (nombre_limpio, int(negocio_id)),
+      )
+    else:
+      cursor.execute(
+          "UPDATE sesion_activa SET nombre_negocio = ?",
+          (nombre_limpio,),
+      )
+    cursor.execute(
+        "INSERT OR REPLACE INTO configuracion (clave, valor) VALUES ('nombre_negocio', ?)",
+        (nombre_limpio,),
+    )
+    cursor.execute(
+        "INSERT OR REPLACE INTO configuracion (clave, valor) VALUES ('rif_negocio', ?)",
+        (rif_limpio,),
+    )
+    conn.commit()
+    try:
+      from src.core.session import SessionManager
+      SessionManager._cargado_desde_bd = False
+      if isinstance(SessionManager._sesion_actual, dict):
+        SessionManager._sesion_actual["nombre_negocio"] = nombre_limpio
+    except Exception:
+      pass
+    return True
+  except Exception as e:
+    conn.rollback()
+    print(f"⚠️ Error al actualizar datos del negocio: {e}")
+    return False
+  finally:
+    conn.close()
+
+
 def actualizar_codigo_negocio_db(negocio_id: int, nuevo_codigo: str) -> bool:
   """Actualiza el código de vinculación de un negocio y sincroniza la sesión activa."""
   inicializar_bd()
@@ -1162,6 +1370,13 @@ def actualizar_codigo_negocio_db(negocio_id: int, nuevo_codigo: str) -> bool:
         (nuevo_codigo.strip().upper(), negocio_id),
     )
     conn.commit()
+    try:
+      from src.core.session import SessionManager
+      SessionManager._cargado_desde_bd = False
+      if isinstance(SessionManager._sesion_actual, dict):
+        SessionManager._sesion_actual["codigo_negocio"] = nuevo_codigo.strip().upper()
+    except Exception:
+      pass
     return True
   except Exception as e:
     print(f"⚠️ Error al actualizar código de negocio: {e}")
@@ -1218,6 +1433,50 @@ def obtener_admin_por_email(email: str) -> dict | None:
   except Exception as e:
     print(f"⚠️ Error al consultar admin por email: {e}")
     return None
+  finally:
+    conn.close()
+
+
+def obtener_admin_por_id(admin_id: int | None = None, negocio_id: int | None = None) -> dict | None:
+  """Busca un administrador por su ID primario o por el negocio_id asociado."""
+  inicializar_bd()
+  conn = obtener_conexion_bd(row_factory=True)
+  cursor = conn.cursor()
+  try:
+    if admin_id:
+      cursor.execute("SELECT * FROM usuarios_admin WHERE id = ?", (int(admin_id),))
+      row = cursor.fetchone()
+      if row:
+        return dict(row)
+    if negocio_id:
+      cursor.execute("SELECT * FROM usuarios_admin WHERE negocio_id = ? LIMIT 1", (int(negocio_id),))
+      row = cursor.fetchone()
+      if row:
+        return dict(row)
+    return None
+  except Exception as e:
+    print(f"⚠️ Error al consultar admin por ID: {e}")
+    return None
+  finally:
+    conn.close()
+
+
+def actualizar_password_admin_db(admin_id: int, nuevo_password_hash: str) -> bool:
+  """Actualiza el hash de la contraseña maestra de un administrador en usuarios_admin."""
+  inicializar_bd()
+  conn = obtener_conexion_bd()
+  cursor = conn.cursor()
+  try:
+    cursor.execute(
+        "UPDATE usuarios_admin SET password_hash = ? WHERE id = ?",
+        (nuevo_password_hash, int(admin_id)),
+    )
+    conn.commit()
+    return cursor.rowcount > 0
+  except Exception as e:
+    conn.rollback()
+    print(f"⚠️ Error al actualizar contraseña de admin: {e}")
+    return False
   finally:
     conn.close()
 
@@ -1505,6 +1764,7 @@ def sincronizar_transacciones_remotas_a_local(negocio_id: int, codigo_negocio: s
     return 0
   import src.services.cloud_sync_service as cloud_sync
 
+  conn = None
   try:
     remotas = cloud_sync.obtener_transacciones_cloud(codigo_negocio)
     if not remotas:
@@ -1514,6 +1774,7 @@ def sincronizar_transacciones_remotas_a_local(negocio_id: int, codigo_negocio: s
     conn = obtener_conexion_bd(row_factory=True)
     cursor = conn.cursor()
     insertadas = 0
+    ajustes_billetera: list[tuple[str, float, str, str]] = []
 
     for t in remotas:
       ref = str(t.get("referencia", "")).strip()
@@ -1540,6 +1801,7 @@ def sincronizar_transacciones_remotas_a_local(negocio_id: int, codigo_negocio: s
         if not w_id:
           w_id = "cash_usd" if t_cobro == "cash_usd" else ("digital_usd" if t_cobro == "digital_usd" else "bank_ves")
 
+        tipo_flujo = t.get("tipo", "Ingreso")
         cursor.execute(
             """
             INSERT INTO transacciones (
@@ -1552,12 +1814,12 @@ def sincronizar_transacciones_remotas_a_local(negocio_id: int, codigo_negocio: s
             (
                 t.get("fecha", ""),
                 ref,
-                t.get("referencia_sufijo", ""),
+                t.get("referencia_sufijo") or extraer_sufijo_referencia(ref),
                 t.get("origen", "No especificado"),
                 float(t.get("monto_bs", 0.0)),
                 float(t.get("monto_usd", 0.0)),
                 banco,
-                t.get("tipo", "Ingreso"),
+                tipo_flujo,
                 t.get("categoria", "General"),
                 moneda_t,
                 t.get("descripcion", ""),
@@ -1571,37 +1833,68 @@ def sincronizar_transacciones_remotas_a_local(negocio_id: int, codigo_negocio: s
         )
         insertadas += 1
 
-        try:
-          from src.services.treasury_service import deposit_funds, withdraw_funds
-          m_op = float(t.get("monto_usd", 0.0)) if moneda_t == "USD" else float(t.get("monto_bs", 0.0))
-          if m_op > 0:
-            if t.get("tipo", "Ingreso") == "Ingreso":
-              deposit_funds(w_id, m_op, notes=f"Sync remoto ref {ref}")
-            else:
-              withdraw_funds(w_id, m_op, notes=f"Sync remoto egreso ref {ref}")
-        except Exception:
-          pass
+        m_op = float(t.get("monto_usd", 0.0)) if moneda_t == "USD" else float(t.get("monto_bs", 0.0))
+        if m_op > 0:
+          ajustes_billetera.append((w_id, m_op, tipo_flujo, ref))
 
+    # 1. Confirmar y liberar el bloqueo de escritura SQLite ANTES de invocar treasury_service
     if insertadas > 0:
       conn.commit()
     conn.close()
+    conn = None
+
+    # 2. Actualizar saldos de billeteras sin contención de bloqueo SQLite
+    if ajustes_billetera:
+      from src.services.treasury_service import deposit_funds, withdraw_funds
+      for w_id, m_op, tipo_flujo, ref in ajustes_billetera:
+        try:
+          if tipo_flujo == "Ingreso":
+            deposit_funds(w_id, m_op, notes=f"Sync remoto ref {ref}", negocio_id=negocio_id)
+          else:
+            withdraw_funds(w_id, m_op, notes=f"Sync remoto egreso ref {ref}", negocio_id=negocio_id)
+        except Exception as e_w:
+          print(f"⚠️ Aviso al ajustar billetera '{w_id}' en sync remoto (ref {ref}): {e_w}")
+
     return insertadas
   except Exception as e:
     print(f"⚠️ Aviso al sincronizar transacciones remotas: {e}")
     return 0
+  finally:
+    if conn is not None:
+      try:
+        conn.close()
+      except Exception:
+        pass
 
 
 # ==========================================
 # GESTIÓN DE TESORERÍA Y BILLETERAS (WALLETS)
 # ==========================================
 
-def obtener_todas_las_billeteras() -> list[dict]:
-  """Retorna todas las billeteras registradas en el módulo de Tesorería."""
+_DEFAULT_UUID_TO_TYPE = {w["id"]: w["type"] for w in DEFAULT_WALLETS}
+
+
+def _normalizar_wallet_key(wallet_id: str) -> tuple[str, str]:
+  """Retorna (id_limpio, tipo_equivalente) para resolver billeteras por ID o por tipo en multi-tenancy."""
+  raw = str(wallet_id or "").strip()
+  tipo_eq = _DEFAULT_UUID_TO_TYPE.get(raw, raw)
+  return raw, tipo_eq
+
+
+def obtener_todas_las_billeteras(negocio_id: int | None = None) -> list[dict]:
+  """Retorna las billeteras registradas en el módulo de Tesorería para el negocio activo."""
   inicializar_bd()
   conn = obtener_conexion_bd(row_factory=True)
   cursor = conn.cursor()
   try:
-    cursor.execute("SELECT * FROM wallets ORDER BY currency DESC, name ASC")
+    neg_activo = negocio_id if negocio_id is not None else _resolver_negocio_id_activo(cursor)
+    if asegurar_billeteras_negocio(cursor, neg_activo):
+      conn.commit()
+    cond_w, params_w = _condicion_negocio_sql(neg_activo)
+    cursor.execute(
+        f"SELECT * FROM wallets WHERE {cond_w} ORDER BY currency DESC, name ASC",
+        params_w,
+    )
     return [dict(r) for r in cursor.fetchall()]
   except Exception as e:
     print(f"⚠️ Error al obtener billeteras: {e}")
@@ -1610,17 +1903,22 @@ def obtener_todas_las_billeteras() -> list[dict]:
     conn.close()
 
 
-def obtener_billetera_por_id(wallet_id: str) -> dict | None:
-  """Busca una billetera por su ID único o por su clave de tipo (ej: 'cash_usd')."""
+def obtener_billetera_por_id(wallet_id: str, negocio_id: int | None = None) -> dict | None:
+  """Busca una billetera por su ID único o por su clave de tipo (ej: 'cash_usd') aislada por negocio."""
   if not wallet_id:
     return None
   inicializar_bd()
   conn = obtener_conexion_bd(row_factory=True)
   cursor = conn.cursor()
   try:
+    neg_activo = negocio_id if negocio_id is not None else _resolver_negocio_id_activo(cursor)
+    if asegurar_billeteras_negocio(cursor, neg_activo):
+      conn.commit()
+    cond_w, params_w = _condicion_negocio_sql(neg_activo)
+    raw_id, tipo_eq = _normalizar_wallet_key(wallet_id)
     cursor.execute(
-        "SELECT * FROM wallets WHERE id = ? OR type = ? LIMIT 1",
-        (str(wallet_id).strip(), str(wallet_id).strip()),
+        f"SELECT * FROM wallets WHERE (id = ? OR type = ?) AND {cond_w} LIMIT 1",
+        [raw_id, tipo_eq, *params_w],
     )
     row = cursor.fetchone()
     return dict(row) if row else None
@@ -1631,8 +1929,8 @@ def obtener_billetera_por_id(wallet_id: str) -> dict | None:
     conn.close()
 
 
-def actualizar_saldo_billetera(wallet_id: str, nuevo_saldo: float) -> bool:
-  """Actualiza de forma directa el saldo y marca de tiempo de una billetera."""
+def actualizar_saldo_billetera(wallet_id: str, nuevo_saldo: float, negocio_id: int | None = None) -> bool:
+  """Actualiza de forma directa el saldo y marca de tiempo de una billetera aislada por negocio."""
   if not wallet_id:
     return False
   inicializar_bd()
@@ -1640,9 +1938,13 @@ def actualizar_saldo_billetera(wallet_id: str, nuevo_saldo: float) -> bool:
   cursor = conn.cursor()
   ahora_iso = datetime.now().isoformat()
   try:
+    neg_activo = negocio_id if negocio_id is not None else _resolver_negocio_id_activo(cursor)
+    asegurar_billeteras_negocio(cursor, neg_activo)
+    cond_w, params_w = _condicion_negocio_sql(neg_activo)
+    raw_id, tipo_eq = _normalizar_wallet_key(wallet_id)
     cursor.execute(
-        "UPDATE wallets SET balance = ?, updated_at = ? WHERE id = ? OR type = ?",
-        (round(float(nuevo_saldo), 2), ahora_iso, str(wallet_id).strip(), str(wallet_id).strip()),
+        f"UPDATE wallets SET balance = ?, updated_at = ? WHERE (id = ? OR type = ?) AND {cond_w}",
+        [round(float(nuevo_saldo), 2), ahora_iso, raw_id, tipo_eq, *params_w],
     )
     conn.commit()
     return cursor.rowcount > 0
@@ -1653,22 +1955,25 @@ def actualizar_saldo_billetera(wallet_id: str, nuevo_saldo: float) -> bool:
     conn.close()
 
 
-def obtener_transacciones_fx(limite: int = 50) -> list[dict]:
-  """Retorna el historial reciente de operaciones cambiarias (FX) con nombres de billeteras."""
+def obtener_transacciones_fx(limite: int = 50, negocio_id: int | None = None) -> list[dict]:
+  """Retorna el historial reciente de operaciones cambiarias (FX) aislado por negocio."""
   inicializar_bd()
   conn = obtener_conexion_bd(row_factory=True)
   cursor = conn.cursor()
   try:
+    neg_activo = negocio_id if negocio_id is not None else _resolver_negocio_id_activo(cursor)
+    cond_fx, params_fx = _condicion_negocio_sql(neg_activo, alias="fx")
     cursor.execute(
-        """SELECT fx.*,
+        f"""SELECT fx.*,
                   sw.name as source_wallet_name, sw.currency as source_currency,
                   tw.name as target_wallet_name, tw.currency as target_currency
            FROM fx_transactions fx
            LEFT JOIN wallets sw ON fx.source_wallet_id = sw.id
            LEFT JOIN wallets tw ON fx.target_wallet_id = tw.id
+           WHERE {cond_fx}
            ORDER BY fx.created_at DESC, fx.id DESC
            LIMIT ?""",
-        (max(1, int(limite)),),
+        [*params_fx, max(1, int(limite))],
     )
     return [dict(r) for r in cursor.fetchall()]
   except Exception as e:

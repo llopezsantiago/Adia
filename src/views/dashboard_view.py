@@ -1,12 +1,12 @@
 # src/views/dashboard_view.py
-"""Vista unificada de Movimientos, Dashboard y Liquidez de Tesorería.
+"""Vista unificada de Movimientos Comerciales, Dashboard y Resumen de Ventas.
 
-Conecta directamente con `treasury_service.get_wallets_summary()` para reportar
-saldos reales en caja/cuentas, separando la liquidez disponible de las ventas del día.
+Reporta métricas de facturación y ventas en divisas y bolívares,
+con desglose por medios de cobro y listado de transacciones comerciales.
 """
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, timedelta
 import flet as ft
 from src.core.session import SessionManager
 from src.services.auth_service import cerrar_sesion_activa
@@ -17,7 +17,6 @@ from src.database.database import (
     sincronizar_transacciones_remotas_a_local,
     limpiar_monto,
 )
-from src.services.treasury_service import get_wallets_summary
 from src.utils.bcv_module import obtener_tasas_bcv_cache
 from src.components.kpi_card import MobileKPICard
 from src.components.transaction_card import MobileTransaccion
@@ -53,48 +52,160 @@ def crear_vista_dashboard(
     fecha_hoy = datetime.now().strftime("%Y-%m-%d")
 
     # ==========================================
-    # CÁLCULO DE MÉTRICAS DE TESORERÍA (BILLETERAS)
+    # CÁLCULO DE MÉTRICAS DE OPERACIONES Y VENTAS
     # ==========================================
-    def calcular_metricas_tesoreria() -> dict:
-        try:
-            resumen_w = get_wallets_summary()
-        except Exception as ex:
-            print(f"⚠️ Error al consultar billeteras en dashboard: {ex}")
-            resumen_w = []
+    tasa_usd_bcv, _ = obtener_tasas_bcv_cache()
+    if tasa_usd_bcv <= 0:
+        tasa_usd_bcv = 56.50
 
-        tasa_usd_bcv, _ = obtener_tasas_bcv_cache()
-        if tasa_usd_bcv <= 0:
-            tasa_usd_bcv = 56.50
+    def calcular_metricas_ventas(transacciones_lista, t_bcv: float) -> dict:
+        ingresos_cash_usd = 0.0
+        ingresos_digital_usd = 0.0
+        ingresos_ves = 0.0
+        cant_ingresos = 0
 
-        cash_usd = 0.0
-        dig_usd = 0.0
-        bank_ves = 0.0
+        egresos_cash_usd = 0.0
+        egresos_digital_usd = 0.0
+        egresos_ves = 0.0
+        cant_egresos = 0
 
-        for w in resumen_w:
-            t_w = w.get("type")
-            b_w = float(w.get("balance", 0.0) or 0.0)
-            if t_w == "cash_usd":
-                cash_usd = b_w
-            elif t_w == "digital_usd":
-                dig_usd = b_w
-            elif t_w == "bank_ves":
-                bank_ves = b_w
+        for t in transacciones_lista:
+            m_bs = limpiar_monto(t.get("monto_bs", 0))
+            m_usd = limpiar_monto(t.get("monto_usd", 0))
+            moneda = str(t.get("moneda", "VES")).upper()
+            tipo_cobro = str(t.get("tipo_cobro", "")).lower()
+            banco_lower = str(t.get("banco", "")).lower()
+            tipo_op = str(t.get("tipo", "Ingreso")).strip().capitalize()
 
-        tot_usd = round(cash_usd + dig_usd, 2)
-        ves_en_usd = round(bank_ves / tasa_usd_bcv, 2) if tasa_usd_bcv > 0 else 0.0
-        patrimonio_usd = round(tot_usd + ves_en_usd, 2)
+            es_usd = (
+                moneda == "USD"
+                or tipo_cobro in ("cash_usd", "digital_usd")
+                or "efectivo" in banco_lower
+                or "zelle" in banco_lower
+                or "paypal" in banco_lower
+                or "binance" in banco_lower
+                or "zinli" in banco_lower
+                or (m_usd > 0 and m_bs == 0)
+            )
+
+            es_digital = (
+                tipo_cobro == "digital_usd"
+                or "zelle" in banco_lower
+                or "paypal" in banco_lower
+                or "binance" in banco_lower
+                or "zinli" in banco_lower
+            )
+
+            if tipo_op == "Ingreso":
+                cant_ingresos += 1
+                if es_usd:
+                    val_usd = m_usd if m_usd > 0 else (round(m_bs / t_bcv, 2) if t_bcv > 0 else 0.0)
+                    if es_digital:
+                        ingresos_digital_usd += val_usd
+                    else:
+                        ingresos_cash_usd += val_usd
+                else:
+                    val_bs = m_bs if m_bs > 0 else (round(m_usd * t_bcv, 2) if t_bcv > 0 else 0.0)
+                    ingresos_ves += val_bs
+            elif tipo_op == "Egreso":
+                cant_egresos += 1
+                if es_usd:
+                    val_usd = m_usd if m_usd > 0 else (round(m_bs / t_bcv, 2) if t_bcv > 0 else 0.0)
+                    if es_digital:
+                        egresos_digital_usd += val_usd
+                    else:
+                        egresos_cash_usd += val_usd
+                else:
+                    val_bs = m_bs if m_bs > 0 else (round(m_usd * t_bcv, 2) if t_bcv > 0 else 0.0)
+                    egresos_ves += val_bs
+
+        # Totales brutos por moneda
+        tot_ingresos_usd_divisa = round(ingresos_cash_usd + ingresos_digital_usd, 2)
+        tot_egresos_usd_divisa = round(egresos_cash_usd + egresos_digital_usd, 2)
+        ingresos_ves = round(ingresos_ves, 2)
+        egresos_ves = round(egresos_ves, 2)
+
+        # Equivalentes consolidados en USD y VES a tasa BCV
+        ingresos_ves_en_usd = round(ingresos_ves / t_bcv, 2) if t_bcv > 0 else 0.0
+        egresos_ves_en_usd = round(egresos_ves / t_bcv, 2) if t_bcv > 0 else 0.0
+
+        total_ingresos_usd = round(tot_ingresos_usd_divisa + ingresos_ves_en_usd, 2)
+        total_egresos_usd = round(tot_egresos_usd_divisa + egresos_ves_en_usd, 2)
+
+        total_ingresos_bs = round(ingresos_ves + (tot_ingresos_usd_divisa * t_bcv), 2)
+        total_egresos_bs = round(egresos_ves + (tot_egresos_usd_divisa * t_bcv), 2)
+
+        # Montos Netos (Ingresos - Egresos)
+        neto_cash_usd = round(ingresos_cash_usd - egresos_cash_usd, 2)
+        neto_digital_usd = round(ingresos_digital_usd - egresos_digital_usd, 2)
+        neto_usd = round(tot_ingresos_usd_divisa - tot_egresos_usd_divisa, 2)
+        neto_ves = round(ingresos_ves - egresos_ves, 2)
+        neto_ves_en_usd = round(neto_ves / t_bcv, 2) if t_bcv > 0 else 0.0
+        balance_neto_total_usd = round(neto_usd + neto_ves_en_usd, 2)
+
+        # Movimientos del día de hoy
+        movimientos_hoy = [
+            t for t in transacciones_lista
+            if str(t.get("fecha", "")).startswith(fecha_hoy)
+        ]
+        hoy_ingresos_bs = 0.0
+        hoy_ingresos_usd = 0.0
+        hoy_cant_ingresos = 0
+
+        hoy_egresos_bs = 0.0
+        hoy_egresos_usd = 0.0
+        hoy_cant_egresos = 0
+
+        for t in movimientos_hoy:
+            m_bs = limpiar_monto(t.get("monto_bs", 0))
+            m_usd = limpiar_monto(t.get("monto_usd", 0))
+            if m_usd > 0 and m_bs == 0 and t_bcv > 0:
+                m_bs = round(m_usd * t_bcv, 2)
+            elif m_bs > 0 and m_usd == 0 and t_bcv > 0:
+                m_usd = round(m_bs / t_bcv, 2)
+
+            tipo_t = str(t.get("tipo", "Ingreso")).strip().capitalize()
+            if tipo_t == "Ingreso":
+                hoy_cant_ingresos += 1
+                hoy_ingresos_bs += m_bs
+                hoy_ingresos_usd += m_usd
+            elif tipo_t == "Egreso":
+                hoy_cant_egresos += 1
+                hoy_egresos_bs += m_bs
+                hoy_egresos_usd += m_usd
+
+        hoy_neto_bs = round(hoy_ingresos_bs - hoy_egresos_bs, 2)
+        hoy_neto_usd = round(hoy_ingresos_usd - hoy_egresos_usd, 2)
 
         return {
-            "cash_usd": cash_usd,
-            "digital_usd": dig_usd,
-            "bank_ves": bank_ves,
-            "total_usd": tot_usd,
-            "tasa_bcv": tasa_usd_bcv,
-            "ves_en_usd": ves_en_usd,
-            "patrimonio_usd": patrimonio_usd,
+            "total_ingresos_usd": total_ingresos_usd,
+            "total_ingresos_bs": total_ingresos_bs,
+            "total_egresos_usd": total_egresos_usd,
+            "total_egresos_bs": total_egresos_bs,
+            "ingresos_cash_usd": ingresos_cash_usd,
+            "ingresos_digital_usd": ingresos_digital_usd,
+            "egresos_cash_usd": egresos_cash_usd,
+            "egresos_digital_usd": egresos_digital_usd,
+            "ingresos_ves": ingresos_ves,
+            "egresos_ves": egresos_ves,
+            "cant_ingresos": cant_ingresos,
+            "cant_egresos": cant_egresos,
+            "neto_cash_usd": neto_cash_usd,
+            "neto_digital_usd": neto_digital_usd,
+            "neto_usd": neto_usd,
+            "neto_ves": neto_ves,
+            "neto_ves_en_usd": neto_ves_en_usd,
+            "balance_neto_total_usd": balance_neto_total_usd,
+            "tasa_bcv": t_bcv,
+            "hoy_ingresos_bs": round(hoy_ingresos_bs, 2),
+            "hoy_ingresos_usd": round(hoy_ingresos_usd, 2),
+            "hoy_egresos_bs": round(hoy_egresos_bs, 2),
+            "hoy_egresos_usd": round(hoy_egresos_usd, 2),
+            "hoy_cant_ingresos": hoy_cant_ingresos,
+            "hoy_cant_egresos": hoy_cant_egresos,
+            "hoy_neto_bs": hoy_neto_bs,
+            "hoy_neto_usd": hoy_neto_usd,
         }
-
-    metricas_tesoreria = calcular_metricas_tesoreria()
 
     # ==========================================
     # CONSTRUCCIÓN DE TARJETAS KPIS SEGÚN ROL
@@ -125,119 +236,65 @@ def crear_vista_dashboard(
             ft.Icons.ATTACH_MONEY,
             COLOR_INCOME,
         )
-        tarjeta_ventas_hoy = None
-        chips_billeteras_row = None
     else:
-        # Administrador / Dueño: Indicadores Ejecutivos Consolidados (Vista Gerencial)
+        # Administrador / Dueño: Indicadores Comerciales y Operativos (Opción B: Cobros, Egresos, Netos)
         todas_las_transacciones = obtener_todas_las_transacciones(negocio_id)
+        metricas_ventas = calcular_metricas_ventas(todas_las_transacciones, tasa_usd_bcv)
 
-        # 1. Dólares Disponibles (Suma consolidada Efectivo + Zelle)
+        # 1. Total Cobros (Ingresos brutos consolidados)
         card_kpi_1 = MobileKPICard(
-            "Dólares Disponibles",
-            f"${metricas_tesoreria['total_usd']:,.2f}",
-            f"Efectivo: ${metricas_tesoreria['cash_usd']:,.2f} · Zelle: ${metricas_tesoreria['digital_usd']:,.2f}",
-            ft.Icons.PAYMENTS_ROUNDED,
+            "Total Cobros",
+            f"+ ${metricas_ventas['total_ingresos_usd']:,.2f}",
+            f"+ Bs. {metricas_ventas['total_ingresos_bs']:,.2f} · {metricas_ventas['cant_ingresos']} cobros",
+            ft.Icons.TRENDING_UP_ROUNDED,
             COLOR_INCOME,
-            on_click=lambda _: ir_a_pestana(2) if ir_a_pestana else None,
         )
-        card_kpi_1.data = {"tipo": "usd_disponible", "valor": metricas_tesoreria["total_usd"]}
+        card_kpi_1.data = {"tipo": "total_cobros", "valor": metricas_ventas["total_ingresos_usd"]}
 
-        # 2. Patrimonio Total Consolidado en USD
-        card_kpi_3 = MobileKPICard(
-            "Patrimonio Total",
-            f"${metricas_tesoreria['patrimonio_usd']:,.2f}",
-            f"USD + Banco (@ {metricas_tesoreria['tasa_bcv']:.2f})",
-            ft.Icons.SAVINGS_ROUNDED,
-            COLOR_ACCENT,
-            on_click=lambda _: ir_a_pestana(2) if ir_a_pestana else None,
-        )
-        card_kpi_3.data = {"tipo": "patrimonio_usd", "valor": metricas_tesoreria["patrimonio_usd"]}
-
-        # 3. Bolívares en Banco (VES)
+        # 2. Total Egresos (Gastos / Salidas consolidados - Tarjeta dedicada)
         card_kpi_2 = MobileKPICard(
-            "Bolívares en Banco",
-            f"Bs. {metricas_tesoreria['bank_ves']:,.2f}",
-            f"≈ ${metricas_tesoreria['ves_en_usd']:,.2f} (@ {metricas_tesoreria['tasa_bcv']:.2f})",
-            ft.Icons.ACCOUNT_BALANCE_ROUNDED,
+            "Total Egresos",
+            f"- ${metricas_ventas['total_egresos_usd']:,.2f}",
+            f"- Bs. {metricas_ventas['total_egresos_bs']:,.2f} · {metricas_ventas['cant_egresos']} salidas",
+            ft.Icons.TRENDING_DOWN_ROUNDED,
+            COLOR_EXPENSE,
+        )
+        card_kpi_2.data = {"tipo": "total_egresos", "valor": metricas_ventas["total_egresos_usd"]}
+
+        # 3. Ventas en Divisa (Neto: Ingresos USD - Egresos USD)
+        pref_usd = "+" if metricas_ventas["neto_usd"] >= 0 else "-"
+        card_kpi_3 = MobileKPICard(
+            "Ventas en Divisa",
+            f"{pref_usd}${abs(metricas_ventas['neto_usd']):,.2f}",
+            f"Efec: ${metricas_ventas['neto_cash_usd']:,.0f} · Zelle: ${metricas_ventas['neto_digital_usd']:,.0f}",
+            ft.Icons.PAYMENTS_ROUNDED,
+            COLOR_INCOME if metricas_ventas["neto_usd"] >= 0 else COLOR_EXPENSE,
+        )
+        card_kpi_3.data = {"tipo": "ventas_usd", "valor": metricas_ventas["neto_usd"]}
+
+        # 4. Ventas en Bolívares (Neto: Ingresos VES - Egresos VES)
+        pref_ves = "+" if metricas_ventas["neto_ves"] >= 0 else "-"
+        card_kpi_4 = MobileKPICard(
+            "Ventas en Bolívares",
+            f"{pref_ves}Bs. {abs(metricas_ventas['neto_ves']):,.2f}",
+            f"≈ ${metricas_ventas['neto_ves_en_usd']:,.2f} (@ {metricas_ventas['tasa_bcv']:.2f})",
+            ft.Icons.POINT_OF_SALE_ROUNDED,
             ft.Colors.AMBER_400,
+        )
+        card_kpi_4.data = {"tipo": "ventas_ves", "valor": metricas_ventas["neto_ves"]}
+
+        # 5. Balance Neto del Día (Horizontal destacada)
+        pref_h_bs = "+" if metricas_ventas["hoy_neto_bs"] >= 0 else "-"
+        pref_h_usd = "+" if metricas_ventas["hoy_neto_usd"] >= 0 else "-"
+        card_kpi_5 = MobileKPICard(
+            "Ventas Cobradas Hoy (Neto)",
+            f"{pref_h_bs}Bs. {abs(metricas_ventas['hoy_neto_bs']):,.2f}",
+            f"{pref_h_usd}${abs(metricas_ventas['hoy_neto_usd']):,.2f} netos · {metricas_ventas['hoy_cant_ingresos']} cobros / {metricas_ventas['hoy_cant_egresos']} egresos",
+            ft.Icons.INSIGHTS_ROUNDED,
+            COLOR_INCOME if metricas_ventas["hoy_neto_bs"] >= 0 else COLOR_EXPENSE,
             horizontal=True,
-            on_click=lambda _: ir_a_pestana(2) if ir_a_pestana else None,
         )
-        card_kpi_2.data = {"tipo": "bank_ves", "valor": metricas_tesoreria["bank_ves"]}
-
-        chips_billeteras_row = None
-
-        # 3. Separación Clara: Volumen de Ventas Cobradas del Día (Unificando cobros en Bs y USD)
-        def calcular_ventas_dia(transacciones_lista, t_bcv):
-            v_hoy = [
-                t for t in transacciones_lista
-                if str(t.get("fecha", "")).startswith(fecha_hoy) and t.get("tipo") == "Ingreso"
-            ]
-            tot_bs = 0.0
-            tot_usd = 0.0
-            for t in v_hoy:
-                m_bs = limpiar_monto(t.get("monto_bs", 0))
-                m_usd = limpiar_monto(t.get("monto_usd", 0))
-                # Si se cobró directamente en USD sin contravalor en Bs
-                if m_usd > 0 and m_bs == 0 and t_bcv > 0:
-                    m_bs = round(m_usd * t_bcv, 2)
-                # Si se cobró en Bs sin contravalor en USD
-                elif m_bs > 0 and m_usd == 0 and t_bcv > 0:
-                    m_usd = round(m_bs / t_bcv, 2)
-
-                tot_bs += m_bs
-                tot_usd += m_usd
-
-            return v_hoy, round(tot_bs, 2), round(tot_usd, 2)
-
-        ventas_hoy, tot_v_hoy_bs, tot_v_hoy_usd = calcular_ventas_dia(
-            todas_las_transacciones, metricas_tesoreria.get("tasa_bcv", 56.50)
-        )
-
-        txt_ventas_hoy_bs = ft.Text(f"+ Bs. {tot_v_hoy_bs:,.2f}", size=13, weight=ft.FontWeight.BOLD, color=COLOR_INCOME)
-        txt_ventas_hoy_usd = ft.Text(f"+ ${tot_v_hoy_usd:,.2f}", size=11, color=COLOR_TEXT_MUTED, weight=ft.FontWeight.W_500)
-        txt_ventas_hoy_conteo = ft.Text(f"{len(ventas_hoy)} comprobantes registrados", size=10, color=COLOR_TEXT_MUTED)
-
-        tarjeta_ventas_hoy = ft.Container(
-            bgcolor=COLOR_SURFACE,
-            border_radius=ft.BorderRadius.all(12),
-            padding=ft.Padding.symmetric(horizontal=14, vertical=10),
-            border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
-            content=ft.Row(
-                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                controls=[
-                    ft.Row(
-                        spacing=10,
-                        controls=[
-                            ft.Container(
-                                width=34,
-                                height=34,
-                                border_radius=ft.BorderRadius.all(10),
-                                bgcolor=ft.Colors.with_opacity(0.12, COLOR_INCOME),
-                                alignment=ft.Alignment(0, 0),
-                                content=ft.Icon(ft.Icons.POINT_OF_SALE_ROUNDED, color=COLOR_INCOME, size=18),
-                            ),
-                            ft.Column(
-                                spacing=1,
-                                controls=[
-                                    ft.Text("Ventas Cobradas Hoy", size=11, weight=ft.FontWeight.W_600, color=ft.Colors.WHITE),
-                                    txt_ventas_hoy_conteo,
-                                ],
-                            ),
-                        ],
-                    ),
-                    ft.Column(
-                        horizontal_alignment=ft.CrossAxisAlignment.END,
-                        spacing=1,
-                        controls=[
-                            txt_ventas_hoy_bs,
-                            txt_ventas_hoy_usd,
-                        ],
-                    ),
-                ],
-            ),
-        )
+        card_kpi_5.data = {"tipo": "ventas_hoy", "valor": metricas_ventas["hoy_neto_bs"]}
 
     # Contenedor dinámico de la lista de transacciones
     columna_transacciones = ft.Column(spacing=10)
@@ -419,6 +476,97 @@ def crear_vista_dashboard(
         expand=3,
     )
 
+    fecha_ayer = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+
+    def _construir_opciones_fecha(lista_tx: list, fecha_extra: str = None) -> list:
+        fechas_unicas = sorted(
+            {
+                str(t.get("fecha", ""))[:10].strip()
+                for t in (lista_tx or [])
+                if len(str(t.get("fecha", "")).strip()) >= 10
+            },
+            reverse=True,
+        )
+        opts = [
+            ft.dropdown.Option(key="Todas", text="Todas las fechas"),
+            ft.dropdown.Option(key=fecha_hoy, text=f"Hoy ({fecha_hoy})"),
+            ft.dropdown.Option(key=fecha_ayer, text=f"Ayer ({fecha_ayer})"),
+        ]
+        vistas = {"Todas", fecha_hoy, fecha_ayer}
+        if fecha_extra and fecha_extra not in vistas:
+            opts.append(ft.dropdown.Option(key=fecha_extra, text=fecha_extra))
+            vistas.add(fecha_extra)
+        for f_val in fechas_unicas:
+            if f_val not in vistas:
+                opts.append(ft.dropdown.Option(key=f_val, text=f_val))
+                vistas.add(f_val)
+        return opts
+
+    dropdown_filtro_fecha = ft.Dropdown(
+        label="Fecha",
+        border=borde_campo,
+        dense=True,
+        text_size=12,
+        value="Todas",
+        bgcolor=COLOR_SURFACE_HIGH,
+        options=_construir_opciones_fecha(todas_las_transacciones),
+        expand=True,
+    )
+
+    def _al_seleccionar_calendario(e):
+        val = getattr(selector_calendario, "value", None)
+        if not val and e and getattr(e, "data", None):
+            val = e.data
+        if not val:
+            return
+        if hasattr(val, "strftime"):
+            f_str = val.strftime("%Y-%m-%d")
+        else:
+            f_str = str(val)[:10].strip()
+        if not f_str:
+            return
+        dropdown_filtro_fecha.options = _construir_opciones_fecha(todas_las_transacciones, fecha_extra=f_str)
+        dropdown_filtro_fecha.value = f_str
+        aplicar_filtros()
+        try:
+            dropdown_filtro_fecha.update()
+        except Exception:
+            pass
+
+    selector_calendario = ft.DatePicker(
+        first_date=datetime(2020, 1, 1),
+        last_date=datetime(2035, 12, 31),
+        help_text="Seleccionar fecha de movimientos",
+        confirm_text="Filtrar",
+        cancel_text="Cancelar",
+        on_change=_al_seleccionar_calendario,
+    )
+
+    def _abrir_calendario_fecha(e):
+        if not page:
+            return
+        if hasattr(page, "show_dialog"):
+            page.show_dialog(selector_calendario)
+        elif hasattr(page, "open"):
+            page.open(selector_calendario)
+        else:
+            if selector_calendario not in page.overlay:
+                page.overlay.append(selector_calendario)
+            selector_calendario.open = True
+            page.update()
+
+    btn_calendario_fecha = ft.IconButton(
+        ft.Icons.CALENDAR_MONTH_ROUNDED,
+        tooltip="Elegir fecha en calendario",
+        icon_color=COLOR_ACCENT,
+        bgcolor=COLOR_SURFACE_HIGH,
+        style=ft.ButtonStyle(
+            shape=ft.RoundedRectangleBorder(radius=12),
+            side=ft.BorderSide(1, COLOR_BORDER_SUBTLE),
+        ),
+        on_click=_abrir_calendario_fecha,
+    )
+
     lbl_contador = ft.Text(
         f"Registros: {len(todas_las_transacciones)}",
         size=12,
@@ -455,11 +603,33 @@ def crear_vista_dashboard(
                 return True
         return False
 
+    def _normalizar_fecha_comparacion(valor_fecha: str) -> str:
+        s = str(valor_fecha or "").strip()[:10]
+        if len(s) == 10 and s[2] in ("/", "-") and s[5] in ("/", "-"):
+            partes = s.replace("/", "-").split("-")
+            if len(partes[0]) == 2 and len(partes[2]) == 4:
+                return f"{partes[2]}-{partes[1]}-{partes[0]}"
+        return s
+
+    def coincide_fecha(t_dict: dict, f_dropdown: str) -> bool:
+        f_objetivo = "" if not f_dropdown or f_dropdown == "Todas" else f_dropdown.strip()
+        if not f_objetivo:
+            return True
+        f_obj_norm = _normalizar_fecha_comparacion(f_objetivo).lower()
+        f_tx_raw = str(t_dict.get("fecha", "")).strip().lower()
+        f_tx_norm = _normalizar_fecha_comparacion(f_tx_raw).lower()
+        return (
+            f_tx_raw.startswith(f_obj_norm)
+            or f_tx_norm.startswith(f_obj_norm)
+            or f_obj_norm in f_tx_raw
+        )
+
     def aplicar_filtros(e=None):
         nonlocal transacciones_filtradas
         query = (txt_buscar.value or "").strip().lower()
         t_sel = dropdown_filtro_tipo.value or "Todos"
         b_sel = dropdown_filtro_banco.value or "Todos"
+        f_sel = dropdown_filtro_fecha.value or "Todas"
 
         transacciones_filtradas = []
         for t in todas_las_transacciones:
@@ -481,8 +651,9 @@ def crear_vista_dashboard(
             )
             coincide_tipo = (t_sel == "Todos") or (t.get("tipo") == t_sel)
             c_banco = coincide_banco(t.get("banco"), b_sel)
+            c_fecha = coincide_fecha(t, f_sel)
 
-            if coincide_q and coincide_tipo and c_banco:
+            if coincide_q and coincide_tipo and c_banco and c_fecha:
                 transacciones_filtradas.append(t)
 
         lbl_contador.value = f"Mostrando {len(transacciones_filtradas)} de {len(todas_las_transacciones)}"
@@ -498,11 +669,29 @@ def crear_vista_dashboard(
     def on_filtro_tipo_select(e=None):
         if e and getattr(e, "data", None):
             dropdown_filtro_tipo.value = e.data
+        dropdown_filtro_fecha.options = _construir_opciones_fecha(
+            todas_las_transacciones,
+            fecha_extra=dropdown_filtro_fecha.value if dropdown_filtro_fecha.value != "Todas" else None,
+        )
         aplicar_filtros()
 
     def on_filtro_banco_select(e=None):
         if e and getattr(e, "data", None):
             dropdown_filtro_banco.value = e.data
+        dropdown_filtro_fecha.options = _construir_opciones_fecha(
+            todas_las_transacciones,
+            fecha_extra=dropdown_filtro_fecha.value if dropdown_filtro_fecha.value != "Todas" else None,
+        )
+        aplicar_filtros()
+
+    def on_filtro_fecha_select(e=None):
+        if e and getattr(e, "data", None):
+            dropdown_filtro_fecha.value = e.data
+        val_f = dropdown_filtro_fecha.value or "Todas"
+        dropdown_filtro_fecha.options = _construir_opciones_fecha(
+            todas_las_transacciones,
+            fecha_extra=val_f if val_f != "Todas" else None,
+        )
         aplicar_filtros()
 
     txt_buscar.on_change = aplicar_filtros
@@ -510,24 +699,31 @@ def crear_vista_dashboard(
     dropdown_filtro_tipo.on_change = on_filtro_tipo_select
     dropdown_filtro_banco.on_select = on_filtro_banco_select
     dropdown_filtro_banco.on_change = on_filtro_banco_select
+    dropdown_filtro_fecha.on_select = on_filtro_fecha_select
+    dropdown_filtro_fecha.on_change = on_filtro_fecha_select
 
     def limpiar_filtros(e):
         txt_buscar.value = ""
         dropdown_filtro_tipo.value = "Todos"
         dropdown_filtro_banco.value = "Todos"
+        dropdown_filtro_fecha.value = "Todas"
+        dropdown_filtro_fecha.options = _construir_opciones_fecha(todas_las_transacciones)
         aplicar_filtros()
         try:
             txt_buscar.update()
             dropdown_filtro_tipo.update()
             dropdown_filtro_banco.update()
+            dropdown_filtro_fecha.update()
         except Exception:
             pass
 
-    # --- RECARGA REACTIVA DE DATOS Y BILLETERAS ---
+    # --- RECARGA REACTIVA DE DATOS ---
     def recargar_datos_completos(e=None):
-        """Recarga en tiempo real los saldos de tesorería y transacciones."""
-        nonlocal metricas_tesoreria, todas_las_transacciones
-        metricas_tesoreria = calcular_metricas_tesoreria()
+        """Recarga en tiempo real los indicadores de ventas y transacciones."""
+        nonlocal todas_las_transacciones
+        tasa_bcv_actual, _ = obtener_tasas_bcv_cache()
+        if tasa_bcv_actual <= 0:
+            tasa_bcv_actual = 56.50
 
         if es_empleado:
             todas_las_transacciones = obtener_transacciones_turno(emp_id, fecha=fecha_hoy, negocio_id=negocio_id)
@@ -537,32 +733,43 @@ def crear_vista_dashboard(
             card_kpi_3.actualizar_valores(f"${res_t['total_usd']:,.2f}", "Equivalente USD")
         else:
             todas_las_transacciones = obtener_todas_las_transacciones(negocio_id)
-            card_kpi_1.actualizar_valores(
-                f"${metricas_tesoreria['total_usd']:,.2f}",
-                f"Efectivo: ${metricas_tesoreria['cash_usd']:,.2f} · Zelle: ${metricas_tesoreria['digital_usd']:,.2f}",
-            )
-            card_kpi_1.data = {"tipo": "usd_disponible", "valor": metricas_tesoreria["total_usd"]}
+            m_ventas = calcular_metricas_ventas(todas_las_transacciones, tasa_bcv_actual)
 
-            card_kpi_3.actualizar_valores(
-                f"${metricas_tesoreria['patrimonio_usd']:,.2f}",
-                f"USD + Banco (@ {metricas_tesoreria['tasa_bcv']:.2f})",
+            card_kpi_1.actualizar_valores(
+                f"+ ${m_ventas['total_ingresos_usd']:,.2f}",
+                f"+ Bs. {m_ventas['total_ingresos_bs']:,.2f} · {m_ventas['cant_ingresos']} cobros",
             )
-            card_kpi_3.data = {"tipo": "patrimonio_usd", "valor": metricas_tesoreria["patrimonio_usd"]}
+            card_kpi_1.data = {"tipo": "total_cobros", "valor": m_ventas["total_ingresos_usd"]}
 
             card_kpi_2.actualizar_valores(
-                f"Bs. {metricas_tesoreria['bank_ves']:,.2f}",
-                f"≈ ${metricas_tesoreria['ves_en_usd']:,.2f} (@ {metricas_tesoreria['tasa_bcv']:.2f})",
+                f"- ${m_ventas['total_egresos_usd']:,.2f}",
+                f"- Bs. {m_ventas['total_egresos_bs']:,.2f} · {m_ventas['cant_egresos']} salidas",
             )
-            card_kpi_2.data = {"tipo": "bank_ves", "valor": metricas_tesoreria["bank_ves"]}
+            card_kpi_2.data = {"tipo": "total_egresos", "valor": m_ventas["total_egresos_usd"]}
 
-            # Actualizar ventas del día unificando ambas monedas
-            v_hoy, t_hoy_bs, t_hoy_usd = calcular_ventas_dia(
-                todas_las_transacciones, metricas_tesoreria.get("tasa_bcv", 56.50)
+            pref_usd = "+" if m_ventas["neto_usd"] >= 0 else "-"
+            card_kpi_3.actualizar_valores(
+                f"{pref_usd}${abs(m_ventas['neto_usd']):,.2f}",
+                f"Efec: ${m_ventas['neto_cash_usd']:,.0f} · Zelle: ${m_ventas['neto_digital_usd']:,.0f}",
             )
-            txt_ventas_hoy_bs.value = f"+ Bs. {t_hoy_bs:,.2f}"
-            txt_ventas_hoy_usd.value = f"+ ${t_hoy_usd:,.2f}"
-            txt_ventas_hoy_conteo.value = f"{len(v_hoy)} comprobantes registrados"
+            card_kpi_3.data = {"tipo": "ventas_usd", "valor": m_ventas["neto_usd"]}
 
+            pref_ves = "+" if m_ventas["neto_ves"] >= 0 else "-"
+            card_kpi_4.actualizar_valores(
+                f"{pref_ves}Bs. {abs(m_ventas['neto_ves']):,.2f}",
+                f"≈ ${m_ventas['neto_ves_en_usd']:,.2f} (@ {m_ventas['tasa_bcv']:.2f})",
+            )
+            card_kpi_4.data = {"tipo": "ventas_ves", "valor": m_ventas["neto_ves"]}
+
+            pref_h_bs = "+" if m_ventas["hoy_neto_bs"] >= 0 else "-"
+            pref_h_usd = "+" if m_ventas["hoy_neto_usd"] >= 0 else "-"
+            card_kpi_5.actualizar_valores(
+                f"{pref_h_bs}Bs. {abs(m_ventas['hoy_neto_bs']):,.2f}",
+                f"{pref_h_usd}${abs(m_ventas['hoy_neto_usd']):,.2f} netos · {m_ventas['hoy_cant_ingresos']} cobros / {m_ventas['hoy_cant_egresos']} egresos",
+            )
+            card_kpi_5.data = {"tipo": "ventas_hoy", "valor": m_ventas["hoy_neto_bs"]}
+
+        dropdown_filtro_fecha.options = _construir_opciones_fecha(todas_las_transacciones)
         aplicar_filtros()
         try:
             if page:
@@ -680,18 +887,12 @@ def crear_vista_dashboard(
             ),
         ])
     else:
-        # Administrador: Indicadores Ejecutivos Consolidados + Ventas del Día
+        # Administrador: Indicadores Comerciales y Resumen de Operaciones (Opción B)
         controles_vista.extend([
             ft.Row(
-                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                alignment=ft.MainAxisAlignment.START,
                 controls=[
-                    ft.Text("LIQUIDEZ EN BILLETERAS / RESUMEN", size=11, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_MUTED),
-                    ft.TextButton(
-                        "Tesorería FX",
-                        icon=ft.Icons.ARROW_FORWARD,
-                        icon_color=COLOR_ACCENT,
-                        on_click=lambda _: ir_a_pestana(2) if ir_a_pestana else None,
-                    ),
+                    ft.Text("RESUMEN DE OPERACIONES Y VENTAS", size=11, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_MUTED),
                 ],
             ),
             ft.ResponsiveRow(
@@ -699,13 +900,13 @@ def crear_vista_dashboard(
                 run_spacing=8,
                 controls=[
                     ft.Container(card_kpi_1, col={"xs": 6, "sm": 6}),
+                    ft.Container(card_kpi_2, col={"xs": 6, "sm": 6}),
                     ft.Container(card_kpi_3, col={"xs": 6, "sm": 6}),
-                    ft.Container(card_kpi_2, col={"xs": 12, "sm": 12}),
+                    ft.Container(card_kpi_4, col={"xs": 6, "sm": 6}),
+                    ft.Container(card_kpi_5, col={"xs": 12, "sm": 12}),
                 ],
             ),
             ft.Container(height=4),
-            ft.Text("VOLUMEN DE VENTAS DEL DÍA", size=11, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_MUTED),
-            tarjeta_ventas_hoy,
         ])
 
     # Controles comunes de búsqueda y filtros
@@ -723,6 +924,7 @@ def crear_vista_dashboard(
             spacing=8,
         ),
         ft.Row([dropdown_filtro_tipo, dropdown_filtro_banco], spacing=8),
+        ft.Row([dropdown_filtro_fecha, btn_calendario_fecha], spacing=8),
     ])
 
     # Sincronización remota y botón de refresco

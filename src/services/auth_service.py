@@ -23,6 +23,8 @@ from src.database.database import (
     obtener_negocio_por_id,
     crear_usuario_admin_db,
     obtener_admin_por_email,
+    obtener_admin_por_id,
+    actualizar_password_admin_db,
     crear_empleado_db,
     obtener_empleado_por_nombre,
     listar_empleados_negocio,
@@ -403,8 +405,51 @@ def validar_pin_desbloqueo(pin: str) -> tuple[bool, str]:
     SessionManager.desbloquear()
     return True, "✓ Acceso concedido."
 
-    SessionManager.desbloquear()
-    return True, "✓ Acceso concedido."
+
+def cambiar_password_dueno(
+    password_actual: str,
+    nueva_password: str,
+    admin_id: int | None = None,
+    negocio_id: int | None = None,
+) -> tuple[bool, str]:
+    """Valida la contraseña maestra actual del Administrador y actualiza usuarios_admin.password_hash."""
+    pass_act = str(password_actual or "").strip()
+    pass_nue = str(nueva_password or "").strip()
+
+    if not pass_act or not pass_nue:
+        return False, "⚠️ Ingrese la contraseña actual y la nueva contraseña."
+
+    if len(pass_nue) < 6:
+        return False, "⚠️ La nueva contraseña maestra debe tener al menos 6 caracteres."
+
+    sesion = SessionManager.obtener_sesion() or {}
+    id_busqueda = admin_id if admin_id is not None else sesion.get("usuario_id")
+    neg_busqueda = negocio_id if negocio_id is not None else sesion.get("negocio_id")
+    email_busqueda = sesion.get("email_o_alias")
+
+    admin = obtener_admin_por_id(admin_id=id_busqueda, negocio_id=neg_busqueda)
+    if not admin and email_busqueda and "@" in str(email_busqueda):
+        admin = obtener_admin_por_email(str(email_busqueda))
+
+    if admin:
+        if not verify_password(pass_act, admin["password_hash"]):
+            return False, "⚠️ La contraseña maestra actual es incorrecta."
+
+        nuevo_hash = hash_password(pass_nue)
+        if not actualizar_password_admin_db(admin["id"], nuevo_hash):
+            return False, "⚠️ Error al actualizar la contraseña en la base de datos."
+
+        guardar_configuracion("clave_caja", nuevo_hash)
+        return True, "✅ Contraseña maestra actualizada correctamente."
+
+    # Fallback para entornos de prueba sin fila en usuarios_admin
+    clave_legacy = obtener_configuracion("clave_caja", "")
+    if clave_legacy:
+        valido = (pass_act == clave_legacy) if "$" not in clave_legacy else verify_password(pass_act, clave_legacy)
+        if not valido:
+            return False, "⚠️ La contraseña actual es incorrecta."
+    guardar_configuracion("clave_caja", hash_password(pass_nue))
+    return True, "✅ Contraseña maestra actualizada correctamente."
 
 
 def cambiar_pin_empleado(

@@ -12,6 +12,10 @@ from typing import Any
 import uuid
 from src.database.database import (
     DB_PATH,
+    _condicion_negocio_sql,
+    _normalizar_wallet_key,
+    _resolver_negocio_id_activo,
+    asegurar_billeteras_negocio,
     inicializar_bd,
     obtener_billetera_por_id,
     obtener_conexion_bd,
@@ -73,14 +77,14 @@ class WalletsSummaryList(list):
 # MÉTODOS PÚBLICOS DEL SERVICIO
 # ==========================================
 
-def get_wallets_summary() -> WalletsSummaryList:
+def get_wallets_summary(negocio_id: int | None = None) -> WalletsSummaryList:
   """Retorna la lista de billeteras con sus balances y total consolidado por moneda.
 
   Retorna un objeto `list` enriquecido (WalletsSummaryList) compatible con iteraciones
   estándar (`for w in summary: ...`), con atributos `.total_usd`, `.total_ves` y método `.to_dict()`.
   """
   inicializar_bd()
-  wallets_raw = obtener_todas_las_billeteras()
+  wallets_raw = obtener_todas_las_billeteras(negocio_id=negocio_id)
 
   total_usd = 0.0
   total_ves = 0.0
@@ -104,19 +108,19 @@ def get_wallets_summary() -> WalletsSummaryList:
   return WalletsSummaryList(wallets_raw, total_usd=total_usd, total_ves=total_ves)
 
 
-def get_treasury_summary() -> dict[str, Any]:
+def get_treasury_summary(negocio_id: int | None = None) -> dict[str, Any]:
   """Retorna un diccionario estructurado con las billeteras y los totales consolidados."""
-  return get_wallets_summary().to_dict()
+  return get_wallets_summary(negocio_id=negocio_id).to_dict()
 
 
-def get_wallet_by_id(wallet_id: str) -> dict[str, Any] | None:
+def get_wallet_by_id(wallet_id: str, negocio_id: int | None = None) -> dict[str, Any] | None:
   """Busca una billetera por su ID (UUID) o por su tipo único (ej. 'cash_usd')."""
   if not wallet_id:
     return None
-  return obtener_billetera_por_id(str(wallet_id).strip())
+  return obtener_billetera_por_id(str(wallet_id).strip(), negocio_id=negocio_id)
 
 
-def validate_funds(wallet_id: str, amount: float) -> tuple[bool, str]:
+def validate_funds(wallet_id: str, amount: float, negocio_id: int | None = None) -> tuple[bool, str]:
   """Valida si una billetera existe y dispone de saldo suficiente para un egreso.
 
   Retorna:
@@ -134,7 +138,7 @@ def validate_funds(wallet_id: str, amount: float) -> tuple[bool, str]:
   if monto_flt <= 0:
     return False, "El monto a validar debe ser mayor a 0.00."
 
-  wallet = get_wallet_by_id(wallet_id)
+  wallet = get_wallet_by_id(wallet_id, negocio_id=negocio_id)
   if not wallet:
     return False, f"Billetera con identificador '{wallet_id}' no encontrada."
 
@@ -162,6 +166,7 @@ def register_fx_transaction(
     target_wallet_id: str,
     notes: str | None = None,
     reference_pago_movil: str | None = None,
+    negocio_id: int | None = None,
 ) -> dict[str, Any]:
   """Ejecuta una operación cambiaria de Compra o Venta de Divisas de forma atómica.
 
@@ -219,10 +224,16 @@ def register_fx_transaction(
   try:
     cursor.execute("BEGIN IMMEDIATE;")
 
+    neg_activo = negocio_id if negocio_id is not None else _resolver_negocio_id_activo(cursor)
+    asegurar_billeteras_negocio(cursor, neg_activo)
+    cond_w, params_w = _condicion_negocio_sql(neg_activo)
+    src_raw, src_type = _normalizar_wallet_key(src_id_raw)
+    tgt_raw, tgt_type = _normalizar_wallet_key(tgt_id_raw)
+
     # Obtener billetera de origen
     cursor.execute(
-        "SELECT * FROM wallets WHERE id = ? OR type = ? LIMIT 1",
-        (src_id_raw, src_id_raw),
+        f"SELECT * FROM wallets WHERE (id = ? OR type = ?) AND {cond_w} LIMIT 1",
+        [src_raw, src_type, *params_w],
     )
     row_src = cursor.fetchone()
     if not row_src:
@@ -231,8 +242,8 @@ def register_fx_transaction(
 
     # Obtener billetera de destino
     cursor.execute(
-        "SELECT * FROM wallets WHERE id = ? OR type = ? LIMIT 1",
-        (tgt_id_raw, tgt_id_raw),
+        f"SELECT * FROM wallets WHERE (id = ? OR type = ?) AND {cond_w} LIMIT 1",
+        [tgt_raw, tgt_type, *params_w],
     )
     row_tgt = cursor.fetchone()
     if not row_tgt:
@@ -327,8 +338,8 @@ def register_fx_transaction(
         INSERT INTO fx_transactions (
             id, operation_type, usd_amount, exchange_rate, ves_amount,
             source_wallet_id, target_wallet_id, reference_pago_movil,
-            notes, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            notes, created_at, negocio_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             tx_id,
@@ -341,6 +352,7 @@ def register_fx_transaction(
             ref_pm,
             notas_limpias,
             ahora_iso,
+            neg_activo or 1,
         ),
     )
 
@@ -367,6 +379,7 @@ def register_fx_transaction(
         "reference_pago_movil": ref_pm,
         "notes": notas_limpias,
         "created_at": ahora_iso,
+        "negocio_id": neg_activo or 1,
     }
 
   except (TreasuryError, ValueError):
@@ -386,6 +399,7 @@ def deposit_funds(
     wallet_id: str,
     amount: float,
     notes: str | None = None,
+    negocio_id: int | None = None,
 ) -> dict[str, Any]:
   """Ingresa fondos a una billetera (por ejemplo, cobro de comprobante o apertura de caja)."""
   if not wallet_id:
@@ -406,9 +420,14 @@ def deposit_funds(
 
   try:
     cursor.execute("BEGIN IMMEDIATE;")
+    neg_activo = negocio_id if negocio_id is not None else _resolver_negocio_id_activo(cursor)
+    asegurar_billeteras_negocio(cursor, neg_activo)
+    cond_w, params_w = _condicion_negocio_sql(neg_activo)
+    raw_id, tipo_eq = _normalizar_wallet_key(wallet_id)
+
     cursor.execute(
-        "SELECT * FROM wallets WHERE id = ? OR type = ? LIMIT 1",
-        (str(wallet_id).strip(), str(wallet_id).strip()),
+        f"SELECT * FROM wallets WHERE (id = ? OR type = ?) AND {cond_w} LIMIT 1",
+        [raw_id, tipo_eq, *params_w],
     )
     row = cursor.fetchone()
     if not row:
@@ -451,6 +470,7 @@ def withdraw_funds(
     wallet_id: str,
     amount: float,
     notes: str | None = None,
+    negocio_id: int | None = None,
 ) -> dict[str, Any]:
   """Retira fondos de una billetera (por ejemplo, egreso o pago de proveedor)."""
   if not wallet_id:
@@ -471,9 +491,14 @@ def withdraw_funds(
 
   try:
     cursor.execute("BEGIN IMMEDIATE;")
+    neg_activo = negocio_id if negocio_id is not None else _resolver_negocio_id_activo(cursor)
+    asegurar_billeteras_negocio(cursor, neg_activo)
+    cond_w, params_w = _condicion_negocio_sql(neg_activo)
+    raw_id, tipo_eq = _normalizar_wallet_key(wallet_id)
+
     cursor.execute(
-        "SELECT * FROM wallets WHERE id = ? OR type = ? LIMIT 1",
-        (str(wallet_id).strip(), str(wallet_id).strip()),
+        f"SELECT * FROM wallets WHERE (id = ? OR type = ?) AND {cond_w} LIMIT 1",
+        [raw_id, tipo_eq, *params_w],
     )
     row = cursor.fetchone()
     if not row:
@@ -517,9 +542,9 @@ def withdraw_funds(
     conn.close()
 
 
-def list_fx_transactions(limit: int = 50) -> list[dict[str, Any]]:
+def list_fx_transactions(limit: int = 50, negocio_id: int | None = None) -> list[dict[str, Any]]:
   """Retorna el historial de transacciones cambiarias."""
-  return obtener_transacciones_fx(limite=limit)
+  return obtener_transacciones_fx(limite=limit, negocio_id=negocio_id)
 
 
 def backup_database(destination_path: str) -> bool:

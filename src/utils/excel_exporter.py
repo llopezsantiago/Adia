@@ -197,9 +197,11 @@ def generar_reporte_excel(
             c.border = border_all
 
         # Tasa BCV para consolidación
-        tasa_usd_bcv, _ = obtener_tasas_bcv_cache()
+        tasa_usd_bcv, tasa_eur_bcv = obtener_tasas_bcv_cache()
         if tasa_usd_bcv <= 0:
             tasa_usd_bcv = 56.50
+        if tasa_eur_bcv <= 0:
+            tasa_eur_bcv = round(tasa_usd_bcv * 1.08, 2)
 
         # Cálculo de patrimonio total para los porcentajes
         total_eq_usd = 0.0
@@ -318,12 +320,34 @@ def generar_reporte_excel(
             ws_mov.cell(row=r_idx, column=2, value=str(t.get("referencia", "")))
             ws_mov.cell(row=r_idx, column=3, value=str(t.get("banco", "")))
 
-            c_bs = ws_mov.cell(row=r_idx, column=4, value=float(t.get("monto_bs", 0) or 0.0))
+            moneda_t = str(t.get("moneda", "USD")).upper()
+            m_bs_raw = float(t.get("monto_bs", 0) or 0.0)
+            m_usd_raw = float(t.get("monto_usd", 0) or 0.0)
+
+            # Normalizar contravalores para que las fórmulas SUMIF de la Hoja 1 sumen monedas homogéneas
+            if m_bs_raw <= 0 and m_usd_raw > 0:
+                tasa_ref = tasa_eur_bcv if moneda_t == "EUR" else tasa_usd_bcv
+                m_bs_norm = round(m_usd_raw * tasa_ref, 2)
+            else:
+                m_bs_norm = round(m_bs_raw, 2)
+
+            if moneda_t == "EUR":
+                if m_usd_raw > 0 and tasa_usd_bcv > 0:
+                    m_usd_norm = round((m_usd_raw * tasa_eur_bcv) / tasa_usd_bcv, 2)
+                elif m_bs_norm > 0 and tasa_usd_bcv > 0:
+                    m_usd_norm = round(m_bs_norm / tasa_usd_bcv, 2)
+                else:
+                    m_usd_norm = 0.0
+            elif m_usd_raw <= 0 and m_bs_norm > 0 and tasa_usd_bcv > 0:
+                m_usd_norm = round(m_bs_norm / tasa_usd_bcv, 2)
+            else:
+                m_usd_norm = round(m_usd_raw, 2)
+
+            c_bs = ws_mov.cell(row=r_idx, column=4, value=m_bs_norm)
             c_bs.number_format = '"Bs. "#,##0.00'
 
-            moneda_t = str(t.get("moneda", "USD")).upper()
-            c_usd = ws_mov.cell(row=r_idx, column=5, value=float(t.get("monto_usd", 0) or 0.0))
-            c_usd.number_format = '"€ "#,##0.00' if moneda_t == "EUR" else '"US$ "#,##0.00'
+            c_usd = ws_mov.cell(row=r_idx, column=5, value=m_usd_norm)
+            c_usd.number_format = '"US$ "#,##0.00'
 
             ws_mov.cell(row=r_idx, column=6, value=str(t.get("tipo", "Ingreso")))
 

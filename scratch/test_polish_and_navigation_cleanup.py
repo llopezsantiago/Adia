@@ -137,18 +137,15 @@ class TestPolishAndNavigationCleanup(unittest.TestCase):
                     )
 
     def test_06_dashboard_executive_cards_and_no_redundant_chips(self):
-        """Verifica que el Dashboard use indicadores ejecutivos y no repita la fila de chips redundantes."""
-        from src.services.treasury_service import deposit_funds
-        deposit_funds("bank_ves", 156727.50, notes="Prueba saldo alto")
-
+        """Verifica que el Dashboard use indicadores comerciales de ventas y no repita la fila de chips redundantes."""
         vista = crear_vista_dashboard(page=None)
         self.assertIsNotNone(vista)
 
         textos = self._extraer_textos(vista)
-        # Verificar indicadores ejecutivos consolidados
-        self.assertTrue(any("Dólares Disponibles" in t for t in textos), "Debe contener tarjeta ejecutiva 'Dólares Disponibles'.")
-        self.assertTrue(any("Patrimonio Total" in t for t in textos), "Debe contener tarjeta ejecutiva 'Patrimonio Total'.")
-        self.assertTrue(any("Bolívares en Banco" in t for t in textos), "Debe contener tarjeta ejecutiva 'Bolívares en Banco'.")
+        # Verificar indicadores de ventas
+        self.assertTrue(any("Ventas en Divisa" in t for t in textos), "Debe contener tarjeta de ventas 'Ventas en Divisa'.")
+        self.assertTrue(any("Ventas en Bolívares" in t for t in textos), "Debe contener tarjeta de ventas 'Ventas en Bolívares'.")
+        self.assertTrue(any("Ventas Cobradas Hoy" in t for t in textos), "Debe contener tarjeta 'Ventas Cobradas Hoy'.")
 
 
 if __name__ == "__main__":

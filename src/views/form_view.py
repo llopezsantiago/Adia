@@ -34,6 +34,7 @@ CATEGORIAS_POR_TIPO = {
         "Nómina / Sueldos",
         "Alquiler / Arrendamiento",
         "Impuestos / Tasas",
+        "Compras de Insumos",
         "Otros Gastos Operativos",
     ],
 }
@@ -74,11 +75,14 @@ def crear_formulario_registro(
     borde_campo = ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(12))
 
     # --- CARGA DINÁMICA DE BILLETERAS ---
-    def cargar_billeteras_disponibles(moneda_filtro: str = None) -> list[dict]:
+    def cargar_billeteras_disponibles(tipo_filtro: str = None) -> list[dict]:
         try:
             resumen = get_wallets_summary()
-            if moneda_filtro:
-                return [w for w in resumen if w.get("currency") == moneda_filtro]
+            if tipo_filtro:
+                return [
+                    w for w in resumen
+                    if w.get("type") == tipo_filtro or str(w.get("id", "")).startswith(tipo_filtro)
+                ]
             return list(resumen)
         except Exception as ex:
             print(f"⚠️ Error cargando billeteras: {ex}")
@@ -96,14 +100,12 @@ def crear_formulario_registro(
 
     def actualizar_dropdown_billeteras(modo: str):
         if modo == "pago_movil":
-            billeteras = cargar_billeteras_disponibles("VES")
             default_pref = "bank_ves"
         elif modo == "cash_usd":
-            billeteras = cargar_billeteras_disponibles("USD")
             default_pref = "cash_usd"
         else:  # digital_usd
-            billeteras = cargar_billeteras_disponibles("USD")
             default_pref = "digital_usd"
+        billeteras = cargar_billeteras_disponibles(default_pref)
 
         opciones = []
         sel_id = None
@@ -255,6 +257,20 @@ def crear_formulario_registro(
         bgcolor=COLOR_SURFACE_HIGH,
     )
 
+    # Botón dinámico de confirmación (adapta texto y color según Tipo Flujo)
+    txt_btn_guardar = ft.Text("Confirmar y Guardar Cobro", weight=ft.FontWeight.BOLD, color="#0B0F19")
+    icon_btn_guardar = ft.Icon(ft.Icons.CHECK_CIRCLE, color="#0B0F19")
+    btn_guardar = ft.FilledButton(
+        content=ft.Row(
+            alignment=ft.MainAxisAlignment.CENTER,
+            spacing=8,
+            controls=[icon_btn_guardar, txt_btn_guardar],
+        ),
+        style=ft.ButtonStyle(bgcolor=COLOR_ACCENT),
+        height=48,
+        on_click=lambda e: confirmar_guardar(e),
+    )
+
     def actualizar_categorias_por_tipo(tipo: str):
         cats = CATEGORIAS_POR_TIPO.get(tipo, CATEGORIAS_POR_TIPO["Ingreso"])
         dropdown_categoria.options = [
@@ -276,8 +292,33 @@ def crear_formulario_registro(
 
         dropdown_tipo.value = nuevo_tipo
         actualizar_categorias_por_tipo(nuevo_tipo)
+
+        # Adaptar visualmente botón y labels según tipo de flujo
+        if nuevo_tipo == "Egreso":
+            txt_btn_guardar.value = "Confirmar y Registrar Egreso"
+            txt_btn_guardar.color = ft.Colors.WHITE
+            icon_btn_guardar.name = ft.Icons.REMOVE_CIRCLE_ROUNDED
+            icon_btn_guardar.color = ft.Colors.WHITE
+            btn_guardar.style = ft.ButtonStyle(bgcolor=COLOR_EXPENSE)
+            txt_origen.label = "Proveedor / Beneficiario"
+            txt_origen.hint_text = "Nombre del proveedor o persona a pagar"
+        else:
+            txt_btn_guardar.value = "Confirmar y Guardar Cobro"
+            txt_btn_guardar.color = "#0B0F19"
+            icon_btn_guardar.name = ft.Icons.CHECK_CIRCLE
+            icon_btn_guardar.color = "#0B0F19"
+            btn_guardar.style = ft.ButtonStyle(bgcolor=COLOR_ACCENT)
+            modo = "pago_movil"
+            if hasattr(seg_tipo_cobro, "selected") and seg_tipo_cobro.selected:
+                sel = seg_tipo_cobro.selected
+                modo = list(sel)[0] if isinstance(sel, (list, tuple, set)) and len(sel) > 0 else (sel if isinstance(sel, str) else "pago_movil")
+            txt_origen.label = "Nombre / Emisor" if modo == "pago_movil" else "Cliente / Pagador"
+            txt_origen.hint_text = "Nombre del pagador o cliente"
+
         try:
             dropdown_categoria.update()
+            btn_guardar.update()
+            txt_origen.update()
         except Exception:
             pass
 
@@ -526,6 +567,8 @@ def crear_formulario_registro(
         seg_tipo_cobro.selected = [modo]
         actualizar_dropdown_billeteras(modo)
 
+        es_egreso = (dropdown_tipo.value == "Egreso")
+
         if modo == "pago_movil":
             card_ocr.visible = True
             row_monto_bs_group.visible = True
@@ -536,8 +579,12 @@ def crear_formulario_registro(
             dropdown_banco.value = "Banco de Venezuela"
             txt_referencia.label = "Referencia"
             txt_referencia.hint_text = "Nro. de comprobante (Requerido)"
-            txt_origen.label = "Nombre / Emisor"
-            txt_origen.hint_text = "Nombre del pagador o cliente"
+            if es_egreso:
+                txt_origen.label = "Proveedor / Beneficiario"
+                txt_origen.hint_text = "Nombre del proveedor o persona a pagar"
+            else:
+                txt_origen.label = "Nombre / Emisor"
+                txt_origen.hint_text = "Nombre del pagador o cliente"
         elif modo == "cash_usd":
             card_ocr.visible = False
             row_monto_bs_group.visible = False
@@ -545,8 +592,12 @@ def crear_formulario_registro(
             dropdown_banco.visible = False
             txt_referencia.label = "Referencia"
             txt_referencia.hint_text = "Nro. recibo (Opcional)"
-            txt_origen.label = "Cliente / Pagador"
-            txt_origen.hint_text = "Nombre del cliente en caja"
+            if es_egreso:
+                txt_origen.label = "Proveedor / Beneficiario"
+                txt_origen.hint_text = "Nombre del proveedor o persona a pagar"
+            else:
+                txt_origen.label = "Cliente / Pagador"
+                txt_origen.hint_text = "Nombre del cliente en caja"
             recalcular_conversion_usd()
         else:  # digital_usd
             card_ocr.visible = False
@@ -558,8 +609,12 @@ def crear_formulario_registro(
             dropdown_banco.value = "Zelle"
             txt_referencia.label = "Referencia"
             txt_referencia.hint_text = "ID confirmación o remitente (Opcional)"
-            txt_origen.label = "Cliente / Pagador"
-            txt_origen.hint_text = "Nombre o correo del pagador"
+            if es_egreso:
+                txt_origen.label = "Proveedor / Beneficiario"
+                txt_origen.hint_text = "Nombre del proveedor o persona a pagar"
+            else:
+                txt_origen.label = "Cliente / Pagador"
+                txt_origen.hint_text = "Nombre o correo del pagador"
             recalcular_conversion_usd()
 
         try:
@@ -731,9 +786,10 @@ def crear_formulario_registro(
             nuevo_sal = res_billetera.get("new_balance", 0.0)
             mon_b = res_billetera.get("currency", moneda_op)
             simbolo_sal = "$" if mon_b == "USD" else "Bs."
+            tipo_label = "Egreso" if tipo_sel == "Egreso" else "Cobro"
             mostrar_snackbar(
                 page,
-                f"✅ Cobro registrado con éxito. Saldo {nom_b}: {simbolo_sal} {nuevo_sal:,.2f}",
+                f"✅ {tipo_label} registrado con éxito. Saldo {nom_b}: {simbolo_sal} {nuevo_sal:,.2f}",
                 es_exito=True,
             )
 
@@ -747,6 +803,7 @@ def crear_formulario_registro(
             txt_descripcion.value = ""
             dropdown_tipo.value = "Ingreso"
             actualizar_categorias_por_tipo("Ingreso")
+            on_tipo_flujo_cambiado()
             txt_fecha.value = datetime.now().strftime("%Y-%m-%d")
             lbl_estado_ocr.value = "Selecciona una captura para auto-completar los datos"
             lbl_estado_ocr.color = COLOR_TEXT_MUTED
@@ -755,7 +812,8 @@ def crear_formulario_registro(
             page.update()
 
         except Exception as ex:
-            mostrar_snackbar(page, f"Error al registrar cobro: {ex}", es_exito=False)
+            tipo_label = "egreso" if dropdown_tipo.value == "Egreso" else "cobro"
+            mostrar_snackbar(page, f"Error al registrar {tipo_label}: {ex}", es_exito=False)
 
     # --- RETORNO DE LA VISTA COMPLETA (ListView Slate) ---
     form_container = ft.ListView(
@@ -817,19 +875,7 @@ def crear_formulario_registro(
 
             # 5. Botón de Confirmación
             ft.Container(height=4),
-            ft.FilledButton(
-                content=ft.Row(
-                    alignment=ft.MainAxisAlignment.CENTER,
-                    spacing=8,
-                    controls=[
-                        ft.Icon(ft.Icons.CHECK_CIRCLE, color="#0B0F19"),
-                        ft.Text("Confirmar y Guardar Cobro", weight=ft.FontWeight.BOLD, color="#0B0F19"),
-                    ],
-                ),
-                style=ft.ButtonStyle(bgcolor=COLOR_ACCENT),
-                height=48,
-                on_click=confirmar_guardar,
-            ),
+            btn_guardar,
             ft.Container(height=36),
         ],
     )

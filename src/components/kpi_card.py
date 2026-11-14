@@ -42,6 +42,8 @@ class MobileKPICard(ft.Container):
             color=COLOR_TEXT_MUTED,
             weight=ft.FontWeight.W_500,
             visible=bool(usd),
+            max_lines=1,
+            overflow=ft.TextOverflow.ELLIPSIS,
         )
 
         if horizontal:
@@ -75,9 +77,10 @@ class MobileKPICard(ft.Container):
                 ],
             )
         else:
+            self.height = 108
             self.padding = ft.Padding.all(12)
-            sub_control = [self.lbl_usd] if usd else []
             self.content = ft.Column(
+                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                 spacing=4,
                 controls=[
                     ft.Row(
@@ -93,7 +96,7 @@ class MobileKPICard(ft.Container):
                         ],
                     ),
                     self.lbl_bs,
-                    *sub_control,
+                    self.lbl_usd,
                 ],
             )
 

@@ -11,10 +11,12 @@ import asyncio
 from datetime import datetime
 import flet as ft
 from src.core.session import SessionManager
-from src.services.auth_service import cerrar_sesion_activa
+from src.services.auth_service import cambiar_password_dueno, cerrar_sesion_activa
 from src.database.database import (
-    obtener_configuracion,
+    actualizar_datos_negocio_db,
     guardar_configuracion,
+    obtener_configuracion,
+    obtener_negocio_por_id,
     obtener_todas_las_transacciones,
 )
 from src.api.config_remoto import (
@@ -45,18 +47,29 @@ def crear_vista_negocio(
     ir_a_pestana=None,
     on_logout=None,
     on_cambio_balance=None,
+    subpestana_inicial: int = 0,
 ):
     """Vista principal de Administración y Negocio estructurada como Hub Modular."""
 
     sesion_actual = SessionManager.obtener_sesion() or {}
-    nombre_guardado = sesion_actual.get("nombre_negocio") or obtener_configuracion(
-        "nombre_negocio", "Comercializadora Central"
+    negocio_id = sesion_actual.get("negocio_id", 1)
+    negocio_info = obtener_negocio_por_id(negocio_id) if negocio_id else None
+
+    nombre_guardado = (
+        (negocio_info.get("nombre_comercio") if negocio_info else None)
+        or sesion_actual.get("nombre_negocio")
+        or obtener_configuracion("nombre_negocio", "Comercializadora Central")
     )
-    rif_guardado = sesion_actual.get("codigo_negocio") or obtener_configuracion(
-        "rif_negocio", "J-50123456-0"
+    rif_guardado = (
+        (negocio_info.get("rif") if negocio_info else None)
+        or obtener_configuracion("rif_negocio", "J-50123456-0")
+    )
+    codigo_vinculacion = (
+        (negocio_info.get("codigo_vinculacion") if negocio_info else None)
+        or sesion_actual.get("codigo_negocio", "")
     )
     nombre_admin = sesion_actual.get("nombre_usuario", "Administrador")
-    negocio_id = sesion_actual.get("negocio_id", 1)
+    estado_empresa = {"nombre": nombre_guardado, "rif": rif_guardado}
 
     # Callback para notificar cambios de balance ejecutados en Tesorería FX
     def al_cambiar_balance_fx():
@@ -77,36 +90,52 @@ def crear_vista_negocio(
     # ==========================================
     txt_nombre_empresa = ft.Text(
         nombre_guardado,
-        size=15,
+        size=14,
         weight=ft.FontWeight.BOLD,
         color=ft.Colors.WHITE,
     )
     txt_rif_empresa = ft.Text(
-        f"{rif_guardado} · Admin: {nombre_admin}",
+        f"RIF: {rif_guardado}\nAdmin: {nombre_admin}",
         size=11,
         color=COLOR_TEXT_MUTED,
     )
 
     def modal_editar_empresa(e):
+        info_reciente = obtener_negocio_por_id(negocio_id) if negocio_id else None
+        val_nombre = (info_reciente.get("nombre_comercio") if info_reciente else None) or estado_empresa["nombre"]
+        val_rif = (info_reciente.get("rif") if info_reciente else None) or estado_empresa["rif"]
+
         input_nombre = ft.TextField(
             label="Nombre del Negocio",
-            value=obtener_configuracion("nombre_negocio", nombre_guardado),
+            value=val_nombre,
             border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
         )
         input_rif = ft.TextField(
             label="RIF / Identificación Fiscal",
-            value=obtener_configuracion("rif_negocio", rif_guardado),
+            value=val_rif,
             border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
         )
 
         def guardar_empresa(ev):
             nuevo_n = input_nombre.value.strip() or "Comercializadora Central"
-            nuevo_r = input_rif.value.strip() or "J-50123456-0"
-            guardar_configuracion("nombre_negocio", nuevo_n)
-            guardar_configuracion("rif_negocio", nuevo_r)
+            nuevo_r = input_rif.value.strip().upper() or "J-50123456-0"
+            actualizar_datos_negocio_db(negocio_id, nuevo_n, nuevo_r)
+            estado_empresa["nombre"] = nuevo_n
+            estado_empresa["rif"] = nuevo_r
+
+            if codigo_vinculacion:
+                try:
+                    import src.services.cloud_sync_service as cloud_sync
+                    cloud_sync.sincronizar_negocio_cloud({
+                        "codigo_vinculacion": codigo_vinculacion,
+                        "nombre_comercio": nuevo_n,
+                        "rif": nuevo_r,
+                    })
+                except Exception:
+                    pass
 
             txt_nombre_empresa.value = nuevo_n
-            txt_rif_empresa.value = f"{nuevo_r} · Admin: {nombre_admin}"
+            txt_rif_empresa.value = f"RIF: {nuevo_r}\nAdmin: {nombre_admin}"
             try:
                 txt_nombre_empresa.update()
                 txt_rif_empresa.update()
@@ -134,40 +163,47 @@ def crear_vista_negocio(
             page.open(modal_empresa)
 
     def modal_cambio_clave(e):
-        clave_actual_db = obtener_configuracion("clave_caja", "")
         txt_old = ft.TextField(
-            label="Clave actual de caja",
+            label="Contraseña maestra actual",
             password=True,
             can_reveal_password=True,
             border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
         )
         txt_new = ft.TextField(
-            label="Nueva clave",
+            label="Nueva contraseña maestra (mín. 6 caracteres)",
+            password=True,
+            can_reveal_password=True,
+            border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
+        )
+        txt_confirm = ft.TextField(
+            label="Confirmar nueva contraseña",
             password=True,
             can_reveal_password=True,
             border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
         )
 
         def guardar_clave(ev):
-            if clave_actual_db:
-                from src.core.security import verify_password
-                valido = (txt_old.value == clave_actual_db) if "$" not in clave_actual_db else verify_password(txt_old.value, clave_actual_db)
-                if not valido:
-                    mostrar_snackbar(page, "⚠️ La clave actual es incorrecta", es_exito=False)
-                    return
-
-            if not txt_new.value or len(txt_new.value) < 4:
-                mostrar_snackbar(page, "⚠️ La nueva clave debe tener al menos 4 caracteres", es_exito=False)
+            if txt_confirm.value and txt_new.value != txt_confirm.value:
+                mostrar_snackbar(page, "⚠️ La nueva contraseña y su confirmación no coinciden", es_exito=False)
                 return
 
-            from src.core.security import hash_password
-            guardar_configuracion("clave_caja", hash_password(txt_new.value))
+            admin_uid = sesion_actual.get("usuario_id")
+            ok, msg = cambiar_password_dueno(
+                password_actual=txt_old.value or "",
+                nueva_password=txt_new.value or "",
+                admin_id=admin_uid,
+                negocio_id=negocio_id,
+            )
+            if not ok:
+                mostrar_snackbar(page, msg, es_exito=False)
+                return
+
             cerrar_dialogo(page, modal_clave)
-            mostrar_snackbar(page, "✅ Clave de seguridad actualizada correctamente", es_exito=True)
+            mostrar_snackbar(page, msg, es_exito=True)
 
         modal_clave = ft.AlertDialog(
-            title=ft.Text("Seguridad de Acceso"),
-            content=ft.Column([txt_old, txt_new], tight=True, spacing=10),
+            title=ft.Text("Cambiar Contraseña Maestra"),
+            content=ft.Column([txt_old, txt_new, txt_confirm], tight=True, spacing=10),
             actions=[
                 ft.TextButton("Cancelar", on_click=lambda _: cerrar_dialogo(page, modal_clave)),
                 ft.FilledButton(
@@ -404,12 +440,16 @@ def crear_vista_negocio(
                     border_radius=ft.BorderRadius.all(16),
                     padding=ft.Padding.all(16),
                     border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+                    ink=True,
+                    on_click=modal_editar_empresa,
                     content=ft.Row(
                         alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                         vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        spacing=8,
                         controls=[
                             ft.Row(
                                 spacing=12,
+                                expand=True,
                                 controls=[
                                     ft.Container(
                                         width=44,
@@ -420,7 +460,8 @@ def crear_vista_negocio(
                                         content=ft.Icon(ft.Icons.STOREFRONT_ROUNDED, color=COLOR_ACCENT, size=24),
                                     ),
                                     ft.Column(
-                                        spacing=2,
+                                        spacing=3,
+                                        expand=True,
                                         controls=[
                                             txt_nombre_empresa,
                                             txt_rif_empresa,
@@ -430,7 +471,7 @@ def crear_vista_negocio(
                             ),
                             ft.IconButton(
                                 icon=ft.Icons.EDIT_OUTLINED,
-                                icon_color=COLOR_TEXT_MUTED,
+                                icon_color=COLOR_ACCENT,
                                 tooltip="Editar Datos del Negocio",
                                 on_click=modal_editar_empresa,
                             ),
@@ -536,8 +577,8 @@ def crear_vista_negocio(
                             ft.ListTile(
                                 content_padding=0,
                                 leading=ft.Icon(ft.Icons.LOCK_RESET_ROUNDED, color=COLOR_TEXT_MUTED, size=22),
-                                title=ft.Text("Cambiar Contraseña de Caja", size=13, weight=ft.FontWeight.W_600),
-                                subtitle=ft.Text("Modificar clave de acceso maestro", size=11, color=COLOR_TEXT_MUTED),
+                                title=ft.Text("Cambiar Contraseña Maestra", size=13, weight=ft.FontWeight.W_600),
+                                subtitle=ft.Text("Modificar clave de acceso del administrador", size=11, color=COLOR_TEXT_MUTED),
                                 trailing=ft.Icon(ft.Icons.CHEVRON_RIGHT, color=COLOR_TEXT_MUTED, size=20),
                                 on_click=modal_cambio_clave,
                             ),
@@ -696,8 +737,8 @@ def crear_vista_negocio(
         ),
     )
 
-    # Vista inicial: Pestaña 0 (Tesorería FX) con callback para refresco de balance
-    cuerpo_subvista.content = crear_componente_tesoreria_fx(page, on_cambio_balance=al_cambiar_balance_fx)
+    # Vista inicial según subpestana_inicial (0: Tesorería FX, 1: Conciliación, 2: Gestión)
+    cambiar_pestana_interna(subpestana_inicial if subpestana_inicial in (0, 1, 2) else 0)
 
     return ft.Column(
         expand=True,
