@@ -21,7 +21,7 @@ from src.utils.bcv_module import obtener_tasas_bcv_cache
 from src.components.kpi_card import MobileKPICard
 from src.components.transaction_card import MobileTransaccion
 from src.utils.excel_exporter import generar_reporte_excel
-from src.utils.feedback import mostrar_snackbar, cerrar_dialogo
+from src.utils.feedback import mostrar_snackbar, abrir_dialogo, cerrar_dialogo
 from src.theme.colors import (
     COLOR_BG,
     COLOR_SURFACE,
@@ -78,7 +78,7 @@ def crear_vista_dashboard(
             tipo_op = str(t.get("tipo", "Ingreso")).strip().capitalize()
 
             es_usd = (
-                moneda == "USD"
+                moneda in ("USD", "EUR")
                 or tipo_cobro in ("cash_usd", "digital_usd")
                 or "efectivo" in banco_lower
                 or "zelle" in banco_lower
@@ -99,7 +99,10 @@ def crear_vista_dashboard(
             if tipo_op == "Ingreso":
                 cant_ingresos += 1
                 if es_usd:
-                    val_usd = m_usd if m_usd > 0 else (round(m_bs / t_bcv, 2) if t_bcv > 0 else 0.0)
+                    if moneda == "EUR" and m_bs > 0 and t_bcv > 0:
+                        val_usd = round(m_bs / t_bcv, 2)
+                    else:
+                        val_usd = m_usd if m_usd > 0 else (round(m_bs / t_bcv, 2) if t_bcv > 0 else 0.0)
                     if es_digital:
                         ingresos_digital_usd += val_usd
                     else:
@@ -110,7 +113,10 @@ def crear_vista_dashboard(
             elif tipo_op == "Egreso":
                 cant_egresos += 1
                 if es_usd:
-                    val_usd = m_usd if m_usd > 0 else (round(m_bs / t_bcv, 2) if t_bcv > 0 else 0.0)
+                    if moneda == "EUR" and m_bs > 0 and t_bcv > 0:
+                        val_usd = round(m_bs / t_bcv, 2)
+                    else:
+                        val_usd = m_usd if m_usd > 0 else (round(m_bs / t_bcv, 2) if t_bcv > 0 else 0.0)
                     if es_digital:
                         egresos_digital_usd += val_usd
                     else:
@@ -214,11 +220,16 @@ def crear_vista_dashboard(
         # Métricas del turno del operador actual
         todas_las_transacciones = obtener_transacciones_turno(emp_id, fecha=fecha_hoy, negocio_id=negocio_id)
         resumen_turno = obtener_resumen_turno_empleado(emp_id, fecha=fecha_hoy, negocio_id=negocio_id)
+        sub_turno = (
+            f"{resumen_turno.get('cant_ingresos', 0)} cobros · {resumen_turno.get('cant_egresos', 0)} salidas"
+            if resumen_turno.get("cant_egresos", 0) > 0
+            else "Registrados en Turno"
+        )
 
         card_kpi_1 = MobileKPICard(
             "Comprobantes",
             f"{resumen_turno['total_comprobantes']}",
-            "Registrados en Turno",
+            sub_turno,
             ft.Icons.DOCUMENT_SCANNER,
             COLOR_ACCENT,
         )
@@ -350,10 +361,7 @@ def crear_vista_dashboard(
                 )
             ],
         )
-        if hasattr(page, "show_dialog"):
-            page.show_dialog(dlg)
-        else:
-            page.open(dlg)
+        abrir_dialogo(page, dlg)
 
     def renderizar_lista(transacciones_a_mostrar):
         if not transacciones_a_mostrar:
@@ -543,17 +551,7 @@ def crear_vista_dashboard(
     )
 
     def _abrir_calendario_fecha(e):
-        if not page:
-            return
-        if hasattr(page, "show_dialog"):
-            page.show_dialog(selector_calendario)
-        elif hasattr(page, "open"):
-            page.open(selector_calendario)
-        else:
-            if selector_calendario not in page.overlay:
-                page.overlay.append(selector_calendario)
-            selector_calendario.open = True
-            page.update()
+        abrir_dialogo(page, selector_calendario)
 
     btn_calendario_fecha = ft.IconButton(
         ft.Icons.CALENDAR_MONTH_ROUNDED,
@@ -728,7 +726,12 @@ def crear_vista_dashboard(
         if es_empleado:
             todas_las_transacciones = obtener_transacciones_turno(emp_id, fecha=fecha_hoy, negocio_id=negocio_id)
             res_t = obtener_resumen_turno_empleado(emp_id, fecha=fecha_hoy, negocio_id=negocio_id)
-            card_kpi_1.actualizar_valores(f"{res_t['total_comprobantes']}", "Registrados en Turno")
+            sub_t = (
+                f"{res_t.get('cant_ingresos', 0)} cobros · {res_t.get('cant_egresos', 0)} salidas"
+                if res_t.get("cant_egresos", 0) > 0
+                else "Registrados en Turno"
+            )
+            card_kpi_1.actualizar_valores(f"{res_t['total_comprobantes']}", sub_t)
             card_kpi_2.actualizar_valores(f"Bs. {res_t['total_bs']:,.2f}", "Mi Turno")
             card_kpi_3.actualizar_valores(f"${res_t['total_usd']:,.2f}", "Equivalente USD")
         else:
@@ -794,7 +797,9 @@ def crear_vista_dashboard(
         if not path_salida:
             return
 
-        exito, msg = generar_reporte_excel(transacciones_filtradas, path_salida)
+        exito, msg = await asyncio.to_thread(
+            generar_reporte_excel, transacciones_filtradas, path_salida
+        )
         if exito:
             mostrar_snackbar(page, f"✅ Se exportaron {len(transacciones_filtradas)} transacciones a Excel", es_exito=True)
         else:
@@ -827,10 +832,7 @@ def crear_vista_dashboard(
                 ft.FilledButton("Finalizar Turno", style=ft.ButtonStyle(bgcolor=COLOR_EXPENSE, color=ft.Colors.WHITE), on_click=ejecutar_cierre),
             ],
         )
-        if hasattr(page, "show_dialog"):
-            page.show_dialog(modal_turno)
-        else:
-            page.open(modal_turno)
+        abrir_dialogo(page, modal_turno)
 
     banner_empleado = ft.Container(
         bgcolor=COLOR_SURFACE,

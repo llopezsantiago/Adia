@@ -147,19 +147,46 @@ class SessionManager:
         cls._bloqueada = False
 
     @classmethod
+    def _clave_config_negocio(cls, base_key: str) -> str:
+        neg_id = cls.obtener_negocio_id()
+        return f"{base_key}_{neg_id}" if neg_id else base_key
+
+    @classmethod
+    def obtener_pin_admin_hash(cls) -> str:
+        """Recupera el hash del PIN de App Lock del administrador aislado por negocio (con fallback legacy)."""
+        clave_tenant = cls._clave_config_negocio("app_lock_pin_hash")
+        val = obtener_configuracion(clave_tenant, "")
+        if not val:
+            val = obtener_configuracion("app_lock_pin_hash", "")
+        return val
+
+    @classmethod
     def es_bloqueo_habilitado(cls) -> bool:
-        """Retorna True si la directiva de bloqueo de pantalla está activa en configuración."""
-        return obtener_configuracion("app_lock_habilitado", "0") == "1"
+        """Retorna True si la directiva de bloqueo de pantalla está activa y existe un PIN válido configurado."""
+        clave_tenant = cls._clave_config_negocio("app_lock_habilitado")
+        hab = obtener_configuracion(clave_tenant, "")
+        if not hab:
+            hab = obtener_configuracion("app_lock_habilitado", "0")
+        if hab != "1":
+            return False
+        if cls.es_admin() and not cls.obtener_pin_admin_hash():
+            return False
+        return True
 
     @classmethod
     def establecer_bloqueo_habilitado(
         cls, habilitado: bool, pin_admin: str | None = None
     ) -> bool:
-        """Activa o desactiva la directiva de bloqueo de pantalla."""
-        ok = guardar_configuracion("app_lock_habilitado", "1" if habilitado else "0")
+        """Activa o desactiva la directiva de bloqueo de pantalla aislada por negocio."""
+        valor_str = "1" if habilitado else "0"
+        clave_hab = cls._clave_config_negocio("app_lock_habilitado")
+        ok = guardar_configuracion(clave_hab, valor_str)
+        guardar_configuracion("app_lock_habilitado", valor_str)
         if pin_admin:
             from src.core.security import hash_pin
-            guardar_configuracion("app_lock_pin_hash", hash_pin(pin_admin.strip()))
+            h_pin = hash_pin(pin_admin.strip())
+            guardar_configuracion(cls._clave_config_negocio("app_lock_pin_hash"), h_pin)
+            guardar_configuracion("app_lock_pin_hash", h_pin)
         if not habilitado:
             cls._bloqueada = False
         return ok

@@ -6,6 +6,7 @@ from src.api.config_remoto import enviar_comprobante_remoto as procesar_comproba
 from src.database.database import guardar_transaccion, limpiar_monto, eliminar_transaccion_por_referencia
 from src.services.treasury_service import (
     get_wallets_summary,
+    validate_funds,
     deposit_funds,
     withdraw_funds,
 )
@@ -383,6 +384,7 @@ def crear_formulario_registro(
         tasa_activa["moneda"] = moneda
         tasa_activa["valor"] = tasas[moneda]
         txt_tasa_display.value = f"Bs. {tasa_activa['valor']:.2f}"
+        txt_monto_usd_input.label = "Monto (€)" if moneda == "EUR" else "Monto ($)"
 
         btn_usd.bgcolor = COLOR_ACCENT if moneda == "USD" else COLOR_SURFACE_HIGH
         btn_usd.content.color = "#0B0F19" if moneda == "USD" else ft.Colors.WHITE
@@ -396,6 +398,7 @@ def crear_formulario_registro(
             btn_usd.update()
             btn_eur.update()
             txt_tasa_display.update()
+            txt_monto_usd_input.update()
         except Exception:
             pass
 
@@ -650,7 +653,7 @@ def crear_formulario_registro(
 
     # --- CONFIRMAR Y GUARDAR COBRO MULTIDIVISA ---
     def confirmar_guardar(e):
-        if SessionManager.es_empleado() and not SessionManager.validar_sesion_vigente():
+        if SessionManager.es_empleado() and not SessionManager.validar_sesion_vigente_local():
             mostrar_snackbar(page, "⚠️ Tu cuenta de operador se encuentra suspendida.", es_exito=False)
             return
 
@@ -664,6 +667,8 @@ def crear_formulario_registro(
                     modo = sel
             ref_val = str(txt_referencia.value or "").strip()
             tasa_v = tasa_activa["valor"] if tasa_activa["valor"] > 0 else 1.0
+            tasa_usd_ref = tasas["USD"] if tasas["USD"] > 0 else tasa_v
+            moneda_sel = tasa_activa.get("moneda", "USD")
 
             # 1. Validaciones específicas según el tipo de cobro
             if modo == "pago_movil":
@@ -683,29 +688,37 @@ def crear_formulario_registro(
             elif modo == "cash_usd":
                 monto_usd_num = limpiar_monto(txt_monto_usd_input.value)
                 if monto_usd_num <= 0:
-                    mostrar_snackbar(page, "⚠️ Ingrese un monto en USD ($) válido mayor a cero.", es_exito=False)
+                    mostrar_snackbar(page, f"⚠️ Ingrese un monto en {moneda_sel} válido mayor a cero.", es_exito=False)
                     return
 
                 if not ref_val:
                     ref_val = f"EFEC-{datetime.now().strftime('%y%m%d%H%M%S')}"
 
                 monto_bs_num = round(monto_usd_num * tasa_v, 2)
-                monto_operacion = monto_usd_num
-                moneda_op = "USD"
+                moneda_op = moneda_sel
+                monto_operacion = (
+                    round(monto_bs_num / tasa_usd_ref, 2)
+                    if moneda_op == "EUR" and tasa_usd_ref > 0
+                    else monto_usd_num
+                )
                 banco_op = "Caja Efectivo USD"
 
             else:  # digital_usd
                 monto_usd_num = limpiar_monto(txt_monto_usd_input.value)
                 if monto_usd_num <= 0:
-                    mostrar_snackbar(page, "⚠️ Ingrese un monto en USD ($) válido mayor a cero.", es_exito=False)
+                    mostrar_snackbar(page, f"⚠️ Ingrese un monto en {moneda_sel} válido mayor a cero.", es_exito=False)
                     return
 
                 if not ref_val:
                     ref_val = f"DIG-{datetime.now().strftime('%y%m%d%H%M%S')}"
 
                 monto_bs_num = round(monto_usd_num * tasa_v, 2)
-                monto_operacion = monto_usd_num
-                moneda_op = "USD"
+                moneda_op = moneda_sel
+                monto_operacion = (
+                    round(monto_bs_num / tasa_usd_ref, 2)
+                    if moneda_op == "EUR" and tasa_usd_ref > 0
+                    else monto_usd_num
+                )
                 banco_op = dropdown_banco.value or "Zelle / Digital"
 
             # 2. Billetera destino
@@ -742,7 +755,22 @@ def crear_formulario_registro(
                 "tipo_cobro": modo,
             }
 
-            # 3. Guardar la venta en la base de datos local
+            # 3. Si es un Egreso, validar disponibilidad de fondos ANTES de insertar o sincronizar a la nube
+            if tipo_sel == "Egreso":
+                tiene_fondos, msg_fondos = validate_funds(
+                    wallet_id=wallet_id,
+                    amount=monto_operacion,
+                    negocio_id=sesion_actual.get("negocio_id"),
+                )
+                if not tiene_fondos:
+                    mostrar_alerta(
+                        page,
+                        "Fondos Insuficientes",
+                        f"⚠️ {msg_fondos}",
+                    )
+                    return
+
+            # 4. Guardar la transacción en la base de datos local
             exito, mensaje = guardar_transaccion(datos)
             if not exito:
                 mostrar_alerta(page, "Atención", str(mensaje))

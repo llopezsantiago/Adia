@@ -22,7 +22,7 @@ from src.theme.colors import (
     COLOR_SURFACE_HIGH,
     COLOR_TEXT_MUTED,
 )
-from src.utils.feedback import cerrar_dialogo, mostrar_snackbar
+from src.utils.feedback import abrir_dialogo, cerrar_dialogo, mostrar_snackbar
 
 
 def crear_vista_conciliacion(
@@ -286,10 +286,7 @@ def crear_vista_conciliacion(
             btn_guardar_ref,
         ],
     )
-    if hasattr(page, "show_dialog"):
-      page.show_dialog(dlg_editar)
-    else:
-      page.open(dlg_editar)
+    abrir_dialogo(page, dlg_editar)
 
   def renderizar_lista_actual(inicial: bool = False):
     idx = tab_activa["index"]
@@ -338,7 +335,7 @@ def crear_vista_conciliacion(
                                       f"{pref_m}Bs. {limpiar_monto(t.get('monto_bs')):,.2f}",
                                       size=13,
                                       weight=ft.FontWeight.BOLD,
-                                      color=COLOR_INCOME,
+                                      color=COLOR_EXPENSE if es_egr else COLOR_INCOME,
                                       no_wrap=True,
                                   ),
                               ],

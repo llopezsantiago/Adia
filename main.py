@@ -3,7 +3,7 @@ import flet as ft
 from src.database.database import inicializar_bd
 from src.core.session import SessionManager
 from src.services.auth_service import cerrar_sesion_activa, cambiar_pin_empleado
-from src.utils.feedback import mostrar_snackbar, cerrar_dialogo
+from src.utils.feedback import mostrar_snackbar, abrir_dialogo, cerrar_dialogo
 from src.components.navigation_bar import MobileBottomBar
 from src.views.auth_view import crear_vista_auth
 from src.views.app_lock_view import crear_vista_app_lock
@@ -92,10 +92,7 @@ def main(page: ft.Page):
                 )
             ],
         )
-        if hasattr(page, "show_dialog"):
-            page.show_dialog(dlg)
-        else:
-            page.open(dlg)
+        abrir_dialogo(page, dlg)
 
     # Contenedor dinámico del cuerpo de la aplicación
     cuerpo = ft.Container(expand=True)
@@ -131,10 +128,7 @@ def main(page: ft.Page):
                 ),
             ],
         )
-        if hasattr(page, "show_dialog"):
-            page.show_dialog(modal_logout)
-        else:
-            page.open(modal_logout)
+        abrir_dialogo(page, modal_logout)
 
     def mostrar_modal_sesion_suspendida():
         SessionManager.cerrar_sesion()
@@ -258,10 +252,7 @@ def main(page: ft.Page):
                     ),
                 ],
             )
-            if hasattr(page, "show_dialog"):
-                page.show_dialog(modal_op)
-            else:
-                page.open(modal_op)
+            abrir_dialogo(page, modal_op)
 
         iconos_header = []
         if SessionManager.es_bloqueo_habilitado():
@@ -337,8 +328,8 @@ def main(page: ft.Page):
     def montar_interfaz():
         page.controls.clear()
 
-        # Validar vigencia de la sesión: si un empleado fue suspendido o eliminado, forzar login
-        if not SessionManager.esta_autenticado() or not SessionManager.validar_sesion_vigente():
+        # Validar vigencia local de la sesión sin bloquear el hilo UI con red (el vigilante valida en la nube en segundo plano)
+        if not SessionManager.esta_autenticado() or not SessionManager.validar_sesion_vigente_local():
             SessionManager.cerrar_sesion()
             page.add(
                 ft.SafeArea(

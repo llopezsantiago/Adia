@@ -10,7 +10,7 @@ import flet as ft
 from src.core.session import SessionManager
 from src.services.auth_service import validar_pin_desbloqueo, cerrar_sesion_activa
 from src.services.biometrics_service import autenticar_biometria
-from src.utils.feedback import mostrar_snackbar, cerrar_dialogo
+from src.utils.feedback import mostrar_snackbar, abrir_dialogo, cerrar_dialogo
 from src.theme.colors import (
     COLOR_BG,
     COLOR_SURFACE,
@@ -236,10 +236,7 @@ def crear_vista_app_lock(page: ft.Page, on_unlock=None, on_logout=None):
                 ),
             ],
         )
-        if hasattr(page, "show_dialog"):
-            page.show_dialog(modal_escape)
-        else:
-            page.open(modal_escape)
+        abrir_dialogo(page, modal_escape)
 
     btn_escape = ft.TextButton(
         content=ft.Row(

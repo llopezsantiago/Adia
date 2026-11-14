@@ -6,8 +6,25 @@ from src.theme.colors import (
 )
 
 
+def abrir_dialogo(page: ft.Page, dialogo: ft.Control):
+    """Abre un AlertDialog, DatePicker o SnackBar de forma compatible con Flet 1.0+."""
+    if not page or dialogo is None:
+        return
+    if hasattr(page, "show_dialog"):
+        page.show_dialog(dialogo)
+    elif hasattr(page, "open"):
+        page.open(dialogo)
+    else:
+        if hasattr(page, "overlay") and dialogo not in page.overlay:
+            page.overlay.append(dialogo)
+        dialogo.open = True
+        page.update()
+
+
 def mostrar_snackbar(page: ft.Page, mensaje: str, es_exito: bool = True):
     """Muestra un SnackBar flotante compatible con Flet 1.0+."""
+    if not page:
+        return
     snack = ft.SnackBar(
         content=ft.Text(
             str(mensaje),
@@ -18,14 +35,7 @@ def mostrar_snackbar(page: ft.Page, mensaje: str, es_exito: bool = True):
         behavior=ft.SnackBarBehavior.FLOATING,
         duration=3500,
     )
-    if hasattr(page, "show_dialog"):
-        page.show_dialog(snack)
-    elif hasattr(page, "open"):
-        page.open(snack)
-    else:
-        page.overlay.append(snack)
-        snack.open = True
-        page.update()
+    abrir_dialogo(page, snack)
 
 
 def mostrar_alerta(page: ft.Page, titulo: str, mensaje: str):
@@ -51,14 +61,7 @@ def mostrar_alerta(page: ft.Page, titulo: str, mensaje: str):
             )
         ],
     )
-    if hasattr(page, "show_dialog"):
-        page.show_dialog(dlg)
-    elif hasattr(page, "open"):
-        page.open(dlg)
-    else:
-        page.dialog = dlg
-        dlg.open = True
-        page.update()
+    abrir_dialogo(page, dlg)
 
 
 def cerrar_dialogo(page: ft.Page, dialogo: ft.Control = None):

@@ -343,13 +343,28 @@ def generar_reporte_excel(
             else:
                 m_usd_norm = round(m_usd_raw, 2)
 
+            tipo_raw = str(t.get("tipo", "Ingreso")).strip().capitalize()
+            es_egreso_fila = tipo_raw == "Egreso"
+            tipo_norm = "Egreso" if es_egreso_fila else "Ingreso"
+
             c_bs = ws_mov.cell(row=r_idx, column=4, value=m_bs_norm)
             c_bs.number_format = '"Bs. "#,##0.00'
+            if es_egreso_fila:
+                c_bs.font = Font(name="Calibri", size=10, bold=True, color=RED_EGRESOS)
 
             c_usd = ws_mov.cell(row=r_idx, column=5, value=m_usd_norm)
             c_usd.number_format = '"US$ "#,##0.00'
+            if es_egreso_fila:
+                c_usd.font = Font(name="Calibri", size=10, bold=True, color=RED_EGRESOS)
 
-            ws_mov.cell(row=r_idx, column=6, value=str(t.get("tipo", "Ingreso")))
+            c_tipo = ws_mov.cell(row=r_idx, column=6, value=tipo_norm)
+            c_tipo.alignment = align_center
+            c_tipo.font = Font(
+                name="Calibri",
+                size=10,
+                bold=True,
+                color=RED_EGRESOS if es_egreso_fila else GREEN_INGRESOS,
+            )
 
             # Moneda original explícita y billetera receptora
             ws_mov.cell(row=r_idx, column=7, value=moneda_t).alignment = align_center

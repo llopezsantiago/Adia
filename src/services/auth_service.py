@@ -247,22 +247,8 @@ def vincular_o_login_empleado(
 
     # Sincronizar operadores registrados en la nube por el supervisor/dueño
     try:
-        ops_cloud = cloud_sync.obtener_empleados_cloud(cod_limpio)
-        for op_c in ops_cloud:
-            nom_c = str(op_c.get("nombre", "")).strip()
-            pin_h_c = str(op_c.get("pin_hash", "")).strip()
-            act_c = bool(op_c.get("activo", True))
-            if nom_c:
-                existente = obtener_empleado_por_nombre(negocio_id, nom_c)
-                if not existente:
-                    crear_empleado_db(negocio_id, nom_c, pin_h_c)
-                    if not act_c:
-                        emp_n = obtener_empleado_por_nombre(negocio_id, nom_c)
-                        if emp_n:
-                            actualizar_estado_empleado_db(emp_n["id"], False)
-                else:
-                    if bool(existente.get("activo", 1)) != act_c:
-                        actualizar_estado_empleado_db(existente["id"], act_c)
+        from src.services.employee_service import sincronizar_empleados_remotos_a_local
+        sincronizar_empleados_remotos_a_local(negocio_id, cod_limpio)
     except Exception as e_s:
         print(f"⚠️ Aviso al sincronizar operadores de la nube: {e_s}")
 
@@ -288,24 +274,22 @@ def vincular_o_login_empleado(
                 matched_op = op
                 break
 
-    # Cargar datos completos con hash de seguridad
-    empleado = obtener_empleado_por_id(matched_op["id"]) if matched_op else None
+    empleado = matched_op
 
-    # Validación de seguridad: Si no coincidió por nombre, verificar que el PIN no pertenezca a otro operador
+    # Validación de seguridad en memoria (0 consultas N+1): Si no coincidió por nombre, verificar que el PIN no pertenezca a otro operador
     if not empleado:
         for op in todos_operadores:
-            op_full = obtener_empleado_por_id(op["id"])
-            if op_full and verify_pin(pin_limpio, op_full.get("pin_hash", "")):
-                if not bool(op_full.get("activo", 1)):
+            if verify_pin(pin_limpio, op.get("pin_hash", "")):
+                if not bool(op.get("activo", 1)):
                     return (
                         False,
-                        f"⚠️ El operador '{op_full.get('nombre')}' está SUSPENDIDO por la administración. No puede iniciar sesión.",
+                        f"⚠️ El operador '{op.get('nombre')}' está SUSPENDIDO por la administración. No puede iniciar sesión.",
                         None,
                     )
                 else:
                     return (
                         False,
-                        f"⚠️ El PIN ingresado ya pertenece a otro operador ('{op_full.get('nombre')}'). Ingrese con su nombre registrado o elija un PIN diferente.",
+                        f"⚠️ El PIN ingresado ya pertenece a otro operador ('{op.get('nombre')}'). Ingrese con su nombre registrado o elija un PIN diferente.",
                         None,
                     )
 
@@ -394,13 +378,11 @@ def validar_pin_desbloqueo(pin: str) -> tuple[bool, str]:
         return True, "✓ Acceso concedido."
 
     # Rol ADMIN (Dueño de negocio)
-    pin_admin_hash = obtener_configuracion("app_lock_pin_hash", "")
-    if pin_admin_hash:
-        if not verify_pin(pin_limpio, pin_admin_hash):
-            return False, "⚠️ PIN de administrador incorrecto."
-    else:
-        # Si no tiene un PIN específico asignado al App Lock, registrarlo
-        guardar_configuracion("app_lock_pin_hash", hash_pin(pin_limpio))
+    pin_admin_hash = SessionManager.obtener_pin_admin_hash()
+    if not pin_admin_hash:
+        return False, "⚠️ No hay un PIN de bloqueo configurado para este administrador. Cierre sesión e ingrese con su contraseña."
+    if not verify_pin(pin_limpio, pin_admin_hash):
+        return False, "⚠️ PIN de administrador incorrecto."
 
     SessionManager.desbloquear()
     return True, "✓ Acceso concedido."
@@ -497,5 +479,9 @@ def cambiar_pin_admin_app_lock(nuevo_pin: str) -> tuple[bool, str]:
     if len(pin_limpio) != 4 or not pin_limpio.isdigit():
         return False, "⚠️ El PIN debe constar exactamente de 4 dígitos numéricos."
 
-    guardar_configuracion("app_lock_pin_hash", hash_pin(pin_limpio))
+    h_pin = hash_pin(pin_limpio)
+    neg_id = SessionManager.obtener_negocio_id()
+    if neg_id:
+        guardar_configuracion(f"app_lock_pin_hash_{neg_id}", h_pin)
+    guardar_configuracion("app_lock_pin_hash", h_pin)
     return True, "✅ PIN de desbloqueo de administrador actualizado con éxito."

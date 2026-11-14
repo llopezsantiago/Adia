@@ -5,6 +5,7 @@ Permite al Dueño de Negocio Iniciar Sesión o Registrar su Empresa,
 y al Empleado/Operador vincularse o ingresar con su Código de Negocio y PIN numérico de 4 dígitos.
 """
 
+import asyncio
 import flet as ft
 from src.services.auth_service import (
     login_dueno,
@@ -150,7 +151,9 @@ def crear_vista_auth(page: ft.Page, on_login_success=None):
         btn_submit_dueno.text = "Iniciando sesión..."
         btn_submit_dueno.update()
 
-        ok, msg, sesion = login_dueno(txt_login_email.value, txt_login_pass.value)
+        ok, msg, sesion = await asyncio.to_thread(
+            login_dueno, txt_login_email.value, txt_login_pass.value
+        )
         btn_submit_dueno.disabled = False
         btn_submit_dueno.text = "Ingresar como Administrador"
         btn_submit_dueno.update()
@@ -167,12 +170,13 @@ def crear_vista_auth(page: ft.Page, on_login_success=None):
         btn_reg_dueno.text = "Registrando empresa..."
         btn_reg_dueno.update()
 
-        ok, msg, sesion = registrar_dueno(
-            nombre_comercio=txt_reg_empresa.value,
-            rif=txt_reg_rif.value,
-            nombre_dueno=txt_reg_dueno.value,
-            email=txt_reg_email.value,
-            password=txt_reg_pass.value,
+        ok, msg, sesion = await asyncio.to_thread(
+            registrar_dueno,
+            txt_reg_empresa.value,
+            txt_reg_rif.value,
+            txt_reg_dueno.value,
+            txt_reg_email.value,
+            txt_reg_pass.value,
         )
         btn_reg_dueno.disabled = False
         btn_reg_dueno.text = "Registrar Empresa y Entrar"
@@ -190,10 +194,11 @@ def crear_vista_auth(page: ft.Page, on_login_success=None):
         btn_submit_empleado.text = "Verificando acceso..."
         btn_submit_empleado.update()
 
-        ok, msg, sesion = vincular_o_login_empleado(
-            codigo_negocio=txt_emp_codigo.value,
-            nombre_empleado=txt_emp_nombre.value,
-            pin=txt_emp_pin.value,
+        ok, msg, sesion = await asyncio.to_thread(
+            vincular_o_login_empleado,
+            txt_emp_codigo.value,
+            txt_emp_nombre.value,
+            txt_emp_pin.value,
         )
         btn_submit_empleado.disabled = False
         btn_submit_empleado.text = "Iniciar Turno de Trabajo"

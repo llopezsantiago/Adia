@@ -2,6 +2,7 @@
 import os
 import re
 import sqlite3
+import threading
 import uuid
 from datetime import datetime
 
@@ -592,10 +593,12 @@ def guardar_transaccion(datos: dict) -> tuple[bool, str]:
   sufijo = extraer_sufijo_referencia(ref_ingresada)
 
   # Criterio financiero de unicidad:
-  # Solo validar unicidad estricta si la referencia es un número significativo (no '0', '-', 'S/R', etc.)
+  # Solo validar unicidad estricta si la referencia es un número significativo y no un prefijo autogenerado
   ref_digits = re.sub(r"\D", "", ref_ingresada)
+  es_prefijo_auto = ref_ingresada.upper().startswith(("EFEC-", "DIG-"))
   es_ref_significativa = bool(
       ref_digits
+      and not es_prefijo_auto
       and set(ref_digits) != {"0"}
       and ref_ingresada not in ["0", "-", "N/A", "S/R", "000000000000000"]
   )
@@ -608,14 +611,18 @@ def guardar_transaccion(datos: dict) -> tuple[bool, str]:
   conn = obtener_conexion_bd()
   cursor = conn.cursor()
   try:
+    if negocio_id is None:
+      negocio_id = _resolver_negocio_id_activo(cursor)
+    cond_neg, params_neg = _condicion_negocio_sql(negocio_id)
+
     if es_ref_significativa:
       # Si tiene dígitos significativos, verificar si ya fue registrada para el mismo banco y negocio
       # o si coincide exactamente en referencia, monto, fecha y negocio
       cursor.execute(
-          """SELECT id FROM transacciones 
-             WHERE referencia = ? AND (banco = ? OR (abs(monto_bs - ?) < 0.001 AND fecha = ?))
-             AND (negocio_id = ? OR negocio_id IS NULL)""",
-          (ref_ingresada, banco, monto_bs, fecha, negocio_id),
+          f"""SELECT id FROM transacciones 
+             WHERE referencia = ? AND (banco = ? OR (abs(monto_bs - ?) < 0.001 AND abs(monto_usd - ?) < 0.001 AND fecha = ?))
+             AND {cond_neg}""",
+          [ref_ingresada, banco, monto_bs, monto_usd, fecha, *params_neg],
       )
       if cursor.fetchone():
         return (
@@ -623,18 +630,19 @@ def guardar_transaccion(datos: dict) -> tuple[bool, str]:
             f"⚠️ ¡Rechazado! La referencia '{ref_ingresada}' de {banco} ya fue registrada"
             " previamente para este comprobante.",
         )
-    else:
-      # Para referencias genéricas (efectivo, ceros), evitar duplicados por colisión de concepto, fecha, monto y negocio
+    elif not es_prefijo_auto:
+      # Para referencias genéricas (efectivo sin ref, ceros), evitar duplicados por colisión exacta de concepto, fecha, monto y negocio
       cursor.execute(
-          """SELECT id FROM transacciones 
-             WHERE abs(monto_bs - ?) < 0.001 AND fecha = ? AND descripcion = ? AND tipo = ?
-             AND (negocio_id = ? OR negocio_id IS NULL)""",
-          (monto_bs, fecha, descripcion, tipo, negocio_id),
+          f"""SELECT id FROM transacciones 
+             WHERE abs(monto_bs - ?) < 0.001 AND abs(monto_usd - ?) < 0.001 AND fecha = ? AND descripcion = ? AND tipo = ?
+             AND {cond_neg}""",
+          [monto_bs, monto_usd, fecha, descripcion, tipo, *params_neg],
       )
       if cursor.fetchone():
+        monto_txt = f"Bs. {monto_bs:,.2f}" if monto_bs > 0 else f"${monto_usd:,.2f}"
         return (
             False,
-            f"⚠️ ¡Rechazado! Ya existe un registro de {tipo} por Bs. {monto_bs:,.2f} en fecha {fecha} con la misma descripción.",
+            f"⚠️ ¡Rechazado! Ya existe un registro de {tipo} por {monto_txt} en fecha {fecha} con la misma descripción.",
         )
 
     cursor.execute(
@@ -668,9 +676,8 @@ def guardar_transaccion(datos: dict) -> tuple[bool, str]:
     )
     conn.commit()
 
-    # Replicar inmediatamente a la nube para que el Dueño u otros dispositivos la vean en tiempo real
+    # Replicar en segundo plano a la nube para que el Dueño u otros dispositivos la vean sin bloquear la UI
     try:
-      import src.services.cloud_sync_service as cloud_sync
       from src.core.session import SessionManager
       sesion = SessionManager.obtener_sesion() or {}
       codigo_negocio = datos.get("codigo_negocio") or sesion.get("codigo_negocio")
@@ -698,9 +705,16 @@ def guardar_transaccion(datos: dict) -> tuple[bool, str]:
             "wallet_id": wallet_id,
             "tipo_cobro": tipo_cobro,
         }
-        cloud_sync.sincronizar_transaccion_cloud(cloud_payload)
+        def _sync_tx_bg(pl):
+          try:
+            import src.services.cloud_sync_service as cloud_sync
+            cloud_sync.sincronizar_transaccion_cloud(pl)
+          except Exception as e_c:
+            print(f"⚠️ Aviso al sincronizar transacción con la nube: {e_c}")
+
+        threading.Thread(target=_sync_tx_bg, args=(cloud_payload,), daemon=True).start()
     except Exception as e_cloud:
-      print(f"⚠️ Aviso al sincronizar transacción con la nube: {e_cloud}")
+      print(f"⚠️ Aviso al preparar sincronización en la nube: {e_cloud}")
 
     return True, "✅ Transacción guardada con éxito."
   except Exception as e:
@@ -724,8 +738,9 @@ def eliminar_transaccion_por_referencia(
       sql += " AND banco = ?"
       params.append(banco)
     if negocio_id is not None:
-      sql += " AND (negocio_id = ? OR negocio_id IS NULL)"
-      params.append(negocio_id)
+      cond_neg, params_neg = _condicion_negocio_sql(negocio_id)
+      sql += f" AND {cond_neg}"
+      params.extend(params_neg)
     cursor.execute(sql, params)
     conn.commit()
     return cursor.rowcount > 0
@@ -742,10 +757,11 @@ def obtener_todas_las_transacciones(negocio_id: int | None = None):
   conn = obtener_conexion_bd(row_factory=True)
   cursor = conn.cursor()
   try:
-    if negocio_id:
+    if negocio_id is not None:
+      cond_neg, params_neg = _condicion_negocio_sql(negocio_id)
       cursor.execute(
-          "SELECT * FROM transacciones WHERE negocio_id = ? OR negocio_id IS NULL ORDER BY id DESC",
-          (negocio_id,),
+          f"SELECT * FROM transacciones WHERE {cond_neg} ORDER BY id DESC",
+          params_neg,
       )
     else:
       cursor.execute("SELECT * FROM transacciones ORDER BY id DESC")
@@ -814,33 +830,17 @@ def insertar_movimientos_banco_lote(movimientos: list, negocio_id: int | None = 
       if cursor.fetchone():
         continue
 
-      # Si es comisión bancaria certificada, se marca conciliada y se descuenta de bank_ves si hay saldo
-      aplicado_tes = 0
-      conciliado_ini = 1 if es_com == 1 else 0
-      if es_com == 1:
-        asegurar_billeteras_negocio(cursor, m_neg_id)
-        cond_w, params_w = _condicion_negocio_sql(m_neg_id)
-        cursor.execute(
-            f"SELECT id, balance FROM wallets WHERE type = 'bank_ves' AND {cond_w} LIMIT 1",
-            params_w,
-        )
-        row_w = cursor.fetchone()
-        if row_w and float(row_w[1] or 0.0) >= monto:
-          nuevo_bal_ves = round(float(row_w[1] or 0.0) - monto, 2)
-          cursor.execute(
-              "UPDATE wallets SET balance = ?, updated_at = ? WHERE id = ?",
-              (nuevo_bal_ves, ahora_iso, row_w[0]),
-          )
-          aplicado_tes = 1
-
       cursor.execute(
           """INSERT INTO movimientos_banco (
               fecha, referencia, referencia_sufijo, descripcion, monto_bs, tipo, banco,
               saldo_posterior, es_comision, conciliado, fecha_carga, negocio_id, aplicado_tesoreria
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-          (fecha, ref, suf, desc, monto, tipo, banco, saldo_post, es_com, conciliado_ini, fecha_actual, m_neg_id, aplicado_tes),
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)""",
+          (fecha, ref, suf, desc, monto, tipo, banco, saldo_post, es_com, 1 if es_com == 1 else 0, fecha_actual, m_neg_id),
       )
       nuevos += 1
+
+    # Aplicar comisiones bancarias pendientes una sola vez de forma unificada por negocio
+    aplicar_comisiones_bancarias_pendientes(cursor, neg_activo or 1)
 
     conn.commit()
     return nuevos
@@ -852,41 +852,95 @@ def insertar_movimientos_banco_lote(movimientos: list, negocio_id: int | None = 
     conn.close()
 
 
+def aplicar_comisiones_bancarias_pendientes(cursor, negocio_id: int | None = None) -> int:
+  """Descuenta de la billetera bank_ves las comisiones bancarias certificadas aún no aplicadas."""
+  neg_activo = negocio_id if negocio_id is not None else _resolver_negocio_id_activo(cursor)
+  cond_neg, params_neg = _condicion_negocio_sql(neg_activo)
+  cursor.execute(
+      f"""SELECT id, monto_bs FROM movimientos_banco
+          WHERE es_comision = 1 AND (aplicado_tesoreria = 0 OR aplicado_tesoreria IS NULL)
+            AND {cond_neg}""",
+      params_neg,
+  )
+  comisiones_pend = cursor.fetchall()
+  if not comisiones_pend:
+    return 0
+
+  asegurar_billeteras_negocio(cursor, neg_activo)
+  cursor.execute(
+      f"SELECT id, balance FROM wallets WHERE type = 'bank_ves' AND {cond_neg} LIMIT 1",
+      params_neg,
+  )
+  row_w = cursor.fetchone()
+  if not row_w:
+    return 0
+
+  w_id_ves = row_w[0]
+  bal_ves = float(row_w[1] or 0.0)
+  aplicadas = 0
+  ahora_iso = datetime.now().isoformat()
+  for com_row in comisiones_pend:
+    com_id = com_row[0]
+    m_com = float(com_row[1] or 0.0)
+    if bal_ves >= m_com and m_com > 0:
+      bal_ves = round(bal_ves - m_com, 2)
+      cursor.execute(
+          "UPDATE movimientos_banco SET aplicado_tesoreria = 1, conciliado = 1 WHERE id = ?",
+          (com_id,),
+      )
+      aplicadas += 1
+
+  if aplicadas > 0:
+    cursor.execute(
+        "UPDATE wallets SET balance = ?, updated_at = ? WHERE id = ?",
+        (bal_ves, ahora_iso, w_id_ves),
+    )
+  return aplicadas
+
+
 def purgar_movimientos_banco_duplicados() -> int:
-  """Elimina registros duplicados existentes en movimientos_banco conservando el id más antiguo (MIN(id))."""
+  """Elimina registros duplicados existentes en movimientos_banco conservando el registro conciliado o el id más antiguo."""
   inicializar_bd()
   conn = obtener_conexion_bd()
   cursor = conn.cursor()
   try:
-    # 1. Borra duplicados que compartan referencia válida, fecha y monto
+    # 1. Borra duplicados no conciliados que compartan negocio, banco, tipo, referencia válida, fecha y monto
     cursor.execute("""
         DELETE FROM movimientos_banco
-        WHERE id NOT IN (
-            SELECT MIN(id)
-            FROM movimientos_banco
-            WHERE COALESCE(referencia, '') NOT IN ('', '0', '000000000000000', '-', 'N/A')
-              AND TRIM(REPLACE(REPLACE(COALESCE(referencia, ''), '0', ''), '-', '')) != ''
-            GROUP BY referencia, monto_bs, fecha
-        )
-        AND COALESCE(referencia, '') NOT IN ('', '0', '000000000000000', '-', 'N/A')
-        AND TRIM(REPLACE(REPLACE(COALESCE(referencia, ''), '0', ''), '-', '')) != ''
+        WHERE COALESCE(conciliado, 0) = 0
+          AND id NOT IN (
+              SELECT COALESCE(
+                  MIN(CASE WHEN COALESCE(conciliado, 0) = 1 THEN id END),
+                  MIN(id)
+              )
+              FROM movimientos_banco
+              WHERE COALESCE(referencia, '') NOT IN ('', '0', '000000000000000', '-', 'N/A')
+                AND TRIM(REPLACE(REPLACE(COALESCE(referencia, ''), '0', ''), '-', '')) != ''
+              GROUP BY COALESCE(negocio_id, 1), COALESCE(banco, ''), COALESCE(tipo, ''), referencia, monto_bs, fecha
+          )
+          AND COALESCE(referencia, '') NOT IN ('', '0', '000000000000000', '-', 'N/A')
+          AND TRIM(REPLACE(REPLACE(COALESCE(referencia, ''), '0', ''), '-', '')) != ''
     """)
     eliminados_ref = cursor.rowcount
 
-    # 2. Borra duplicados de saldo o sin referencia que tengan misma fecha, monto y descripción
+    # 2. Borra duplicados de saldo o sin referencia no conciliados que tengan mismo negocio, banco, tipo, fecha, monto y descripción
     cursor.execute("""
         DELETE FROM movimientos_banco
-        WHERE id NOT IN (
-            SELECT MIN(id)
-            FROM movimientos_banco
-            WHERE COALESCE(referencia, '') IN ('', '0', '000000000000000', '-', 'N/A')
-               OR TRIM(REPLACE(REPLACE(COALESCE(referencia, ''), '0', ''), '-', '')) = ''
-            GROUP BY fecha, monto_bs, descripcion
-        )
-        AND (
-            COALESCE(referencia, '') IN ('', '0', '000000000000000', '-', 'N/A')
-            OR TRIM(REPLACE(REPLACE(COALESCE(referencia, ''), '0', ''), '-', '')) = ''
-        )
+        WHERE COALESCE(conciliado, 0) = 0
+          AND id NOT IN (
+              SELECT COALESCE(
+                  MIN(CASE WHEN COALESCE(conciliado, 0) = 1 THEN id END),
+                  MIN(id)
+              )
+              FROM movimientos_banco
+              WHERE COALESCE(referencia, '') IN ('', '0', '000000000000000', '-', 'N/A')
+                 OR TRIM(REPLACE(REPLACE(COALESCE(referencia, ''), '0', ''), '-', '')) = ''
+              GROUP BY COALESCE(negocio_id, 1), COALESCE(banco, ''), COALESCE(tipo, ''), fecha, monto_bs, descripcion
+          )
+          AND (
+              COALESCE(referencia, '') IN ('', '0', '000000000000000', '-', 'N/A')
+              OR TRIM(REPLACE(REPLACE(COALESCE(referencia, ''), '0', ''), '-', '')) = ''
+          )
     """)
     eliminados_desc = cursor.rowcount
 
@@ -930,7 +984,7 @@ def obtener_detalles_conciliacion_todos(banco_filtro: str = None, negocio_id: in
 
     query_conc = f"""
         SELECT t.id, t.fecha, t.referencia, t.referencia_sufijo, t.origen, t.monto_bs, t.banco,
-               t.categoria, t.descripcion, t.estado_conciliacion, t.fecha_conciliado,
+               t.tipo, t.categoria, t.descripcion, t.estado_conciliacion, t.fecha_conciliado,
                b.id as b_id, b.fecha as b_fecha, b.referencia as b_ref, b.banco as b_banco,
                b.descripcion as b_desc, b.monto_bs as b_monto
         FROM transacciones t
@@ -962,7 +1016,8 @@ def obtener_detalles_conciliacion_todos(banco_filtro: str = None, negocio_id: in
     cursor.execute(query_fx_conc, params_fx_conc)
     for r_fx in cursor.fetchall():
       d_fx = dict(r_fx)
-      op_lbl = "Venta Divisas FX" if d_fx.get("operation_type") == "SELL_USD" else "Compra Divisas FX"
+      es_compra_fx = str(d_fx.get("operation_type", "")).upper() == "BUY_USD"
+      op_lbl = "Compra Divisas FX" if es_compra_fx else "Venta Divisas FX"
       conciliados.append({
           "id": d_fx.get("fx_id"),
           "fecha": str(d_fx.get("created_at", ""))[:10] or d_fx.get("b_fecha", ""),
@@ -971,6 +1026,7 @@ def obtener_detalles_conciliacion_todos(banco_filtro: str = None, negocio_id: in
           "origen": op_lbl,
           "monto_bs": float(d_fx.get("ves_amount") or d_fx.get("b_monto") or 0.0),
           "banco": d_fx.get("b_banco", "Banco VES"),
+          "tipo": "Egreso" if es_compra_fx else "Ingreso",
           "categoria": "Tesorería FX",
           "descripcion": d_fx.get("notes") or op_lbl,
           "estado_conciliacion": "CONCILIADO",
@@ -999,7 +1055,9 @@ def obtener_detalles_conciliacion_todos(banco_filtro: str = None, negocio_id: in
 
     query_huerfanos = f"""
         SELECT * FROM movimientos_banco
-        WHERE (conciliado = 0 OR conciliado IS NULL) AND tipo = 'CREDITO' AND {cond_raw}
+        WHERE (conciliado = 0 OR conciliado IS NULL)
+          AND (es_comision = 0 OR es_comision IS NULL)
+          AND tipo = 'CREDITO' AND {cond_raw}
     """
     params_huerfanos = list(params_raw)
     if filtrar_banco:
@@ -1108,7 +1166,7 @@ def obtener_balance_bancario_y_comisiones(banco_filtro: str = None, negocio_id: 
     monto_no_acred, cant_no_acred = cursor.fetchone()
 
     # 7. Abonos sin soporte (Huérfanos)
-    query_huerfanos = f"SELECT COALESCE(SUM(monto_bs), 0.0), COUNT(*) FROM movimientos_banco WHERE (conciliado = 0 OR conciliado IS NULL) AND tipo = 'CREDITO' AND {cond_raw}"
+    query_huerfanos = f"SELECT COALESCE(SUM(monto_bs), 0.0), COUNT(*) FROM movimientos_banco WHERE (conciliado = 0 OR conciliado IS NULL) AND (es_comision = 0 OR es_comision IS NULL) AND tipo = 'CREDITO' AND {cond_raw}"
     params_huerfanos = list(params_raw)
     if filtrar_banco:
       query_huerfanos += " AND banco = ?"
@@ -1222,13 +1280,19 @@ def obtener_sesion_activa_db() -> dict | None:
 
 
 def eliminar_sesion_activa_db() -> bool:
-  """Elimina la sesión activa de la BD (Logout local)."""
+  """Elimina la sesión activa de la BD (Logout local) y limpia la caché en memoria."""
   inicializar_bd()
   conn = obtener_conexion_bd()
   cursor = conn.cursor()
   try:
     cursor.execute("DELETE FROM sesion_activa")
     conn.commit()
+    try:
+      from src.core.session import SessionManager
+      SessionManager._sesion_actual = None
+      SessionManager._cargado_desde_bd = False
+    except Exception:
+      pass
     return True
   except Exception as e:
     print(f"⚠️ Error al eliminar sesión activa: {e}")
@@ -1610,7 +1674,7 @@ def listar_empleados_negocio(negocio_id: int) -> list[dict]:
   try:
     cursor.execute(
         """
-        SELECT id, negocio_id, nombre, rol, activo, creado_en, ultimo_acceso
+        SELECT id, negocio_id, nombre, pin_hash, rol, activo, creado_en, ultimo_acceso
         FROM empleados
         WHERE negocio_id = ?
         ORDER BY activo DESC, nombre ASC
@@ -1623,6 +1687,18 @@ def listar_empleados_negocio(negocio_id: int) -> list[dict]:
     return []
   finally:
     conn.close()
+
+
+def _invalidar_cache_sesion_empleado(empleado_id: int):
+  """Sincroniza SessionManager en memoria si la sesión invalidada correspondía a este empleado."""
+  try:
+    from src.core.session import SessionManager
+    ses = SessionManager._sesion_actual
+    if isinstance(ses, dict) and ses.get("tipo_usuario") == "EMPLEADO" and ses.get("usuario_id") == empleado_id:
+      SessionManager._sesion_actual = None
+    SessionManager._cargado_desde_bd = False
+  except Exception:
+    pass
 
 
 def actualizar_estado_empleado_db(empleado_id: int, activo: bool) -> bool:
@@ -1641,6 +1717,8 @@ def actualizar_estado_empleado_db(empleado_id: int, activo: bool) -> bool:
           (empleado_id,),
       )
     conn.commit()
+    if not activo:
+      _invalidar_cache_sesion_empleado(empleado_id)
     return True
   except Exception as e:
     print(f"⚠️ Error al actualizar estado de empleado: {e}")
@@ -1660,6 +1738,7 @@ def eliminar_sesion_activa_de_empleado_db(empleado_id: int) -> bool:
         (empleado_id,),
     )
     conn.commit()
+    _invalidar_cache_sesion_empleado(empleado_id)
     return True
   except Exception as e:
     print(f"⚠️ Error al purgar sesión activa de empleado: {e}")
@@ -1680,6 +1759,7 @@ def eliminar_empleado_db(empleado_id: int) -> bool:
     )
     cursor.execute("DELETE FROM empleados WHERE id = ?", (empleado_id,))
     conn.commit()
+    _invalidar_cache_sesion_empleado(empleado_id)
     return True
   except Exception as e:
     print(f"⚠️ Error al eliminar empleado: {e}")
@@ -1698,7 +1778,9 @@ def obtener_resumen_turno_empleado(
   try:
     sql = """
         SELECT
-            COUNT(CASE WHEN tipo = 'Ingreso' THEN 1 END) as total_comprobantes,
+            COUNT(*) as total_comprobantes,
+            COUNT(CASE WHEN tipo = 'Ingreso' THEN 1 END) as cant_ingresos,
+            COUNT(CASE WHEN tipo = 'Egreso' THEN 1 END) as cant_egresos,
             COALESCE(SUM(CASE WHEN tipo = 'Ingreso' THEN monto_bs ELSE -monto_bs END), 0.0) as total_bs,
             COALESCE(SUM(CASE WHEN tipo = 'Ingreso' THEN monto_usd ELSE -monto_usd END), 0.0) as total_usd,
             COALESCE(SUM(CASE WHEN tipo = 'Ingreso' THEN monto_bs ELSE 0 END), 0.0) as total_ingresos_bs,
@@ -1706,7 +1788,7 @@ def obtener_resumen_turno_empleado(
             COALESCE(SUM(CASE WHEN tipo = 'Ingreso' THEN monto_usd ELSE 0 END), 0.0) as total_ingresos_usd,
             COALESCE(SUM(CASE WHEN tipo = 'Egreso' THEN monto_usd ELSE 0 END), 0.0) as total_egresos_usd
         FROM transacciones
-        WHERE creado_por_id = ? AND creado_por_rol = 'EMPLEADO'
+        WHERE creado_por_id = ? AND creado_por_rol IN ('EMPLEADO', 'OPERADOR')
     """
     params = [empleado_id]
     if negocio_id is not None:
@@ -1718,10 +1800,22 @@ def obtener_resumen_turno_empleado(
 
     cursor.execute(sql, params)
     row = cursor.fetchone()
-    return dict(row) if row else {"total_comprobantes": 0, "total_bs": 0.0, "total_usd": 0.0}
+    return dict(row) if row else {
+        "total_comprobantes": 0,
+        "cant_ingresos": 0,
+        "cant_egresos": 0,
+        "total_bs": 0.0,
+        "total_usd": 0.0,
+    }
   except Exception as e:
     print(f"⚠️ Error al consultar resumen de turno: {e}")
-    return {"total_comprobantes": 0, "total_bs": 0.0, "total_usd": 0.0}
+    return {
+        "total_comprobantes": 0,
+        "cant_ingresos": 0,
+        "cant_egresos": 0,
+        "total_bs": 0.0,
+        "total_usd": 0.0,
+    }
   finally:
     conn.close()
 
@@ -1736,7 +1830,7 @@ def obtener_transacciones_turno(
   try:
     sql = """
         SELECT * FROM transacciones
-        WHERE creado_por_id = ? AND creado_por_rol = 'EMPLEADO'
+        WHERE creado_por_id = ? AND creado_por_rol IN ('EMPLEADO', 'OPERADOR')
     """
     params = [empleado_id]
     if negocio_id is not None:
@@ -1776,6 +1870,8 @@ def sincronizar_transacciones_remotas_a_local(negocio_id: int, codigo_negocio: s
     insertadas = 0
     ajustes_billetera: list[tuple[str, float, str, str]] = []
 
+    cond_neg_sync, params_neg_sync = _condicion_negocio_sql(negocio_id)
+
     for t in remotas:
       ref = str(t.get("referencia", "")).strip()
       banco = str(t.get("banco", "Banco de Venezuela")).strip()
@@ -1783,8 +1879,8 @@ def sincronizar_transacciones_remotas_a_local(negocio_id: int, codigo_negocio: s
         continue
 
       cursor.execute(
-          "SELECT id FROM transacciones WHERE referencia = ? AND banco = ? AND (negocio_id = ? OR negocio_id IS NULL)",
-          (ref, banco, negocio_id),
+          f"SELECT id FROM transacciones WHERE referencia = ? AND banco = ? AND {cond_neg_sync}",
+          [ref, banco, *params_neg_sync],
       )
       if not cursor.fetchone():
         moneda_t = str(t.get("moneda", "USD")).upper()
@@ -1833,7 +1929,17 @@ def sincronizar_transacciones_remotas_a_local(negocio_id: int, codigo_negocio: s
         )
         insertadas += 1
 
-        m_op = float(t.get("monto_usd", 0.0)) if moneda_t == "USD" else float(t.get("monto_bs", 0.0))
+        m_bs_val = float(t.get("monto_bs", 0.0) or 0.0)
+        m_usd_val = float(t.get("monto_usd", 0.0) or 0.0)
+        if w_id in ("cash_usd", "digital_usd") or moneda_t in ("USD", "EUR"):
+          if moneda_t == "EUR" and m_bs_val > 0:
+            from src.utils.bcv_module import obtener_tasas_bcv_cache
+            t_usd_bcv, _ = obtener_tasas_bcv_cache()
+            m_op = round(m_bs_val / t_usd_bcv, 2) if t_usd_bcv > 0 else m_usd_val
+          else:
+            m_op = m_usd_val
+        else:
+          m_op = m_bs_val
         if m_op > 0:
           ajustes_billetera.append((w_id, m_op, tipo_flujo, ref))
 

@@ -70,6 +70,7 @@ class TestAudit7Fixes(unittest.TestCase):
         c.execute("PRAGMA foreign_keys = ON")
         conn.commit()
         conn.close()
+        SessionManager.cerrar_sesion()
 
     def tearDown(self):
         self.p1.stop()
@@ -430,6 +431,272 @@ class TestAudit7Fixes(unittest.TestCase):
         self.assertTrue(
             any("EXPORTAR FILTRADOS A EXCEL (1)" in t for t in textos_actualizados),
             f"El botón de Excel debe indicar 1 registro filtrado. Textos: {textos_actualizados}",
+        )
+
+    def test_10_multi_device_operator_sync_and_shift_summary(self):
+        """Verifica sincronización nube -> local de operadores vinculados desde otro teléfono y resumen de turno con egresos."""
+        from unittest.mock import patch
+        from src.services.employee_service import (
+            sincronizar_empleados_remotos_a_local,
+            listar_empleados,
+        )
+        from src.database.database import obtener_resumen_turno_empleado
+
+        neg_id = crear_negocio_db("Comercio Multi-Teléfonos", "J-50607080-1", "ADIA-SYNC")
+
+        # Simular que en Supabase existe un operador 'Carlos Teléfono' vinculado desde otro dispositivo
+        empleados_nube_mock = [
+            {
+                "nombre_empleado": "Carlos Teléfono",
+                "pin_hash": "hash_remoto_123",
+                "rol": "OPERADOR",
+                "activo": True,
+            }
+        ]
+        with patch("src.services.employee_service.cloud_sync") as mock_cloud:
+            mock_cloud.esta_configurado.return_value = True
+            mock_cloud.obtener_empleados_cloud.return_value = empleados_nube_mock
+
+            descargados = sincronizar_empleados_remotos_a_local(neg_id, "ADIA-SYNC")
+            self.assertEqual(descargados, 1)
+
+        lista_local = listar_empleados(neg_id)
+        self.assertEqual(len(lista_local), 1)
+        self.assertEqual(lista_local[0]["nombre"], "Carlos Teléfono")
+        emp_id = lista_local[0]["id"]
+
+        # Registrar 2 cobros (Ingreso) y 1 salida (Egreso) en el turno del empleado
+        guardar_transaccion({
+            "fecha": "2026-11-14",
+            "referencia": "TURNO-ING-1",
+            "monto_bs": 1000.0,
+            "monto_usd": 20.0,
+            "moneda": "VES",
+            "banco": "Banco de Venezuela",
+            "tipo": "Ingreso",
+            "negocio_id": neg_id,
+            "creado_por_id": emp_id,
+            "creado_por_rol": "OPERADOR",
+        })
+        guardar_transaccion({
+            "fecha": "2026-11-14",
+            "referencia": "TURNO-EGR-1",
+            "monto_bs": 200.0,
+            "monto_usd": 4.0,
+            "moneda": "VES",
+            "banco": "Banco de Venezuela",
+            "tipo": "Egreso",
+            "negocio_id": neg_id,
+            "creado_por_id": emp_id,
+            "creado_por_rol": "OPERADOR",
+        })
+
+        resumen = obtener_resumen_turno_empleado(emp_id, fecha="2026-11-14", negocio_id=neg_id)
+        self.assertEqual(resumen["total_comprobantes"], 2)
+        self.assertEqual(resumen["cant_ingresos"], 1)
+        self.assertEqual(resumen["cant_egresos"], 1)
+        self.assertAlmostEqual(resumen["total_bs"], 800.0, places=2)
+        self.assertAlmostEqual(resumen["total_usd"], 16.0, places=2)
+
+    def test_11_security_and_business_logic_hardening(self):
+        """Verifica sanitización PostgREST, bloqueo contra bypass de App Lock Admin y sync remoto en EUR."""
+        from src.services.cloud_sync_service import _sanitizar_param_postgrest
+        from src.services.auth_service import validar_pin_desbloqueo
+        from src.database.database import purgar_movimientos_banco_duplicados
+
+        # 1. Sanitización de parámetros PostgREST
+        sanitizado = _sanitizar_param_postgrest("Pedro,()%*&activo=eq.true")
+        self.assertNotIn(",", sanitizado)
+        self.assertNotIn("(", sanitizado)
+        self.assertNotIn("*", sanitizado)
+        self.assertIn("%26", sanitizado)
+
+        # 2. Prevención de bypass en App Lock para Admin sin PIN configurado
+        neg_id = crear_negocio_db("Empresa Segura", "J-70809010-2", "ADIA-SAFE")
+        SessionManager.guardar_sesion({
+            "token_sesion": "tok-sec-11",
+            "tipo_usuario": "ADMIN",
+            "usuario_id": 1,
+            "negocio_id": neg_id,
+            "nombre_usuario": "Admin Seguro",
+            "email_o_alias": "sec@adia.com",
+            "codigo_negocio": "ADIA-SAFE",
+            "nombre_negocio": "Empresa Segura",
+            "rol": "ADMIN",
+        })
+        conn = obtener_conexion_bd()
+        conn.execute("DELETE FROM configuracion WHERE clave LIKE 'app_lock%'")
+        conn.commit()
+        conn.close()
+
+        ok_unlock, _ = validar_pin_desbloqueo("9999")
+        self.assertFalse(ok_unlock, "No debe permitir desbloquear ni registrar un PIN arbitrario si no había PIN configurado.")
+
+        # 3. Sincronización remota de cobro en EUR hacia cash_usd convierte a USD equivalente (no deposita Bs.)
+        remotas_eur = [
+            {
+                "fecha": "2026-11-14",
+                "referencia": "EUR-REMOTO-01",
+                "origen": "Cliente Euro",
+                "monto_bs": 5650.0,
+                "monto_usd": 92.32,  # 92.32 EUR
+                "moneda": "EUR",
+                "banco": "Caja Efectivo USD",
+                "tipo": "Ingreso",
+                "tipo_cobro": "cash_usd",
+                "wallet_id": "cash_usd",
+            }
+        ]
+        with patch("src.services.cloud_sync_service.obtener_transacciones_cloud", return_value=remotas_eur), \
+             patch("src.utils.bcv_module.obtener_tasas_bcv_cache", return_value=(56.50, 61.20)):
+            ins = sincronizar_transacciones_remotas_a_local(neg_id, "ADIA-SAFE")
+            self.assertEqual(ins, 1)
+
+        w_cash = get_wallet_by_id("cash_usd", negocio_id=neg_id)
+        # 5650 Bs / 56.50 (tasa USD) = 100.00 USD (y no 5650.00 USD)
+        self.assertAlmostEqual(w_cash["balance"], 100.0, places=2)
+
+    def test_12_third_audit_idor_and_multitenant_transactions(self):
+        """Verifica aislamiento multi-tenant de transacciones, protección IDOR en empleados e importación de validate_funds."""
+        from src.database.database import obtener_todas_las_transacciones, crear_empleado_db
+        from src.services.employee_service import toggle_estado_empleado, eliminar_empleado
+        import src.views.form_view as fv
+
+        # 1. Verificar que validate_funds está importado en form_view (previene NameError en Egreso)
+        self.assertTrue(hasattr(fv, "validate_funds"), "form_view debe importar validate_funds")
+
+        # 2. Aislamiento estricto de transacciones entre Negocio 1 (incluyendo NULL legacy) y Negocio 2
+        neg1 = crear_negocio_db("Negocio Base", "J-10101010-1", "ADIA-NB01")
+        neg2 = crear_negocio_db("Negocio Aislado", "J-20202020-2", "ADIA-NA02")
+
+        guardar_transaccion({
+            "fecha": "2026-11-14",
+            "referencia": "TX-NEG1-ONLY",
+            "monto_bs": 500.0,
+            "monto_usd": 10.0,
+            "moneda": "VES",
+            "banco": "Banco de Venezuela",
+            "tipo": "Ingreso",
+            "negocio_id": neg1,
+        })
+        # El Negocio 2 NO debe ver las transacciones del Negocio 1
+        txs_neg2 = obtener_todas_las_transacciones(negocio_id=neg2)
+        self.assertEqual(len(txs_neg2), 0, "Negocio 2 no debe ver transacciones del Negocio 1 ni NULL legacy")
+
+        # El Negocio 2 debe poder usar la misma referencia bancaria sin colisionar con el Negocio 1
+        ok_same_ref = guardar_transaccion({
+            "fecha": "2026-11-14",
+            "referencia": "TX-NEG1-ONLY",
+            "monto_bs": 900.0,
+            "monto_usd": 18.0,
+            "moneda": "VES",
+            "banco": "Banesco",
+            "tipo": "Ingreso",
+            "negocio_id": neg2,
+        })
+        self.assertTrue(ok_same_ref, "Negocio 2 debe poder registrar una referencia ya usada en Negocio 1")
+
+        # 3. Protección IDOR: Admin del Negocio 2 no puede suspender ni eliminar un operador del Negocio 1
+        emp_neg1 = crear_empleado_db(neg1, "Operador Neg1", "hash_op1")
+        SessionManager.guardar_sesion({
+            "token_sesion": "tok-admin-neg2",
+            "tipo_usuario": "ADMIN",
+            "usuario_id": 2,
+            "negocio_id": neg2,
+            "nombre_usuario": "Admin Neg2",
+            "email_o_alias": "admin2@adia.com",
+            "codigo_negocio": "ADIA-NA02",
+            "nombre_negocio": "Negocio Aislado",
+            "rol": "ADMIN",
+        })
+
+        ok_toggle, msg_toggle = toggle_estado_empleado(emp_neg1, False)
+        self.assertFalse(ok_toggle, "IDOR: Admin de Negocio 2 no debe poder suspender operador de Negocio 1")
+        self.assertIn("otra empresa", msg_toggle)
+
+        ok_del, msg_del = eliminar_empleado(emp_neg1)
+        self.assertFalse(ok_del, "IDOR: Admin de Negocio 2 no debe poder eliminar operador de Negocio 1")
+        self.assertIn("otra empresa", msg_del)
+
+    def test_13_fourth_audit_reconciliation_types_idor_and_session_cache(self):
+        """Verifica tipo Egreso en conciliados, protección IDOR en reintento de matching y limpieza de caché SessionManager."""
+        from src.services.reconciliation_engine import reintentar_matching_individual
+        from src.database.database import (
+            crear_empleado_db,
+            eliminar_sesion_activa_de_empleado_db,
+            listar_empleados_negocio,
+            obtener_todas_las_transacciones,
+        )
+
+        neg1 = crear_negocio_db("Empresa Uno", "J-11122233-1", "ADIA-EU01")
+        neg2 = crear_negocio_db("Empresa Dos", "J-44455566-2", "ADIA-ED02")
+
+        # 1. Registrar Egreso comercial y Compra FX (BUY_USD) en Negocio 1 y conciliarlos
+        deposit_funds("bank_ves", 10000.0, negocio_id=neg1)
+        guardar_transaccion({
+            "fecha": "2026-11-14",
+            "referencia": "EGR-CONC-99",
+            "monto_bs": 1500.0,
+            "monto_usd": 25.0,
+            "moneda": "VES",
+            "banco": "Banco de Venezuela",
+            "tipo": "Egreso",
+            "negocio_id": neg1,
+        })
+        register_fx_transaction(
+            "BUY_USD", 50.0, 56.0, "bank_ves", "cash_usd",
+            reference_pago_movil="FX-BUY-88", negocio_id=neg1,
+        )
+        insertar_movimientos_banco_lote([
+            {
+                "fecha": "2026-11-14",
+                "referencia": "EGR-CONC-99",
+                "monto_bs": 1500.0,
+                "banco": "Banco de Venezuela",
+                "tipo": "DEBITO",
+                "descripcion": "Pago Proveedor",
+            },
+            {
+                "fecha": "2026-11-14",
+                "referencia": "FX-BUY-88",
+                "monto_bs": 2800.0,
+                "banco": "Banco de Venezuela",
+                "tipo": "DEBITO",
+                "descripcion": "Compra Divisas",
+            },
+        ], negocio_id=neg1)
+
+        ejecutar_conciliacion_completa(negocio_id=neg1)
+        detalles = obtener_detalles_conciliacion_todos(negocio_id=neg1)
+        conciliados = detalles["conciliados"]
+        self.assertEqual(len(conciliados), 2)
+        for item_c in conciliados:
+            self.assertEqual(item_c.get("tipo"), "Egreso", f"Tanto el egreso como BUY_USD deben tener tipo='Egreso': {item_c}")
+
+        # 2. Protección IDOR en reintentar_matching_individual: Negocio 2 no puede alterar transacción de Negocio 1
+        tx_neg1_id = obtener_todas_las_transacciones(negocio_id=neg1)[0]["id"]
+        ok_retry, msg_retry, _ = reintentar_matching_individual(tx_neg1_id, "999999", negocio_id=neg2)
+        self.assertFalse(ok_retry)
+        self.assertIn("otra empresa", msg_retry)
+
+        # 3. Invalidación de caché en memoria de SessionManager al purgar sesión de empleado en BD
+        emp_id = crear_empleado_db(neg1, "Cajero Turno", "hash_pin_cajero")
+        emps_lista = listar_empleados_negocio(neg1)
+        self.assertIn("pin_hash", emps_lista[0], "listar_empleados_negocio debe incluir pin_hash para evitar N+1")
+
+        SessionManager.guardar_sesion({
+            "token_sesion": "tok-emp-cache",
+            "tipo_usuario": "EMPLEADO",
+            "usuario_id": emp_id,
+            "negocio_id": neg1,
+            "nombre_usuario": "Cajero Turno",
+            "rol": "EMPLEADO",
+        })
+        self.assertIsNotNone(SessionManager.obtener_sesion())
+        eliminar_sesion_activa_de_empleado_db(emp_id)
+        self.assertIsNone(
+            SessionManager.obtener_sesion(),
+            "SessionManager debe limpiar su caché en memoria al eliminar la sesión del empleado en BD",
         )
 
 

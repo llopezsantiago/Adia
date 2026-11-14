@@ -6,6 +6,7 @@ import sqlite3
 from src.database.database import (
     _condicion_negocio_sql,
     _resolver_negocio_id_activo,
+    aplicar_comisiones_bancarias_pendientes,
     asegurar_billeteras_negocio,
     extraer_sufijo_referencia,
     inicializar_bd,
@@ -266,35 +267,7 @@ def ejecutar_conciliacion_completa(banco_filtro: str = None, negocio_id: int | N
       )
 
     # Sincronizar comisiones bancarias pendientes con la billetera bank_ves
-    cursor.execute(
-        f"""SELECT id, monto_bs FROM movimientos_banco
-            WHERE es_comision = 1 AND (aplicado_tesoreria = 0 OR aplicado_tesoreria IS NULL)
-              AND {cond_neg}""",
-        params_neg,
-    )
-    comisiones_pend = cursor.fetchall()
-    if comisiones_pend:
-      asegurar_billeteras_negocio(cursor, negocio_id)
-      cursor.execute(
-          f"SELECT id, balance FROM wallets WHERE type = 'bank_ves' AND {cond_neg} LIMIT 1",
-          params_neg,
-      )
-      row_w = cursor.fetchone()
-      if row_w:
-        w_id_ves = row_w["id"]
-        bal_ves = float(row_w["balance"] or 0.0)
-        for com_row in comisiones_pend:
-          m_com = float(com_row["monto_bs"] or 0.0)
-          if bal_ves >= m_com and m_com > 0:
-            bal_ves = round(bal_ves - m_com, 2)
-            cursor.execute(
-                "UPDATE movimientos_banco SET aplicado_tesoreria = 1, conciliado = 1 WHERE id = ?",
-                (com_row["id"],),
-            )
-        cursor.execute(
-            "UPDATE wallets SET balance = ?, updated_at = ? WHERE id = ?",
-            (bal_ves, ahora_iso, w_id_ves),
-        )
+    aplicar_comisiones_bancarias_pendientes(cursor, negocio_id)
 
     # Actualizar no acreditados
     for t in transacciones:
@@ -319,7 +292,9 @@ def ejecutar_conciliacion_completa(banco_filtro: str = None, negocio_id: int | N
 
     cursor.execute(
         f"""SELECT COUNT(*) FROM movimientos_banco
-            WHERE (conciliado = 0 OR conciliado IS NULL) AND tipo = 'CREDITO'
+            WHERE (conciliado = 0 OR conciliado IS NULL)
+              AND (es_comision = 0 OR es_comision IS NULL)
+              AND tipo = 'CREDITO'
               AND {cond_neg}""",
         params_neg,
     )
@@ -342,7 +317,7 @@ def ejecutar_conciliacion_completa(banco_filtro: str = None, negocio_id: int | N
 
 
 def reintentar_matching_individual(
-    transaccion_id: int, nueva_referencia: str
+    transaccion_id: int, nueva_referencia: str, negocio_id: int | None = None
 ) -> tuple[bool, str, dict | None]:
   """Reintenta el emparejamiento de una transacción individual contra movimientos bancarios huérfanos."""
   ref_limpia = str(nueva_referencia or "").strip()
@@ -355,25 +330,35 @@ def reintentar_matching_individual(
   cursor = conn.cursor()
 
   try:
-    cursor.execute(
-        "UPDATE transacciones SET referencia = ?, referencia_sufijo = ? WHERE"
-        " id = ?",
-        (ref_limpia, sufijo, transaccion_id),
-    )
     cursor.execute("SELECT * FROM transacciones WHERE id = ?", (transaccion_id,))
     fila_t = cursor.fetchone()
     if not fila_t:
       return False, "Transacción no encontrada.", None
 
     t = dict(fila_t)
+    from src.core.session import SessionManager
+    neg_activo = negocio_id if negocio_id is not None else (SessionManager.obtener_negocio_id() or _resolver_negocio_id_activo(cursor))
+    t_neg_id = t.get("negocio_id")
+    if neg_activo and t_neg_id is not None and int(t_neg_id) != int(neg_activo):
+      return False, "⚠️ No tienes permisos para modificar un comprobante de otra empresa.", None
+    if neg_activo and int(neg_activo) > 1 and t_neg_id is None:
+      return False, "⚠️ No tienes permisos para modificar un comprobante de otra empresa.", None
+
+    cursor.execute(
+        "UPDATE transacciones SET referencia = ?, referencia_sufijo = ? WHERE id = ?",
+        (ref_limpia, sufijo, transaccion_id),
+    )
+    t["referencia"] = ref_limpia
+    t["referencia_sufijo"] = sufijo
+
     t_monto = round(limpiar_monto(t.get("monto_bs", 0)), 2)
-    t_neg_id = t.get("negocio_id") or _resolver_negocio_id_activo(cursor)
-    cond_neg, params_neg = _condicion_negocio_sql(t_neg_id)
+    cond_neg, params_neg = _condicion_negocio_sql(t_neg_id or neg_activo)
     tipo_b_esperado = "DEBITO" if str(t.get("tipo", "Ingreso")) == "Egreso" else "CREDITO"
 
     cursor.execute(
         f"""SELECT * FROM movimientos_banco
             WHERE (conciliado = 0 OR conciliado IS NULL)
+              AND (es_comision = 0 OR es_comision IS NULL)
               AND tipo = ?
               AND {cond_neg}""",
         [tipo_b_esperado, *params_neg],

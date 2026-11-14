@@ -4,8 +4,12 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-SUPABASE_URL = "https://fangonakxtwmjozcfrhp.supabase.co"
-SUPABASE_ANON_KEY = "sb_publishable_7KdInWRzZ1oYu7Eyu9vJJw_HhOW35vD"
+SUPABASE_URL = os.getenv(
+    "ADIA_SUPABASE_URL", "https://fangonakxtwmjozcfrhp.supabase.co"
+).strip()
+SUPABASE_ANON_KEY = os.getenv(
+    "ADIA_SUPABASE_ANON_KEY", "sb_publishable_7KdInWRzZ1oYu7Eyu9vJJw_HhOW35vD"
+).strip()
 
 # Caché en memoria de la URL del túnel para evitar saturar Supabase con miles de peticiones idénticas
 _cache_url = {
@@ -267,21 +271,28 @@ def enviar_comprobante_remoto(image_path: str) -> dict:
     }
 
   try:
-    # Sanitizar el nombre del archivo para no enviar rutas del SO cliente
     nombre_archivo = os.path.basename(image_path) or "comprobante.jpg"
     if not any(nombre_archivo.lower().endswith(ext) for ext in [".jpg", ".jpeg", ".png"]):
       nombre_archivo = f"{nombre_archivo}.jpg"
 
     with open(image_path, "rb") as f:
-      files = {"file": (nombre_archivo, f, "image/jpeg")}
-      response = _session.post(url_base, files=files, timeout=30)
+      img_bytes = f.read()
 
-      if response.status_code == 200:
-        return response.json()
-      else:
-        # Si el túnel devolvió 404 o 502, invalidar caché para forzar refresco en el siguiente intento
-        if response.status_code in [404, 502, 503]:
+    for intento_envio in range(2):
+      try:
+        files = {"file": (nombre_archivo, img_bytes, "image/jpeg")}
+        response = _session.post(url_base, files=files, timeout=(4.0, 18.0))
+
+        if response.status_code == 200:
+          return response.json()
+
+        if response.status_code in [404, 502, 503, 504, 530]:
           _cache_url["url"] = None
+          if intento_envio == 0:
+            nueva_url = obtener_url_servidor(forzar_refresco=True, max_intentos=1)
+            if nueva_url and nueva_url != url_base:
+              url_base = nueva_url
+              continue
 
         msg_detalle = ""
         try:
@@ -297,17 +308,24 @@ def enviar_comprobante_remoto(image_path: str) -> dict:
             "exito": False,
             "error": f"Error del servidor HTTP {response.status_code}{msg_detalle}",
         }
-  except requests.exceptions.Timeout:
-    return {
-        "exito": False,
-        "error": "Tiempo de espera agotado procesando el comprobante en el servidor.",
-    }
-  except requests.exceptions.ConnectionError:
-    # En caso de error de conexión, invalidar caché para obligar a consultar la nueva URL
-    _cache_url["url"] = None
-    return {
-        "exito": False,
-        "error": "No se pudo conectar con el túnel Cloudflare del servidor.",
-    }
+      except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as exc_net:
+        _cache_url["url"] = None
+        if intento_envio == 0:
+          nueva_url = obtener_url_servidor(forzar_refresco=True, max_intentos=1)
+          if nueva_url and nueva_url != url_base:
+            url_base = nueva_url
+            continue
+        if isinstance(exc_net, requests.exceptions.Timeout):
+          return {
+              "exito": False,
+              "error": (
+                  "Tiempo de espera agotado al contactar el servidor OCR. "
+                  "Verifique que el servidor OCR y el túnel Cloudflare estén encendidos."
+              ),
+          }
+        return {
+            "exito": False,
+            "error": "No se pudo conectar con el túnel Cloudflare del servidor OCR.",
+        }
   except Exception as e:
     return {"exito": False, "error": f"Fallo al enviar comprobante: {str(e)}"}

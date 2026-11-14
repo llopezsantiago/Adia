@@ -1,12 +1,10 @@
 # src/utils/bcv_module.py
 from datetime import datetime
 import re
+import warnings
 import requests
 import urllib3
 from src.database.database import guardar_configuracion, obtener_configuracion
-
-# Suprimir advertencias de SSL al consultar el portal del BCV
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 _cache_tasa_bcv = {
     "tasa_usd": 0.0,
@@ -65,7 +63,13 @@ def actualizar_tasas_bcv_red() -> tuple[float, float]:
         )
     }
 
-    response = requests.get(url, headers=headers, timeout=4, verify=False)
+    try:
+      response = requests.get(url, headers=headers, timeout=4, verify=True)
+    except requests.exceptions.SSLError:
+      # Fallback localizado únicamente para el portal oficial del BCV cuando su cadena de certificados raíz falla
+      with warnings.catch_warnings():
+        warnings.simplefilter("ignore", urllib3.exceptions.InsecureRequestWarning)
+        response = requests.get(url, headers=headers, timeout=4, verify=False)
     html_content = response.text
 
     # Buscar Dólar (USD)

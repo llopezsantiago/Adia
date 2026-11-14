@@ -9,18 +9,20 @@ Permite al Dueño de Negocio (Admin):
 5. Eliminar operadores o agregarlos manualmente con PIN.
 """
 
+import asyncio
 import flet as ft
 from src.core.session import SessionManager
 from src.services.employee_service import (
     obtener_info_negocio,
     regenerar_codigo_vinculacion,
     listar_empleados,
+    sincronizar_empleados_remotos_a_local,
     crear_empleado_manual,
     toggle_estado_empleado,
     eliminar_empleado,
 )
 import src.services.cloud_sync_service as cloud_sync
-from src.utils.feedback import mostrar_snackbar, cerrar_dialogo
+from src.utils.feedback import abrir_dialogo, mostrar_snackbar, cerrar_dialogo
 from src.theme.colors import (
     COLOR_BG,
     COLOR_SURFACE,
@@ -41,13 +43,6 @@ def crear_vista_gestion_personal(page: ft.Page, on_volver=None):
     negocio_id = sesion.get("negocio_id", 1)
     info_neg = obtener_info_negocio(negocio_id) or {}
     codigo_actual = info_neg.get("codigo_vinculacion") or sesion.get("codigo_negocio", "ADIA-XXXX")
-
-    # Asegurar publicación del código en la nube para sincronización multi-dispositivo
-    if info_neg and info_neg.get("codigo_vinculacion"):
-        try:
-            cloud_sync.sincronizar_negocio_cloud(info_neg)
-        except Exception:
-            pass
 
     # Controles visuales del Código
     txt_codigo_display = ft.Text(
@@ -71,14 +66,6 @@ def crear_vista_gestion_personal(page: ft.Page, on_volver=None):
             if ok:
                 txt_codigo_display.value = nuevo_c
                 txt_codigo_display.update()
-                try:
-                    cloud_sync.sincronizar_negocio_cloud({
-                        "codigo_vinculacion": nuevo_c,
-                        "nombre_comercio": info_neg.get("nombre_comercio", "Negocio"),
-                        "rif": info_neg.get("rif", ""),
-                    })
-                except Exception:
-                    pass
                 mostrar_snackbar(page, f"✅ Nuevo Código generado: {nuevo_c}", es_exito=True)
             else:
                 mostrar_snackbar(page, nuevo_c, es_exito=False)
@@ -105,10 +92,7 @@ def crear_vista_gestion_personal(page: ft.Page, on_volver=None):
                 ),
             ],
         )
-        if hasattr(page, "show_dialog"):
-            page.show_dialog(modal_confirm)
-        else:
-            page.open(modal_confirm)
+        abrir_dialogo(page, modal_confirm)
 
     def modal_agregar_operador(e):
         input_nombre = ft.TextField(
@@ -161,10 +145,7 @@ def crear_vista_gestion_personal(page: ft.Page, on_volver=None):
                 ),
             ],
         )
-        if hasattr(page, "show_dialog"):
-            page.show_dialog(modal_op)
-        else:
-            page.open(modal_op)
+        abrir_dialogo(page, modal_op)
 
     def confirmar_eliminar_operador(emp_id: int, nombre_emp: str):
         def ejecutar_eliminacion(ev):
@@ -194,10 +175,7 @@ def crear_vista_gestion_personal(page: ft.Page, on_volver=None):
                 ),
             ],
         )
-        if hasattr(page, "show_dialog"):
-            page.show_dialog(modal_del)
-        else:
-            page.open(modal_del)
+        abrir_dialogo(page, modal_del)
 
     def alternar_estado(emp_id: int, activo_actual: bool):
         ok, msg = toggle_estado_empleado(emp_id, activo_actual)
@@ -251,9 +229,11 @@ def crear_vista_gestion_personal(page: ft.Page, on_volver=None):
                     content=ft.Row(
                         alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                         vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        spacing=8,
                         controls=[
                             ft.Row(
                                 spacing=12,
+                                expand=True,
                                 controls=[
                                     ft.Container(
                                         width=38,
@@ -269,6 +249,7 @@ def crear_vista_gestion_personal(page: ft.Page, on_volver=None):
                                     ),
                                     ft.Column(
                                         spacing=2,
+                                        expand=True,
                                         controls=[
                                             ft.Text(nombre, size=13, weight=ft.FontWeight.W_600, color=ft.Colors.WHITE),
                                             ft.Container(
@@ -407,8 +388,47 @@ def crear_vista_gestion_personal(page: ft.Page, on_volver=None):
         ],
     )
 
-    # Cargar lista inicial
+    # Cargar lista inicial local (0 ms)
     cargar_operadores()
+
+    async def sincronizar_operadores_manual(e=None):
+        btn_sync_ops.icon = ft.Icons.HOURGLASS_EMPTY
+        try:
+            btn_sync_ops.update()
+        except Exception:
+            pass
+        try:
+            if info_neg and info_neg.get("codigo_vinculacion"):
+                await asyncio.to_thread(cloud_sync.sincronizar_negocio_cloud, info_neg)
+            nuevos = await asyncio.to_thread(
+                sincronizar_empleados_remotos_a_local, negocio_id, txt_codigo_display.value
+            )
+            cargar_operadores()
+            if e is not None:
+                if nuevos > 0:
+                    mostrar_snackbar(page, f"✅ Se sincronizaron {nuevos} operador(es) desde la nube.", es_exito=True)
+                else:
+                    mostrar_snackbar(page, "✓ Lista de operadores sincronizada.", es_exito=True)
+        except Exception as err_s:
+            if e is not None:
+                mostrar_snackbar(page, f"Aviso al sincronizar: {err_s}", es_exito=False)
+        finally:
+            btn_sync_ops.icon = ft.Icons.REFRESH_ROUNDED
+            try:
+                btn_sync_ops.update()
+            except Exception:
+                pass
+
+    btn_sync_ops = ft.IconButton(
+        icon=ft.Icons.REFRESH_ROUNDED,
+        icon_size=18,
+        icon_color=COLOR_ACCENT,
+        tooltip="Sincronizar operadores vinculados en la nube",
+        on_click=sincronizar_operadores_manual,
+    )
+
+    if page and hasattr(page, "run_task"):
+        page.run_task(sincronizar_operadores_manual)
 
     return ft.Container(
         expand=True,
@@ -424,11 +444,18 @@ def crear_vista_gestion_personal(page: ft.Page, on_volver=None):
                     alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
                     controls=[
-                        ft.Text(
-                            "OPERADORES VINCULADOS",
-                            size=12,
-                            weight=ft.FontWeight.BOLD,
-                            color=COLOR_TEXT_MUTED,
+                        ft.Row(
+                            spacing=4,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            controls=[
+                                ft.Text(
+                                    "OPERADORES VINCULADOS",
+                                    size=12,
+                                    weight=ft.FontWeight.BOLD,
+                                    color=COLOR_TEXT_MUTED,
+                                ),
+                                btn_sync_ops,
+                            ],
                         ),
                         ft.TextButton(
                             "+ Agregar Operador",

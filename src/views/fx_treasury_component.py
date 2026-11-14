@@ -5,9 +5,11 @@ Permite consultar balances consolidados de cuentas (USD Efectivo, Zelle y Banco 
 ejecutar operaciones de compra/venta de divisas de forma atómica y auditar el historial reciente.
 """
 
+import asyncio
 from datetime import datetime
 import flet as ft
 from src.database.database import limpiar_monto
+from src.services.reconciliation_engine import ejecutar_conciliacion_completa
 from src.services.treasury_service import (
     get_wallets_summary,
     validate_funds,
@@ -510,7 +512,7 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
     # ==========================================
     # 4. EJECUTAR REGISTRO DE TRANSACCIÓN FX
     # ==========================================
-    def ejecutar_operacion_fx(e):
+    async def ejecutar_operacion_fx(e):
         op_tipo = estado_fx["tipo_operacion"]
         usd_wid = dropdown_usd_wallet.value or "cash_usd"
         monto_usd_val = limpiar_monto(txt_monto_usd.value)
@@ -537,7 +539,14 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
             tgt_id = "bank_ves"
 
         try:
-            res = register_fx_transaction(
+            btn_confirmar_fx.disabled = True
+            try:
+                btn_confirmar_fx.update()
+            except Exception:
+                pass
+
+            await asyncio.to_thread(
+                register_fx_transaction,
                 operation_type=op_tipo,
                 usd_amount=monto_usd_val,
                 exchange_rate=tasa_val,
@@ -546,6 +555,12 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
                 notes=notas,
                 reference_pago_movil=ref_pm,
             )
+
+            if ref_pm:
+                try:
+                    await asyncio.to_thread(ejecutar_conciliacion_completa)
+                except Exception:
+                    pass
 
             # Refrescar balances y lista
             refrescar_tarjetas_saldos()
@@ -585,6 +600,12 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
             mostrar_snackbar(page, f"⚠️ {ex_fondos}", es_exito=False)
         except Exception as ex_gen:
             mostrar_snackbar(page, f"Error al procesar operación: {ex_gen}", es_exito=False)
+        finally:
+            btn_confirmar_fx.disabled = False
+            try:
+                btn_confirmar_fx.update()
+            except Exception:
+                pass
 
     btn_confirmar_fx.on_click = ejecutar_operacion_fx
 

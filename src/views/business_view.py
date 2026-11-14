@@ -9,6 +9,7 @@ Estructura modular con pestañas internas:
 
 import asyncio
 from datetime import datetime
+import threading
 import flet as ft
 from src.core.session import SessionManager
 from src.services.auth_service import cambiar_password_dueno, cerrar_sesion_activa
@@ -24,7 +25,7 @@ from src.api.config_remoto import (
     diagnosticar_enlace_remoto,
     obtener_url_en_cache,
 )
-from src.utils.feedback import mostrar_snackbar, cerrar_dialogo
+from src.utils.feedback import abrir_dialogo, mostrar_snackbar, cerrar_dialogo
 from src.utils.excel_exporter import generar_reporte_excel
 from src.views.fx_treasury_component import crear_componente_tesoreria_fx
 from src.views.reconciliation_view import crear_vista_conciliacion
@@ -124,15 +125,17 @@ def crear_vista_negocio(
             estado_empresa["rif"] = nuevo_r
 
             if codigo_vinculacion:
-                try:
-                    import src.services.cloud_sync_service as cloud_sync
-                    cloud_sync.sincronizar_negocio_cloud({
-                        "codigo_vinculacion": codigo_vinculacion,
-                        "nombre_comercio": nuevo_n,
-                        "rif": nuevo_r,
-                    })
-                except Exception:
-                    pass
+                def _sync_neg():
+                    try:
+                        import src.services.cloud_sync_service as cloud_sync
+                        cloud_sync.sincronizar_negocio_cloud({
+                            "codigo_vinculacion": codigo_vinculacion,
+                            "nombre_comercio": nuevo_n,
+                            "rif": nuevo_r,
+                        })
+                    except Exception:
+                        pass
+                threading.Thread(target=_sync_neg, daemon=True).start()
 
             txt_nombre_empresa.value = nuevo_n
             txt_rif_empresa.value = f"RIF: {nuevo_r}\nAdmin: {nombre_admin}"
@@ -157,10 +160,7 @@ def crear_vista_negocio(
                 ),
             ],
         )
-        if hasattr(page, "show_dialog"):
-            page.show_dialog(modal_empresa)
-        else:
-            page.open(modal_empresa)
+        abrir_dialogo(page, modal_empresa)
 
     def modal_cambio_clave(e):
         txt_old = ft.TextField(
@@ -213,10 +213,7 @@ def crear_vista_negocio(
                 ),
             ],
         )
-        if hasattr(page, "show_dialog"):
-            page.show_dialog(modal_clave)
-        else:
-            page.open(modal_clave)
+        abrir_dialogo(page, modal_clave)
 
     switch_tile_lock = ft.Switch(
         value=SessionManager.es_bloqueo_habilitado(),
@@ -258,13 +255,21 @@ def crear_vista_negocio(
             active_color=COLOR_ACCENT,
         )
 
+        def cancelar_config_lock(ev):
+            cerrar_dialogo(page, modal_lock)
+            switch_tile_lock.value = SessionManager.es_bloqueo_habilitado()
+            try:
+                switch_tile_lock.update()
+            except Exception:
+                pass
+
         def guardar_config_lock(ev):
             activo = switch_lock_activo.value
             p1 = txt_pin_lock.value.strip()
             p2 = txt_pin_lock_confirm.value.strip()
 
             if activo:
-                if p1 or not obtener_configuracion("app_lock_pin_hash", ""):
+                if p1 or not SessionManager.obtener_pin_admin_hash():
                     if len(p1) != 4 or not p1.isdigit():
                         mostrar_snackbar(page, "⚠️ El PIN debe constar exactamente de 4 dígitos numéricos.", es_exito=False)
                         return
@@ -275,7 +280,7 @@ def crear_vista_negocio(
             SessionManager.establecer_bloqueo_habilitado(activo, p1 if p1 else None)
             SessionManager.establecer_huella_habilitada(switch_huella_admin.value)
             cerrar_dialogo(page, modal_lock)
-            switch_tile_lock.value = activo
+            switch_tile_lock.value = SessionManager.es_bloqueo_habilitado()
             try:
                 switch_tile_lock.update()
             except Exception:
@@ -303,14 +308,11 @@ def crear_vista_negocio(
                 ),
             ),
             actions=[
-                ft.TextButton("Cancelar", on_click=lambda _: cerrar_dialogo(page, modal_lock)),
+                ft.TextButton("Cancelar", on_click=cancelar_config_lock),
                 ft.FilledButton("Guardar", style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color="#0B0F19"), on_click=guardar_config_lock),
             ],
         )
-        if hasattr(page, "show_dialog"):
-            page.show_dialog(modal_lock)
-        else:
-            page.open(modal_lock)
+        abrir_dialogo(page, modal_lock)
 
     switch_tile_lock.on_change = lambda _: modal_configurar_app_lock()
 
@@ -370,8 +372,10 @@ def crear_vista_negocio(
             badge_texto_enlace.value = "ERROR"
             badge_texto_enlace.color = COLOR_EXPENSE
             badge_enlace.bgcolor = ft.Colors.with_opacity(0.12, COLOR_EXPENSE)
-            txt_subtitulo_enlace.value = f"⚠️ {diag.get('error', 'Sin conexión')}"
-            mostrar_snackbar(page, f"Fallo al conectar con OCR: {diag.get('error')}", es_exito=False)
+            msg_err = diag.get("mensaje") or diag.get("error") or "Sin conexión con servidor OCR"
+            det_err = diag.get("detalle") or ""
+            txt_subtitulo_enlace.value = f"⚠️ {msg_err}" + (f" ({det_err})" if det_err else "")
+            mostrar_snackbar(page, f"⚠️ {msg_err}. {det_err}".strip(), es_exito=False)
 
         try:
             contenedor_icono_enlace.update()
@@ -396,8 +400,8 @@ def crear_vista_negocio(
                 allowed_extensions=["xlsx"],
             )
             if path_salida:
-                todas_tx = obtener_todas_las_transacciones(negocio_id)
-                exito, msg = generar_reporte_excel(todas_tx, path_salida)
+                todas_tx = await asyncio.to_thread(obtener_todas_las_transacciones, negocio_id)
+                exito, msg = await asyncio.to_thread(generar_reporte_excel, todas_tx, path_salida)
                 if exito:
                     mostrar_snackbar(page, f"✅ Se exportaron {len(todas_tx)} transacciones a Excel exitosamente.", es_exito=True)
                 else:
@@ -422,10 +426,7 @@ def crear_vista_negocio(
                 ),
             ],
         )
-        if hasattr(page, "show_dialog"):
-            page.show_dialog(dlg_logout)
-        else:
-            page.open(dlg_logout)
+        abrir_dialogo(page, dlg_logout)
 
     # Vista interna de la Pestaña 2: Gestión
     def construir_vista_gestion() -> ft.Control:

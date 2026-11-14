@@ -12,8 +12,9 @@ Soporte dual:
 """
 
 import time
-import requests
 from typing import Any
+from urllib.parse import quote
+import requests
 from src.api.config_remoto import SUPABASE_URL, SUPABASE_ANON_KEY, obtener_url_servidor
 
 _HEADERS_SUPABASE = {
@@ -24,6 +25,17 @@ _HEADERS_SUPABASE = {
 }
 
 _TIMEOUT_SYNC = 4.0
+
+
+def esta_configurado() -> bool:
+    """Indica si las credenciales de sincronización en la nube están configuradas."""
+    return bool(SUPABASE_URL and SUPABASE_ANON_KEY)
+
+
+def _sanitizar_param_postgrest(valor: str) -> str:
+    """Elimina caracteres de control de operadores PostgREST y aplica URL-encoding seguro."""
+    limpio = "".join(c for c in str(valor or "").strip() if c not in (",", "(", ")", "*", "%"))
+    return quote(limpio, safe="")
 
 
 def _obtener_base_url_tunel() -> str | None:
@@ -90,11 +102,12 @@ def buscar_negocio_cloud(codigo: str) -> dict[str, Any] | None:
     cod = str(codigo).strip().upper()
     if not cod:
         return None
+    cod_q = _sanitizar_param_postgrest(cod)
 
     # 1. Intentar en Supabase
     try:
         r = requests.get(
-            f"{SUPABASE_URL}/rest/v1/negocios?codigo_vinculacion=ilike.{cod}&select=*",
+            f"{SUPABASE_URL}/rest/v1/negocios?codigo_vinculacion=ilike.{cod_q}&select=*",
             headers=_HEADERS_SUPABASE,
             timeout=_TIMEOUT_SYNC,
         )
@@ -110,7 +123,7 @@ def buscar_negocio_cloud(codigo: str) -> dict[str, Any] | None:
     if tunel_url:
         try:
             r = requests.get(
-                f"{tunel_url}/api/negocio/codigo/{cod}",
+                f"{tunel_url}/api/negocio/codigo/{cod_q}",
                 timeout=_TIMEOUT_SYNC,
             )
             if r.status_code == 200:
@@ -180,11 +193,12 @@ def obtener_empleados_cloud(codigo_negocio: str) -> list[dict[str, Any]]:
     cod = str(codigo_negocio).strip().upper()
     if not cod:
         return []
+    cod_q = _sanitizar_param_postgrest(cod)
 
     # 1. Intentar en Supabase
     try:
         r = requests.get(
-            f"{SUPABASE_URL}/rest/v1/empleados?codigo_negocio=ilike.{cod}&select=*",
+            f"{SUPABASE_URL}/rest/v1/empleados?codigo_negocio=ilike.{cod_q}&select=*",
             headers=_HEADERS_SUPABASE,
             timeout=_TIMEOUT_SYNC,
         )
@@ -198,7 +212,7 @@ def obtener_empleados_cloud(codigo_negocio: str) -> list[dict[str, Any]]:
     if tunel_url:
         try:
             r = requests.get(
-                f"{tunel_url}/api/empleados/listar/{cod}",
+                f"{tunel_url}/api/empleados/listar/{cod_q}",
                 timeout=_TIMEOUT_SYNC,
             )
             if r.status_code == 200:
@@ -215,11 +229,13 @@ def cambiar_estado_empleado_cloud(codigo_negocio: str, nombre_empleado: str, act
     """Suspende o reactiva un operador en la nube para replicar la acción en todos los teléfonos."""
     cod = str(codigo_negocio).strip().upper()
     nom = str(nombre_empleado).strip()
+    cod_q = _sanitizar_param_postgrest(cod)
+    nom_q = _sanitizar_param_postgrest(nom)
 
     # 1. Intentar en Supabase (case-insensitive con ilike)
     try:
         r = requests.patch(
-            f"{SUPABASE_URL}/rest/v1/empleados?codigo_negocio=ilike.{cod}&nombre=ilike.{nom}",
+            f"{SUPABASE_URL}/rest/v1/empleados?codigo_negocio=ilike.{cod_q}&nombre=ilike.{nom_q}",
             headers=_HEADERS_SUPABASE,
             json={"activo": activo},
             timeout=_TIMEOUT_SYNC,
@@ -250,11 +266,13 @@ def eliminar_empleado_cloud(codigo_negocio: str, nombre_empleado: str) -> bool:
     """Elimina permanentemente un operador en la nube."""
     cod = str(codigo_negocio).strip().upper()
     nom = str(nombre_empleado).strip()
+    cod_q = _sanitizar_param_postgrest(cod)
+    nom_q = _sanitizar_param_postgrest(nom)
 
     # 1. Intentar en Supabase (case-insensitive con ilike)
     try:
         r = requests.delete(
-            f"{SUPABASE_URL}/rest/v1/empleados?codigo_negocio=ilike.{cod}&nombre=ilike.{nom}",
+            f"{SUPABASE_URL}/rest/v1/empleados?codigo_negocio=ilike.{cod_q}&nombre=ilike.{nom_q}",
             headers=_HEADERS_SUPABASE,
             timeout=_TIMEOUT_SYNC,
         )
@@ -268,7 +286,7 @@ def eliminar_empleado_cloud(codigo_negocio: str, nombre_empleado: str) -> bool:
     if tunel_url:
         try:
             r = requests.delete(
-                f"{tunel_url}/api/empleado/eliminar/{cod}/{nom}",
+                f"{tunel_url}/api/empleado/eliminar/{cod_q}/{nom_q}",
                 timeout=_TIMEOUT_SYNC,
             )
             if r.status_code == 200:
@@ -292,11 +310,13 @@ def verificar_estado_empleado_cloud(codigo_negocio: str, nombre_empleado: str) -
 
     if not cod or not nom:
         return None
+    cod_q = _sanitizar_param_postgrest(cod)
+    nom_q = _sanitizar_param_postgrest(nom)
 
     # 1. Intentar en Supabase (case-insensitive con ilike para evitar fallos por mayúsculas/minúsculas)
     try:
         r = requests.get(
-            f"{SUPABASE_URL}/rest/v1/empleados?codigo_negocio=ilike.{cod}&nombre=ilike.{nom}&select=activo",
+            f"{SUPABASE_URL}/rest/v1/empleados?codigo_negocio=ilike.{cod_q}&nombre=ilike.{nom_q}&select=activo",
             headers=_HEADERS_SUPABASE,
             timeout=2.5,
         )
@@ -312,7 +332,7 @@ def verificar_estado_empleado_cloud(codigo_negocio: str, nombre_empleado: str) -
     if tunel_url:
         try:
             r = requests.get(
-                f"{tunel_url}/api/empleado/verificar/{cod}/{nom}",
+                f"{tunel_url}/api/empleado/verificar/{cod_q}/{nom_q}",
                 timeout=2.5,
             )
             if r.status_code == 200:
@@ -338,7 +358,7 @@ def sincronizar_transaccion_cloud(trans_data: dict[str, Any]) -> bool:
     if not cod or not ref:
         return False
 
-    payload = {
+    payload_base = {
         "codigo_negocio": cod,
         "fecha": str(trans_data.get("fecha", "")),
         "referencia": ref,
@@ -355,17 +375,31 @@ def sincronizar_transaccion_cloud(trans_data: dict[str, Any]) -> bool:
         "creado_por_nombre": str(trans_data.get("creado_por_nombre", "")),
         "creado_por_rol": str(trans_data.get("creado_por_rol", "EMPLEADO")),
     }
+    payload_ext = dict(payload_base)
+    if trans_data.get("wallet_id"):
+        payload_ext["wallet_id"] = str(trans_data.get("wallet_id"))
+    if trans_data.get("tipo_cobro"):
+        payload_ext["tipo_cobro"] = str(trans_data.get("tipo_cobro"))
 
-    # 1. Intentar en Supabase
+    # 1. Intentar en Supabase (con fallback si el esquema remoto no tiene wallet_id/tipo_cobro)
     try:
         r = requests.post(
             f"{SUPABASE_URL}/rest/v1/transacciones",
             headers=_HEADERS_SUPABASE,
-            json=payload,
+            json=payload_ext,
             timeout=_TIMEOUT_SYNC,
         )
         if r.status_code in (200, 201, 204):
             return True
+        if r.status_code == 400 and payload_ext != payload_base:
+            r2 = requests.post(
+                f"{SUPABASE_URL}/rest/v1/transacciones",
+                headers=_HEADERS_SUPABASE,
+                json=payload_base,
+                timeout=_TIMEOUT_SYNC,
+            )
+            if r2.status_code in (200, 201, 204):
+                return True
     except Exception:
         pass
 
@@ -375,7 +409,7 @@ def sincronizar_transaccion_cloud(trans_data: dict[str, Any]) -> bool:
         try:
             r = requests.post(
                 f"{tunel_url}/api/transaccion/sincronizar",
-                json=payload,
+                json=payload_ext,
                 timeout=_TIMEOUT_SYNC,
             )
             if r.status_code in (200, 201):
@@ -391,11 +425,13 @@ def obtener_transacciones_cloud(codigo_negocio: str, limite: int = 300) -> list[
     cod = str(codigo_negocio).strip().upper()
     if not cod:
         return []
+    cod_q = _sanitizar_param_postgrest(cod)
+    lim_seguro = max(1, min(1000, int(limite)))
 
     # 1. Intentar en Supabase
     try:
         r = requests.get(
-            f"{SUPABASE_URL}/rest/v1/transacciones?codigo_negocio=ilike.{cod}&order=id.desc&limit={limite}",
+            f"{SUPABASE_URL}/rest/v1/transacciones?codigo_negocio=ilike.{cod_q}&order=id.desc&limit={lim_seguro}",
             headers=_HEADERS_SUPABASE,
             timeout=5.0,
         )
@@ -409,7 +445,7 @@ def obtener_transacciones_cloud(codigo_negocio: str, limite: int = 300) -> list[
     if tunel_url:
         try:
             r = requests.get(
-                f"{tunel_url}/api/transacciones/listar/{cod}?limit={limite}",
+                f"{tunel_url}/api/transacciones/listar/{cod_q}?limit={lim_seguro}",
                 timeout=5.0,
             )
             if r.status_code == 200:

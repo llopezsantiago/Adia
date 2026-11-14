@@ -6,25 +6,8 @@ import os
 import re
 import struct
 import openpyxl
+from src.core.security import normalizar_texto as _normalizar_texto
 from src.database.database import extraer_sufijo_referencia, limpiar_monto
-
-
-def _normalizar_texto(texto: str) -> str:
-  if not texto:
-    return ""
-  s = str(texto).strip().lower()
-  reemplazos = {
-      "á": "a",
-      "é": "e",
-      "í": "i",
-      "ó": "o",
-      "ú": "u",
-      "ü": "u",
-      "ñ": "n",
-  }
-  for a, b in reemplazos.items():
-    s = s.replace(a, b)
-  return s
 
 
 def _normalizar_fecha(fecha_str: str) -> str:
