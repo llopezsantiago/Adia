@@ -3,6 +3,8 @@ from src.theme.colors import (
     COLOR_ACCENT,
     COLOR_INCOME,
     COLOR_EXPENSE,
+    COLOR_ON_ACCENT,
+    COLOR_SURFACE_HIGH,
 )
 
 
@@ -28,11 +30,12 @@ def mostrar_snackbar(page: ft.Page, mensaje: str, es_exito: bool = True):
     snack = ft.SnackBar(
         content=ft.Text(
             str(mensaje),
-            color=ft.Colors.WHITE,
-            weight=ft.FontWeight.W_500,
+            color=COLOR_ON_ACCENT if es_exito else ft.Colors.WHITE,
+            weight=ft.FontWeight.W_600,
         ),
         bgcolor=COLOR_INCOME if es_exito else COLOR_EXPENSE,
         behavior=ft.SnackBarBehavior.FLOATING,
+        shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(14)),
         duration=3500,
     )
     abrir_dialogo(page, snack)
@@ -56,7 +59,7 @@ def mostrar_alerta(page: ft.Page, titulo: str, mensaje: str):
         actions=[
             ft.FilledButton(
                 "Entendido",
-                style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color="#0B0F19"),
+                style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color=COLOR_ON_ACCENT),
                 on_click=lambda _: cerrar_dialogo(page, dlg),
             )
         ],

@@ -21,6 +21,7 @@ from src.theme.colors import (
     COLOR_TEXT_MUTED,
     COLOR_BORDER_SUBTLE,
 )
+from src.theme.styles import gradiente_holo, sombra_glow
 
 
 def crear_vista_app_lock(page: ft.Page, on_unlock=None, on_logout=None):
@@ -134,7 +135,10 @@ def crear_vista_app_lock(page: ft.Page, on_unlock=None, on_logout=None):
             digitos.append(str(d))
             refrescar_puntos()
             if len(digitos) == 4:
-                asyncio.create_task(verificar_pin_completo())
+                if hasattr(page, "run_task"):
+                    page.run_task(verificar_pin_completo)
+                else:
+                    asyncio.create_task(verificar_pin_completo())
 
     def borrar_ultimo(e=None):
         if bloqueado_temporal:
@@ -256,10 +260,12 @@ def crear_vista_app_lock(page: ft.Page, on_unlock=None, on_logout=None):
         spacing=6,
         controls=[
             ft.Container(
-                width=64,
-                height=64,
-                border_radius=32,
-                bgcolor=ft.Colors.with_opacity(0.12, COLOR_ACCENT),
+                width=68,
+                height=68,
+                border_radius=ft.BorderRadius.all(22),
+                gradient=gradiente_holo(),
+                border=ft.Border.all(1.5, ft.Colors.with_opacity(0.45, COLOR_ACCENT)),
+                shadow=sombra_glow(COLOR_ACCENT, blur=18, opacity=0.22),
                 alignment=ft.Alignment(0, 0),
                 content=ft.Icon(ft.Icons.LOCK_ROUNDED, size=32, color=COLOR_ACCENT),
             ),

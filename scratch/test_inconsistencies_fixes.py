@@ -217,7 +217,9 @@ class TestInconsistenciesFixes(unittest.TestCase):
 
         # Resumen solo de hoy
         res_hoy = obtener_resumen_turno_empleado(emp_id, fecha="2026-11-12", negocio_id=negocio_id)
-        self.assertEqual(res_hoy["total_comprobantes"], 1)  # 1 venta
+        self.assertEqual(res_hoy["total_comprobantes"], 2)  # 1 ingreso + 1 egreso del turno
+        self.assertEqual(res_hoy["cant_ingresos"], 1)
+        self.assertEqual(res_hoy["cant_egresos"], 1)
         self.assertAlmostEqual(res_hoy["total_bs"], 2500.0, places=2)  # 3000 - 500
         self.assertAlmostEqual(res_hoy["total_usd"], 50.0, places=2)   # 60 - 10
 

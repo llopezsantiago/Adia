@@ -18,6 +18,7 @@ from src.theme.colors import (
     COLOR_BORDER_SUBTLE,
     COLOR_EXPENSE,
     COLOR_INCOME,
+    COLOR_ON_ACCENT,
     COLOR_SURFACE,
     COLOR_SURFACE_HIGH,
     COLOR_TEXT_MUTED,
@@ -145,13 +146,28 @@ def crear_vista_conciliacion(
 
   # KPI Cards
   lbl_kpi_conciliados = ft.Text(
-      "Bs. 0.00", size=12, weight=ft.FontWeight.BOLD, color=COLOR_INCOME
+      "Bs. 0.00",
+      size=12,
+      weight=ft.FontWeight.BOLD,
+      color=COLOR_INCOME,
+      max_lines=1,
+      overflow=ft.TextOverflow.ELLIPSIS,
   )
   lbl_kpi_no_acred = ft.Text(
-      "Bs. 0.00", size=12, weight=ft.FontWeight.BOLD, color=COLOR_EXPENSE
+      "Bs. 0.00",
+      size=12,
+      weight=ft.FontWeight.BOLD,
+      color=COLOR_EXPENSE,
+      max_lines=1,
+      overflow=ft.TextOverflow.ELLIPSIS,
   )
   lbl_kpi_huerfanos = ft.Text(
-      "Bs. 0.00", size=12, weight=ft.FontWeight.BOLD, color=COLOR_ACCENT
+      "Bs. 0.00",
+      size=12,
+      weight=ft.FontWeight.BOLD,
+      color=COLOR_ACCENT,
+      max_lines=1,
+      overflow=ft.TextOverflow.ELLIPSIS,
   )
 
   def crear_kpi_mini(titulo, txt_monto, color_badge):
@@ -187,7 +203,7 @@ def crear_vista_conciliacion(
       alignment=ft.Alignment(0, 0),
       ink=True,
       content=ft.Text(
-          "Conciliados (0)", size=11, weight=ft.FontWeight.BOLD, color="#0B0F19"
+          "Conciliados (0)", size=11, weight=ft.FontWeight.BOLD, color=COLOR_ON_ACCENT
       ),
   )
   btn_tab_1 = ft.Container(
@@ -256,7 +272,7 @@ def crear_vista_conciliacion(
 
     btn_guardar_ref = ft.FilledButton(
         "Reintentar Match",
-        style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color="#0B0F19"),
+        style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color=COLOR_ON_ACCENT),
         on_click=ejecutar_reintento,
     )
 
@@ -486,11 +502,11 @@ def crear_vista_conciliacion(
   def cambiar_tab(indice: int):
     tab_activa["index"] = indice
     btn_tab_0.bgcolor = COLOR_ACCENT if indice == 0 else COLOR_SURFACE
-    btn_tab_0.content.color = "#0B0F19" if indice == 0 else COLOR_TEXT_MUTED
+    btn_tab_0.content.color = COLOR_ON_ACCENT if indice == 0 else COLOR_TEXT_MUTED
     btn_tab_1.bgcolor = COLOR_ACCENT if indice == 1 else COLOR_SURFACE
-    btn_tab_1.content.color = "#0B0F19" if indice == 1 else COLOR_TEXT_MUTED
+    btn_tab_1.content.color = COLOR_ON_ACCENT if indice == 1 else COLOR_TEXT_MUTED
     btn_tab_2.bgcolor = COLOR_ACCENT if indice == 2 else COLOR_SURFACE
-    btn_tab_2.content.color = "#0B0F19" if indice == 2 else COLOR_TEXT_MUTED
+    btn_tab_2.content.color = COLOR_ON_ACCENT if indice == 2 else COLOR_TEXT_MUTED
 
     renderizar_lista_actual()
     try:
@@ -731,13 +747,13 @@ def crear_vista_conciliacion(
                               [
                                   ft.Icon(
                                       ft.Icons.FILE_OPEN_ROUNDED,
-                                      color="#0B0F19",
+                                      color=COLOR_ON_ACCENT,
                                       size=16,
                                   ),
                                   ft.Text(
                                       "Cargar Extracto Bancario",
                                       weight=ft.FontWeight.BOLD,
-                                      color="#0B0F19",
+                                      color=COLOR_ON_ACCENT,
                                   ),
                               ],
                               alignment=ft.MainAxisAlignment.CENTER,

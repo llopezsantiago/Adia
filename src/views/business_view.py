@@ -25,6 +25,8 @@ from src.api.config_remoto import (
     diagnosticar_enlace_remoto,
     obtener_url_en_cache,
 )
+from src.api import facturacion_client as api_fact
+from src.components.segmented_tabs import CyberSegmentedTabs
 from src.utils.feedback import abrir_dialogo, mostrar_snackbar, cerrar_dialogo
 from src.utils.excel_exporter import generar_reporte_excel_bytes
 from src.views.fx_treasury_component import crear_componente_tesoreria_fx
@@ -37,6 +39,7 @@ from src.theme.colors import (
     COLOR_INCOME,
     COLOR_EXPENSE,
     COLOR_TEXT_MUTED,
+    COLOR_ON_ACCENT,
     COLOR_BORDER,
     COLOR_BORDER_SUBTLE,
 )
@@ -105,37 +108,76 @@ def crear_vista_negocio(
         info_reciente = obtener_negocio_por_id(negocio_id) if negocio_id else None
         val_nombre = (info_reciente.get("nombre_comercio") if info_reciente else None) or estado_empresa["nombre"]
         val_rif = (info_reciente.get("rif") if info_reciente else None) or estado_empresa["rif"]
+        val_direccion = (info_reciente.get("direccion") if info_reciente else None) or ""
+        val_telefono = (info_reciente.get("telefono") if info_reciente else None) or ""
 
         input_nombre = ft.TextField(
-            label="Nombre del Negocio",
+            label="Nombre del Negocio / Razón Social",
             value=val_nombre,
             border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
         )
         input_rif = ft.TextField(
             label="RIF / Identificación Fiscal",
             value=val_rif,
+            capitalization=ft.TextCapitalization.CHARACTERS,
+            border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
+        )
+        input_direccion = ft.TextField(
+            label="Domicilio Fiscal (para Facturas SENIAT)",
+            value=val_direccion,
+            hint_text="Av. Principal, Local 4, Caracas",
+            multiline=True,
+            min_lines=1,
+            max_lines=3,
+            border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
+        )
+        input_telefono = ft.TextField(
+            label="Teléfono del Comercio",
+            value=val_telefono,
+            hint_text="0414-0000000",
             border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
         )
 
         def guardar_empresa(ev):
-            nuevo_n = input_nombre.value.strip() or "Comercializadora Central"
-            nuevo_r = input_rif.value.strip().upper() or "J-50123456-0"
-            actualizar_datos_negocio_db(negocio_id, nuevo_n, nuevo_r)
+            nuevo_n = (input_nombre.value or "").strip() or "Comercializadora Central"
+            nuevo_r = (input_rif.value or "").strip().upper() or "J-50123456-0"
+            nueva_dir = (input_direccion.value or "").strip()
+            nuevo_tel = (input_telefono.value or "").strip()
+
+            actualizar_datos_negocio_db(
+                negocio_id,
+                nuevo_n,
+                nuevo_r,
+                direccion=nueva_dir,
+                telefono=nuevo_tel,
+            )
             estado_empresa["nombre"] = nuevo_n
             estado_empresa["rif"] = nuevo_r
 
-            if codigo_vinculacion:
-                def _sync_neg():
+            def _sync_neg():
+                if codigo_vinculacion:
                     try:
                         import src.services.cloud_sync_service as cloud_sync
                         cloud_sync.sincronizar_negocio_cloud({
                             "codigo_vinculacion": codigo_vinculacion,
                             "nombre_comercio": nuevo_n,
                             "rif": nuevo_r,
+                            "direccion": nueva_dir,
+                            "telefono": nuevo_tel,
                         })
                     except Exception:
                         pass
-                threading.Thread(target=_sync_neg, daemon=True).start()
+                try:
+                    api_fact.asegurar_negocio_remoto(
+                        nombre_comercio=nuevo_n,
+                        rif=nuevo_r,
+                        direccion=nueva_dir,
+                        telefono=nuevo_tel,
+                    )
+                except Exception:
+                    pass
+
+            threading.Thread(target=_sync_neg, daemon=True).start()
 
             txt_nombre_empresa.value = nuevo_n
             txt_rif_empresa.value = f"RIF: {nuevo_r}\nAdmin: {nombre_admin}"
@@ -146,16 +188,25 @@ def crear_vista_negocio(
                 pass
 
             cerrar_dialogo(page, modal_empresa)
-            mostrar_snackbar(page, "Datos del negocio actualizados con éxito", es_exito=True)
+            mostrar_snackbar(page, "Datos del negocio y domicilio fiscal actualizados", es_exito=True)
 
         modal_empresa = ft.AlertDialog(
             title=ft.Text("Datos de la Empresa"),
-            content=ft.Column([input_nombre, input_rif], tight=True, spacing=10),
+            content=ft.Container(
+                width=320,
+                content=ft.Column(
+                    [input_nombre, input_rif, input_direccion, input_telefono],
+                    tight=True,
+                    spacing=10,
+                    scroll=ft.ScrollMode.AUTO,
+                ),
+            ),
+            actions_overflow_button_spacing=8,
             actions=[
                 ft.TextButton("Cancelar", on_click=lambda _: cerrar_dialogo(page, modal_empresa)),
                 ft.FilledButton(
                     "Guardar",
-                    style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color="#0B0F19"),
+                    style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color=COLOR_ON_ACCENT),
                     on_click=guardar_empresa,
                 ),
             ],
@@ -183,7 +234,10 @@ def crear_vista_negocio(
         )
 
         def guardar_clave(ev):
-            if txt_confirm.value and txt_new.value != txt_confirm.value:
+            if not (txt_confirm.value or "").strip():
+                mostrar_snackbar(page, "⚠️ Debes confirmar la nueva contraseña maestra", es_exito=False)
+                return
+            if (txt_new.value or "") != (txt_confirm.value or ""):
                 mostrar_snackbar(page, "⚠️ La nueva contraseña y su confirmación no coinciden", es_exito=False)
                 return
 
@@ -208,7 +262,7 @@ def crear_vista_negocio(
                 ft.TextButton("Cancelar", on_click=lambda _: cerrar_dialogo(page, modal_clave)),
                 ft.FilledButton(
                     "Guardar",
-                    style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color="#0B0F19"),
+                    style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color=COLOR_ON_ACCENT),
                     on_click=guardar_clave,
                 ),
             ],
@@ -309,7 +363,7 @@ def crear_vista_negocio(
             ),
             actions=[
                 ft.TextButton("Cancelar", on_click=cancelar_config_lock),
-                ft.FilledButton("Guardar", style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color="#0B0F19"), on_click=guardar_config_lock),
+                ft.FilledButton("Guardar", style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color=COLOR_ON_ACCENT), on_click=guardar_config_lock),
             ],
         )
         abrir_dialogo(page, modal_lock)
@@ -430,6 +484,160 @@ def crear_vista_negocio(
         )
         abrir_dialogo(page, dlg_logout)
 
+    # Modal de Configuración Fiscal e IGTF por Negocio (solo ADMIN)
+    def modal_config_fiscal(ev=None):
+        sw_spe = ft.Switch(
+            label="Sujeto Pasivo Especial (Activar IGTF)",
+            value=False,
+            active_color=COLOR_ACCENT,
+        )
+        txt_igtf = ft.TextField(
+            label="Alícuota IGTF (%)",
+            value="3.00",
+            keyboard_type=ft.KeyboardType.NUMBER,
+            border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
+            text_size=13,
+        )
+        txt_iva_g = ft.TextField(
+            label="IVA General (%)",
+            value="16.00",
+            keyboard_type=ft.KeyboardType.NUMBER,
+            border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
+            text_size=13,
+        )
+        txt_iva_r = ft.TextField(
+            label="IVA Reducido (%)",
+            value="8.00",
+            keyboard_type=ft.KeyboardType.NUMBER,
+            border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
+            text_size=13,
+        )
+        lbl_estado_cfg = ft.Text("Cargando configuración fiscal desde servidor...", size=11, color=COLOR_TEXT_MUTED)
+
+        async def _cargar_cfg():
+            res = await asyncio.to_thread(api_fact.obtener_config_fiscal)
+            if res.get("ok") and isinstance(res.get("data"), dict):
+                d = res["data"]
+                sw_spe.value = bool(d.get("es_sujeto_pasivo_especial", False))
+                txt_igtf.value = str(d.get("alicuota_igtf", "3.00"))
+                txt_iva_g.value = str(d.get("alicuota_iva_general", "16.00"))
+                txt_iva_r.value = str(d.get("alicuota_iva_reducida", "8.00"))
+                lbl_estado_cfg.value = f"Imprenta activa: {d.get('imprenta_proveedor', 'mock').upper()}"
+                lbl_estado_cfg.color = COLOR_INCOME
+            else:
+                lbl_estado_cfg.value = f"⚠️ {res.get('error', 'Sin conexión con backend')}"
+                lbl_estado_cfg.color = COLOR_EXPENSE
+            for c in (sw_spe, txt_igtf, txt_iva_g, txt_iva_r, lbl_estado_cfg):
+                try:
+                    c.update()
+                except Exception:
+                    pass
+
+        async def _guardar_cfg(_e):
+            try:
+                payload = {
+                    "es_sujeto_pasivo_especial": bool(sw_spe.value),
+                    "alicuota_igtf": float((txt_igtf.value or "3").replace(",", ".")),
+                    "alicuota_iva_general": float((txt_iva_g.value or "16").replace(",", ".")),
+                    "alicuota_iva_reducida": float((txt_iva_r.value or "8").replace(",", ".")),
+                }
+            except ValueError:
+                mostrar_snackbar(page, "Ingresa porcentajes numéricos válidos.", es_exito=False)
+                return
+
+            res = await asyncio.to_thread(api_fact.actualizar_config_fiscal, payload)
+            if res.get("ok"):
+                cerrar_dialogo(page, dlg_cfg)
+                mostrar_snackbar(page, "✅ Configuración fiscal e IGTF actualizada.", es_exito=True)
+            else:
+                mostrar_snackbar(page, f"⚠️ {res.get('error', 'No se pudo guardar')}", es_exito=False)
+
+        dlg_cfg = ft.AlertDialog(
+            title=ft.Row([ft.Icon(ft.Icons.ACCOUNT_BALANCE_ROUNDED, color=COLOR_ACCENT), ft.Text("Régimen Fiscal e IGTF", size=15)], spacing=8),
+            content=ft.Container(
+                width=330,
+                content=ft.Column(
+                    tight=True,
+                    spacing=8,
+                    controls=[lbl_estado_cfg, sw_spe, txt_igtf, txt_iva_g, txt_iva_r],
+                ),
+            ),
+            actions=[
+                ft.TextButton("Cancelar", on_click=lambda _: cerrar_dialogo(page, dlg_cfg)),
+                ft.FilledButton(
+                    "Guardar",
+                    style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color=COLOR_ON_ACCENT),
+                    on_click=_guardar_cfg,
+                ),
+            ],
+        )
+        abrir_dialogo(page, dlg_cfg)
+        if page and hasattr(page, "run_task"):
+            page.run_task(_cargar_cfg)
+
+    # Modal de Auditoría Fiscal Inmutable (solo ADMIN)
+    def modal_auditoria_fiscal(ev=None):
+        col_logs = ft.Column(
+            spacing=6,
+            controls=[ft.Text("Consultando registros de auditoría...", size=11, color=COLOR_TEXT_MUTED)],
+        )
+
+        async def _cargar_logs():
+            res = await asyncio.to_thread(api_fact.listar_auditoria, limit=40)
+            col_logs.controls.clear()
+            if not res.get("ok"):
+                col_logs.controls.append(
+                    ft.Text(f"⚠️ {res.get('error', 'Sin conexión')}", size=11, color=COLOR_EXPENSE)
+                )
+            else:
+                logs = res.get("data") or []
+                if not logs:
+                    col_logs.controls.append(
+                        ft.Text("No existen eventos registrados aún.", size=11, color=COLOR_TEXT_MUTED)
+                    )
+                for lg in logs:
+                    col_logs.controls.append(
+                        ft.Container(
+                            bgcolor=COLOR_SURFACE_HIGH,
+                            padding=ft.Padding.all(8),
+                            border_radius=ft.BorderRadius.all(8),
+                            content=ft.Column(
+                                spacing=2,
+                                controls=[
+                                    ft.Text(
+                                        f"{lg.get('accion')} · {lg.get('entidad')}",
+                                        size=11,
+                                        weight=ft.FontWeight.BOLD,
+                                    ),
+                                    ft.Text(
+                                        f"{lg.get('usuario_nombre')} ({lg.get('usuario_rol')}) · {str(lg.get('creado_en', ''))[:19]}",
+                                        size=10,
+                                        color=COLOR_TEXT_MUTED,
+                                    ),
+                                ],
+                            ),
+                        )
+                    )
+            try:
+                col_logs.update()
+            except Exception:
+                pass
+
+        dlg_aud = ft.AlertDialog(
+            title=ft.Row([ft.Icon(ft.Icons.POLICY_ROUNDED, color=COLOR_ACCENT), ft.Text("Auditoría Fiscal", size=15)], spacing=8),
+            content=ft.Container(
+                width=340,
+                height=360,
+                content=ft.Column(scroll=ft.ScrollMode.AUTO, controls=[col_logs]),
+            ),
+            actions=[
+                ft.TextButton("Cerrar", on_click=lambda _: cerrar_dialogo(page, dlg_aud)),
+            ],
+        )
+        abrir_dialogo(page, dlg_aud)
+        if page and hasattr(page, "run_task"):
+            page.run_task(_cargar_logs)
+
     # Vista interna de la Pestaña 2: Gestión
     def construir_vista_gestion() -> ft.Control:
         return ft.ListView(
@@ -526,6 +734,24 @@ def crear_vista_negocio(
                                 trailing=ft.Icon(ft.Icons.CHEVRON_RIGHT, color=COLOR_TEXT_MUTED, size=20),
                                 on_click=lambda _: ir_a_pestana(0) if ir_a_pestana else None,
                             ),
+                            ft.Divider(color=COLOR_BORDER_SUBTLE, height=1),
+                            ft.ListTile(
+                                content_padding=0,
+                                leading=ft.Icon(ft.Icons.ACCOUNT_BALANCE_ROUNDED, color=COLOR_ACCENT, size=22),
+                                title=ft.Text("Régimen Fiscal e IGTF", size=13, weight=ft.FontWeight.W_600),
+                                subtitle=ft.Text("Configurar SPE (IGTF 3%), alícuotas IVA e imprenta digital", size=11, color=COLOR_TEXT_MUTED),
+                                trailing=ft.Icon(ft.Icons.CHEVRON_RIGHT, color=COLOR_TEXT_MUTED, size=20),
+                                on_click=modal_config_fiscal,
+                            ),
+                            ft.Divider(color=COLOR_BORDER_SUBTLE, height=1),
+                            ft.ListTile(
+                                content_padding=0,
+                                leading=ft.Icon(ft.Icons.POLICY_ROUNDED, color=COLOR_TEXT_MUTED, size=22),
+                                title=ft.Text("Auditoría Fiscal Inmutable", size=13, weight=ft.FontWeight.W_600),
+                                subtitle=ft.Text("Trazabilidad completa de emisiones, conversiones y cobros", size=11, color=COLOR_TEXT_MUTED),
+                                trailing=ft.Icon(ft.Icons.CHEVRON_RIGHT, color=COLOR_TEXT_MUTED, size=20),
+                                on_click=modal_auditoria_fiscal,
+                            ),
                         ],
                     ),
                 ),
@@ -612,107 +838,22 @@ def crear_vista_negocio(
         )
 
     # ==========================================
-    # SELECTOR DE PESTAÑAS SECUNDARIAS SUPERIOR
+    # SELECTOR DE PESTAÑAS UNIFICADO (OBSIDIAN GLASS DOCK)
     # ==========================================
-    # Botón Pestaña 0: Tesorería FX
-    btn_tab_fx = ft.Container(
-        expand=True,
-        bgcolor=COLOR_ACCENT,
-        padding=ft.Padding.symmetric(vertical=8, horizontal=6),
-        border_radius=ft.BorderRadius.all(10),
-        alignment=ft.Alignment(0, 0),
-        ink=True,
-        content=ft.Row(
-            alignment=ft.MainAxisAlignment.CENTER,
-            spacing=5,
-            controls=[
-                ft.Icon(ft.Icons.CURRENCY_EXCHANGE_ROUNDED, color="#0B0F19", size=16),
-                ft.Text("Tesorería FX", size=11, weight=ft.FontWeight.BOLD, color="#0B0F19"),
-            ],
-        ),
-    )
-
-    # Botón Pestaña 1: Conciliación
-    btn_tab_concil = ft.Container(
-        expand=True,
-        bgcolor=COLOR_SURFACE_HIGH,
-        padding=ft.Padding.symmetric(vertical=8, horizontal=6),
-        border_radius=ft.BorderRadius.all(10),
-        alignment=ft.Alignment(0, 0),
-        ink=True,
-        content=ft.Row(
-            alignment=ft.MainAxisAlignment.CENTER,
-            spacing=5,
-            controls=[
-                ft.Icon(ft.Icons.VERIFIED_USER_ROUNDED, color=COLOR_TEXT_MUTED, size=16),
-                ft.Text("Conciliación", size=11, weight=ft.FontWeight.NORMAL, color=COLOR_TEXT_MUTED),
-            ],
-        ),
-    )
-
-    # Botón Pestaña 2: Gestión
-    btn_tab_gestion = ft.Container(
-        expand=True,
-        bgcolor=COLOR_SURFACE_HIGH,
-        padding=ft.Padding.symmetric(vertical=8, horizontal=6),
-        border_radius=ft.BorderRadius.all(10),
-        alignment=ft.Alignment(0, 0),
-        ink=True,
-        content=ft.Row(
-            alignment=ft.MainAxisAlignment.CENTER,
-            spacing=5,
-            controls=[
-                ft.Icon(ft.Icons.TUNE_ROUNDED, color=COLOR_TEXT_MUTED, size=16),
-                ft.Text("Gestión", size=11, weight=ft.FontWeight.NORMAL, color=COLOR_TEXT_MUTED),
-            ],
-        ),
-    )
-
     def cambiar_pestana_interna(idx: int):
         nonlocal pestaña_activa
         pestaña_activa = idx
-
-        # Reset estilo visual de las 3 pestañas
-        btn_tab_fx.bgcolor = COLOR_SURFACE_HIGH
-        btn_tab_fx.content.controls[0].color = COLOR_TEXT_MUTED
-        btn_tab_fx.content.controls[1].color = COLOR_TEXT_MUTED
-        btn_tab_fx.content.controls[1].weight = ft.FontWeight.NORMAL
-
-        btn_tab_concil.bgcolor = COLOR_SURFACE_HIGH
-        btn_tab_concil.content.controls[0].color = COLOR_TEXT_MUTED
-        btn_tab_concil.content.controls[1].color = COLOR_TEXT_MUTED
-        btn_tab_concil.content.controls[1].weight = ft.FontWeight.NORMAL
-
-        btn_tab_gestion.bgcolor = COLOR_SURFACE_HIGH
-        btn_tab_gestion.content.controls[0].color = COLOR_TEXT_MUTED
-        btn_tab_gestion.content.controls[1].color = COLOR_TEXT_MUTED
-        btn_tab_gestion.content.controls[1].weight = ft.FontWeight.NORMAL
+        barra_pestanas_hub.select(idx, notify=False)
 
         if idx == 0:
-            btn_tab_fx.bgcolor = COLOR_ACCENT
-            btn_tab_fx.content.controls[0].color = "#0B0F19"
-            btn_tab_fx.content.controls[1].color = "#0B0F19"
-            btn_tab_fx.content.controls[1].weight = ft.FontWeight.BOLD
             cuerpo_subvista.content = crear_componente_tesoreria_fx(page, on_cambio_balance=al_cambiar_balance_fx)
-
         elif idx == 1:
-            btn_tab_concil.bgcolor = COLOR_ACCENT
-            btn_tab_concil.content.controls[0].color = "#0B0F19"
-            btn_tab_concil.content.controls[1].color = "#0B0F19"
-            btn_tab_concil.content.controls[1].weight = ft.FontWeight.BOLD
             cuerpo_subvista.content = crear_vista_conciliacion(page, file_picker, ir_a_pestana)
-
         elif idx == 2:
-            btn_tab_gestion.bgcolor = COLOR_ACCENT
-            btn_tab_gestion.content.controls[0].color = "#0B0F19"
-            btn_tab_gestion.content.controls[1].color = "#0B0F19"
-            btn_tab_gestion.content.controls[1].weight = ft.FontWeight.BOLD
             cuerpo_subvista.content = construir_vista_gestion()
 
         try:
-            btn_tab_fx.update()
-            btn_tab_concil.update()
-            btn_tab_gestion.update()
+            barra_pestanas_hub.update()
             cuerpo_subvista.update()
         except Exception:
             try:
@@ -720,24 +861,15 @@ def crear_vista_negocio(
             except Exception:
                 pass
 
-    btn_tab_fx.on_click = lambda _: cambiar_pestana_interna(0)
-    btn_tab_concil.on_click = lambda _: cambiar_pestana_interna(1)
-    btn_tab_gestion.on_click = lambda _: cambiar_pestana_interna(2)
-
-    # Barra superior de navegación interna (Pills compactos)
-    barra_pestanas_hub = ft.Container(
-        bgcolor=COLOR_SURFACE,
-        padding=ft.Padding.symmetric(horizontal=12, vertical=8),
-        border=ft.Border(bottom=ft.BorderSide(1, COLOR_BORDER_SUBTLE)),
-        content=ft.Row(
-            spacing=8,
-            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-            controls=[
-                btn_tab_fx,
-                btn_tab_concil,
-                btn_tab_gestion,
-            ],
-        ),
+    barra_pestanas_hub = CyberSegmentedTabs(
+        items=[
+            (0, "Tesorería FX", ft.Icons.CURRENCY_EXCHANGE_ROUNDED),
+            (1, "Conciliación", ft.Icons.VERIFIED_USER_ROUNDED),
+            (2, "Gestión", ft.Icons.TUNE_ROUNDED),
+        ],
+        initial_value=subpestana_inicial if subpestana_inicial in (0, 1, 2) else 0,
+        on_change=cambiar_pestana_interna,
+        margin=ft.Margin.only(left=12, right=12, top=10, bottom=4),
     )
 
     # Vista inicial según subpestana_inicial (0: Tesorería FX, 1: Conciliación, 2: Gestión)

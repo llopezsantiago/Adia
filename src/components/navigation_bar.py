@@ -1,110 +1,107 @@
 import flet as ft
 from src.theme.colors import (
-    COLOR_BG,
     COLOR_ACCENT,
-    COLOR_TEXT_MUTED,
     COLOR_BORDER_SUBTLE,
+    COLOR_SURFACE,
+    COLOR_TEXT_MUTED,
 )
+from src.theme.styles import sombra_glow
 
 
 class MobileBottomBar(ft.Container):
-    """Barra inferior de navegación con 3 destinos: Dashboard, Cobros y Negocio."""
+    """Barra inferior flotante estilo cápsula futurista con 4 destinos uniformes."""
 
     def __init__(self, on_change_tab):
         super().__init__()
         self.on_change_tab = on_change_tab
         self.current_index = 0
 
-        self.bgcolor = COLOR_BG
-        self.padding = ft.Padding.only(left=16, right=16, bottom=8, top=4)
-        self.border = ft.Border(top=ft.BorderSide(1, COLOR_BORDER_SUBTLE))
+        self.bgcolor = COLOR_SURFACE
+        self.margin = ft.Margin.only(left=12, right=12, bottom=10, top=4)
+        self.padding = ft.Padding.symmetric(horizontal=6, vertical=6)
+        self.border_radius = ft.BorderRadius.all(22)
+        self.border = ft.Border.all(1, ft.Colors.with_opacity(0.20, COLOR_ACCENT))
+        self.shadow = sombra_glow(COLOR_ACCENT, blur=18, opacity=0.10)
 
-        # Controles visuales Destino 0: Dashboard
-        self.icono_dashboard = ft.Icon(ft.Icons.DASHBOARD_ROUNDED, color=COLOR_ACCENT, size=24)
-        self.texto_dashboard = ft.Text("Dashboard", size=11, weight=ft.FontWeight.BOLD, color=COLOR_ACCENT)
+        # Destino 0: Dashboard / Mi Turno
+        self.icono_dashboard = ft.Icon(ft.Icons.DASHBOARD_ROUNDED, color=COLOR_ACCENT, size=21)
+        self.texto_dashboard = ft.Text("Dashboard", size=10, weight=ft.FontWeight.BOLD, color=COLOR_ACCENT)
 
-        # Controles visuales Destino 1: Cobros (Botón central flotante)
-        self.icono_cobros = ft.Icon(ft.Icons.POINT_OF_SALE_ROUNDED, color=COLOR_TEXT_MUTED, size=26)
-        self.texto_cobros = ft.Text("Cobros", size=10, color=COLOR_TEXT_MUTED, weight=ft.FontWeight.W_500)
-        self.circulo_cobros = ft.Container(
-            width=52,
-            height=52,
-            border_radius=ft.BorderRadius.all(26),
-            bgcolor="#0F172A",
-            border=ft.Border.all(2, "#334155"),
-            alignment=ft.Alignment(0, 0),
-            content=self.icono_cobros,
-            ink=True,
-            tooltip="Registrar Cobro",
-            on_click=lambda _: self.select_tab(1),
-        )
+        # Destino 1: Cobros (uniforme con el resto de pestañas, sin círculo flotante)
+        self.icono_cobros = ft.Icon(ft.Icons.POINT_OF_SALE_OUTLINED, color=COLOR_TEXT_MUTED, size=21)
+        self.texto_cobros = ft.Text("Cobros", size=10, color=COLOR_TEXT_MUTED)
 
-        # Controles visuales Destino 2: Negocio
-        self.icono_negocio = ft.Icon(ft.Icons.STOREFRONT_OUTLINED, color=COLOR_TEXT_MUTED, size=24)
-        self.texto_negocio = ft.Text("Negocio", size=11, color=COLOR_TEXT_MUTED)
+        # Destino 6: Facturas y Notas de Entrega (Admin y Empleados)
+        self.icono_facturas = ft.Icon(ft.Icons.RECEIPT_LONG_OUTLINED, color=COLOR_TEXT_MUTED, size=21)
+        self.texto_facturas = ft.Text("Facturas", size=10, color=COLOR_TEXT_MUTED)
 
-        # Contenedor clicable Tab Dashboard (0)
-        self.btn_tab_dashboard = ft.Container(
-            expand=True,
-            ink=True,
-            padding=ft.Padding.symmetric(vertical=6),
-            on_click=lambda _: self.select_tab(0),
-            content=ft.Column(
-                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-                alignment=ft.MainAxisAlignment.CENTER,
-                spacing=3,
-                controls=[self.icono_dashboard, self.texto_dashboard],
-            ),
-        )
+        # Destino 2: Negocio (Solo Admin)
+        self.icono_negocio = ft.Icon(ft.Icons.STOREFRONT_OUTLINED, color=COLOR_TEXT_MUTED, size=21)
+        self.texto_negocio = ft.Text("Negocio", size=10, color=COLOR_TEXT_MUTED)
 
-        # Contenedor del botón central Cobros (1)
-        self.wrapper_circulo_cobros = ft.Container(
-            content=ft.Column(
-                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-                alignment=ft.MainAxisAlignment.CENTER,
-                spacing=2,
-                tight=True,
-                controls=[
-                    ft.Container(
-                        content=self.circulo_cobros,
-                        offset=ft.Offset(0, -0.15),
-                    ),
-                    self.texto_cobros,
-                ],
-            ),
-        )
+        def _crear_tab(icono, texto, indice_destino: int):
+            return ft.Container(
+                expand=True,
+                ink=True,
+                border_radius=ft.BorderRadius.all(16),
+                padding=ft.Padding.symmetric(vertical=7, horizontal=4),
+                on_click=lambda _: self.select_tab(indice_destino),
+                content=ft.Column(
+                    horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                    alignment=ft.MainAxisAlignment.CENTER,
+                    spacing=2,
+                    controls=[icono, texto],
+                ),
+            )
 
-        # Contenedor clicable Tab Negocio (2)
-        self.btn_tab_negocio = ft.Container(
-            expand=True,
-            ink=True,
-            padding=ft.Padding.symmetric(vertical=6),
-            on_click=lambda _: self.select_tab(2),
-            content=ft.Column(
-                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-                alignment=ft.MainAxisAlignment.CENTER,
-                spacing=3,
-                controls=[self.icono_negocio, self.texto_negocio],
-            ),
-        )
+        self.btn_tab_dashboard = _crear_tab(self.icono_dashboard, self.texto_dashboard, 0)
+        self.btn_tab_cobros = _crear_tab(self.icono_cobros, self.texto_cobros, 1)
+        # Alias de retrocompatibilidad para pruebas/referencias previas
+        self.wrapper_circulo_cobros = self.btn_tab_cobros
+        self.btn_tab_facturas = _crear_tab(self.icono_facturas, self.texto_facturas, 6)
+        self.btn_tab_negocio = _crear_tab(self.icono_negocio, self.texto_negocio, 2)
 
         self.content = ft.Row(
             alignment=ft.MainAxisAlignment.SPACE_AROUND,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            spacing=4,
             controls=[
                 self.btn_tab_dashboard,
-                self.wrapper_circulo_cobros,
+                self.btn_tab_cobros,
+                self.btn_tab_facturas,
                 self.btn_tab_negocio,
             ],
         )
+        self._aplicar_estilo_activo(0)
+
+    def _aplicar_estilo_activo(self, indice: int):
+        tabs = [
+            (self.btn_tab_dashboard, self.icono_dashboard, self.texto_dashboard, ft.Icons.DASHBOARD_ROUNDED, ft.Icons.DASHBOARD_OUTLINED, indice in (0, 3)),
+            (self.btn_tab_cobros, self.icono_cobros, self.texto_cobros, ft.Icons.POINT_OF_SALE_ROUNDED, ft.Icons.POINT_OF_SALE_OUTLINED, indice == 1),
+            (self.btn_tab_facturas, self.icono_facturas, self.texto_facturas, ft.Icons.RECEIPT_LONG_ROUNDED, ft.Icons.RECEIPT_LONG_OUTLINED, indice == 6),
+            (self.btn_tab_negocio, self.icono_negocio, self.texto_negocio, ft.Icons.STOREFRONT_ROUNDED, ft.Icons.STOREFRONT_OUTLINED, indice in (2, 4, 5)),
+        ]
+        for btn, ico, txt, ico_on, ico_off, activo in tabs:
+            ico.color = COLOR_ACCENT if activo else COLOR_TEXT_MUTED
+            ico.name = ico_on if activo else ico_off
+            txt.color = COLOR_ACCENT if activo else COLOR_TEXT_MUTED
+            txt.weight = ft.FontWeight.BOLD if activo else ft.FontWeight.NORMAL
+            btn.bgcolor = ft.Colors.with_opacity(0.13, COLOR_ACCENT) if activo else ft.Colors.TRANSPARENT
+            btn.border = (
+                ft.Border.all(1, ft.Colors.with_opacity(0.32, COLOR_ACCENT))
+                if activo
+                else ft.Border.all(1, ft.Colors.TRANSPARENT)
+            )
 
     def configurar_para_rol(self, es_empleado: bool):
         """Adapta la visibilidad y nombres de pestañas según el rol RBAC."""
         if es_empleado:
             self.texto_dashboard.value = "Mi Turno"
+            self.btn_tab_facturas.visible = True
             self.btn_tab_negocio.visible = False
         else:
             self.texto_dashboard.value = "Dashboard"
+            self.btn_tab_facturas.visible = True
             self.btn_tab_negocio.visible = True
 
         try:
@@ -115,41 +112,7 @@ class MobileBottomBar(ft.Container):
     def actualizar_pestana_visual(self, indice: int):
         """Actualiza exclusivamente el estado visual de la barra sin invocar callbacks."""
         self.current_index = indice
-
-        # Reset general
-        self.icono_dashboard.color = COLOR_TEXT_MUTED
-        self.icono_dashboard.name = ft.Icons.DASHBOARD_OUTLINED
-        self.texto_dashboard.color = COLOR_TEXT_MUTED
-        self.texto_dashboard.weight = ft.FontWeight.NORMAL
-
-        self.circulo_cobros.border = ft.Border.all(2, "#334155")
-        self.circulo_cobros.bgcolor = "#0F172A"
-        self.icono_cobros.color = COLOR_TEXT_MUTED
-        self.texto_cobros.color = COLOR_TEXT_MUTED
-        self.texto_cobros.weight = ft.FontWeight.NORMAL
-
-        self.icono_negocio.color = COLOR_TEXT_MUTED
-        self.icono_negocio.name = ft.Icons.STOREFRONT_OUTLINED
-        self.texto_negocio.color = COLOR_TEXT_MUTED
-        self.texto_negocio.weight = ft.FontWeight.NORMAL
-
-        if indice in (0, 3):
-            self.icono_dashboard.color = COLOR_ACCENT
-            self.icono_dashboard.name = ft.Icons.DASHBOARD_ROUNDED
-            self.texto_dashboard.color = COLOR_ACCENT
-            self.texto_dashboard.weight = ft.FontWeight.BOLD
-        elif indice == 1:
-            self.circulo_cobros.border = ft.Border.all(2.5, COLOR_ACCENT)
-            self.circulo_cobros.bgcolor = ft.Colors.with_opacity(0.18, COLOR_ACCENT)
-            self.icono_cobros.color = COLOR_ACCENT
-            self.texto_cobros.color = COLOR_ACCENT
-            self.texto_cobros.weight = ft.FontWeight.BOLD
-        elif indice in (2, 4, 5):
-            self.icono_negocio.color = COLOR_ACCENT
-            self.icono_negocio.name = ft.Icons.STOREFRONT_ROUNDED
-            self.texto_negocio.color = COLOR_ACCENT
-            self.texto_negocio.weight = ft.FontWeight.BOLD
-
+        self._aplicar_estilo_activo(indice)
         try:
             self.update()
         except Exception:

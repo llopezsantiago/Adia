@@ -18,12 +18,16 @@ from src.theme.colors import (
     COLOR_SURFACE,
     COLOR_SURFACE_HIGH,
     COLOR_ACCENT,
+    COLOR_ACCENT_SECONDARY,
     COLOR_INCOME,
     COLOR_EXPENSE,
+    COLOR_TEXT_PRIMARY,
     COLOR_TEXT_MUTED,
+    COLOR_ON_ACCENT,
     COLOR_BORDER,
     COLOR_BORDER_SUBTLE,
 )
+from src.theme.styles import gradiente_glass, gradiente_holo, sombra_glow
 
 
 def crear_vista_auth(page: ft.Page, on_login_success=None):
@@ -77,6 +81,15 @@ def crear_vista_auth(page: ft.Page, on_login_success=None):
         text_size=13,
         text_align=ft.TextAlign.CENTER,
         prefix_icon=ft.Icons.BADGE_OUTLINED,
+    )
+    txt_reg_direccion = ft.TextField(
+        label="Domicilio Fiscal (para Facturas)",
+        hint_text="Ej. Av. Principal, Local 4, Caracas",
+        border=borde_campo,
+        bgcolor=COLOR_SURFACE_HIGH,
+        text_size=13,
+        text_align=ft.TextAlign.CENTER,
+        prefix_icon=ft.Icons.LOCATION_ON_OUTLINED,
     )
     txt_reg_dueno = ft.TextField(
         label="Nombre del Titular / Administrador",
@@ -177,6 +190,7 @@ def crear_vista_auth(page: ft.Page, on_login_success=None):
             txt_reg_dueno.value,
             txt_reg_email.value,
             txt_reg_pass.value,
+            txt_reg_direccion.value or "",
         )
         btn_reg_dueno.disabled = False
         btn_reg_dueno.text = "Registrar Empresa y Entrar"
@@ -216,7 +230,7 @@ def crear_vista_auth(page: ft.Page, on_login_success=None):
         "Ingresar como Administrador",
         style=ft.ButtonStyle(
             bgcolor=COLOR_ACCENT,
-            color="#0B0F19",
+            color=COLOR_ON_ACCENT,
             shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(12)),
         ),
         height=48,
@@ -227,7 +241,7 @@ def crear_vista_auth(page: ft.Page, on_login_success=None):
         "Registrar Empresa y Entrar",
         style=ft.ButtonStyle(
             bgcolor=COLOR_INCOME,
-            color="#0B0F19",
+            color=COLOR_ON_ACCENT,
             shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(12)),
         ),
         height=48,
@@ -238,7 +252,7 @@ def crear_vista_auth(page: ft.Page, on_login_success=None):
         "Iniciar Turno de Trabajo",
         style=ft.ButtonStyle(
             bgcolor=COLOR_ACCENT,
-            color="#0B0F19",
+            color=COLOR_ON_ACCENT,
             shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(12)),
         ),
         height=48,
@@ -318,6 +332,7 @@ def crear_vista_auth(page: ft.Page, on_login_success=None):
                         ft.Container(height=4),
                         txt_reg_empresa,
                         txt_reg_rif,
+                        txt_reg_direccion,
                         txt_reg_dueno,
                         txt_reg_email,
                         txt_reg_pass,
@@ -433,23 +448,25 @@ def crear_vista_auth(page: ft.Page, on_login_success=None):
         ),
     )
 
-    # Encabezado Neobanco
+    # Encabezado Futurista Obsidian Cyber-Cyan
     header_app = ft.Column(
         horizontal_alignment=ft.CrossAxisAlignment.CENTER,
         spacing=4,
         controls=[
             ft.Container(
-                width=64,
-                height=64,
-                border_radius=ft.BorderRadius.all(20),
-                bgcolor=ft.Colors.with_opacity(0.12, COLOR_ACCENT),
+                width=68,
+                height=68,
+                border_radius=ft.BorderRadius.all(22),
+                gradient=gradiente_holo(),
+                border=ft.Border.all(1.5, ft.Colors.with_opacity(0.48, COLOR_ACCENT)),
+                shadow=sombra_glow(COLOR_ACCENT, blur=20, opacity=0.25),
                 alignment=ft.Alignment(0, 0),
-                content=ft.Icon(ft.Icons.ACCOUNT_BALANCE_WALLET_ROUNDED, size=34, color=COLOR_ACCENT),
+                content=ft.Icon(ft.Icons.BOLT_ROUNDED, size=36, color=COLOR_ACCENT),
             ),
             ft.Container(height=6),
-            ft.Text("ADIA", size=24, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE),
+            ft.Text("ADIA", size=26, weight=ft.FontWeight.W_800, color=COLOR_TEXT_PRIMARY),
             ft.Text(
-                "Gestión Administrativa y Conciliación Móvil",
+                "Finanzas, Facturación y Conciliación Inteligente",
                 size=12,
                 color=COLOR_TEXT_MUTED,
                 text_align=ft.TextAlign.CENTER,

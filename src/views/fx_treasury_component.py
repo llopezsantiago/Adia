@@ -27,6 +27,7 @@ from src.theme.colors import (
     COLOR_INCOME,
     COLOR_EXPENSE,
     COLOR_TEXT_MUTED,
+    COLOR_ON_ACCENT,
     COLOR_BORDER,
     COLOR_BORDER_SUBTLE,
 )
@@ -252,8 +253,8 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
             alignment=ft.MainAxisAlignment.CENTER,
             spacing=8,
             controls=[
-                ft.Icon(ft.Icons.CURRENCY_EXCHANGE_ROUNDED, color="#0B0F19", size=18),
-                ft.Text("Registrar Operación FX", weight=ft.FontWeight.BOLD, color="#0B0F19", size=13),
+                ft.Icon(ft.Icons.CURRENCY_EXCHANGE_ROUNDED, color=COLOR_ON_ACCENT, size=18),
+                ft.Text("Registrar Operación FX", weight=ft.FontWeight.BOLD, color=COLOR_ON_ACCENT, size=13),
             ],
         ),
         style=ft.ButtonStyle(bgcolor=COLOR_ACCENT),
@@ -337,8 +338,8 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
             alignment=ft.MainAxisAlignment.CENTER,
             spacing=6,
             controls=[
-                ft.Icon(ft.Icons.ARROW_DOWNWARD_ROUNDED, color="#0B0F19", size=18),
-                ft.Text("Compra USD", color="#0B0F19", weight=ft.FontWeight.BOLD, size=12),
+                ft.Icon(ft.Icons.ARROW_DOWNWARD_ROUNDED, color=COLOR_ON_ACCENT, size=18),
+                ft.Text("Compra USD", color=COLOR_ON_ACCENT, weight=ft.FontWeight.BOLD, size=12),
             ],
         ),
     )
@@ -364,8 +365,8 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
         estado_fx["tipo_operacion"] = nuevo_tipo
         if nuevo_tipo == "BUY_USD":
             btn_op_compra.bgcolor = COLOR_INCOME
-            btn_op_compra.content.controls[0].color = "#0B0F19"
-            btn_op_compra.content.controls[1].color = "#0B0F19"
+            btn_op_compra.content.controls[0].color = COLOR_ON_ACCENT
+            btn_op_compra.content.controls[1].color = COLOR_ON_ACCENT
             btn_op_compra.content.controls[1].weight = ft.FontWeight.BOLD
 
             btn_op_venta.bgcolor = COLOR_SURFACE_HIGH
@@ -377,8 +378,8 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
             dropdown_usd_wallet.label = "Billetera USD Receptora (Entrada $)"
         else:  # SELL_USD
             btn_op_venta.bgcolor = COLOR_ACCENT
-            btn_op_venta.content.controls[0].color = "#0B0F19"
-            btn_op_venta.content.controls[1].color = "#0B0F19"
+            btn_op_venta.content.controls[0].color = COLOR_ON_ACCENT
+            btn_op_venta.content.controls[1].color = COLOR_ON_ACCENT
             btn_op_venta.content.controls[1].weight = ft.FontWeight.BOLD
 
             btn_op_compra.bgcolor = COLOR_SURFACE_HIGH

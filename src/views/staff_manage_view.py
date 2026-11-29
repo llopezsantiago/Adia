@@ -31,6 +31,7 @@ from src.theme.colors import (
     COLOR_INCOME,
     COLOR_EXPENSE,
     COLOR_TEXT_MUTED,
+    COLOR_ON_ACCENT,
     COLOR_BORDER,
     COLOR_BORDER_SUBTLE,
 )
@@ -54,10 +55,27 @@ def crear_vista_gestion_personal(page: ft.Page, on_volver=None):
 
     lista_operadores_columna = ft.Column(spacing=10)
 
-    def copiar_codigo(e):
-        if hasattr(page, "set_clipboard"):
-            page.set_clipboard(txt_codigo_display.value)
-        mostrar_snackbar(page, f"✅ Código '{txt_codigo_display.value}' copiado al portapapeles", es_exito=True)
+    async def copiar_codigo(e):
+        valor = str(txt_codigo_display.value or "").strip()
+        if not valor:
+            mostrar_snackbar(page, "⚠️ No hay código disponible para copiar", es_exito=False)
+            return
+        try:
+            await ft.Clipboard().set(valor)
+            mostrar_snackbar(page, f"✅ Código '{valor}' copiado al portapapeles", es_exito=True)
+        except Exception:
+            try:
+                if hasattr(page, "set_clipboard"):
+                    page.set_clipboard(valor)
+                    mostrar_snackbar(page, f"✅ Código '{valor}' copiado al portapapeles", es_exito=True)
+                    return
+            except Exception:
+                pass
+            mostrar_snackbar(
+                page,
+                f"⚠️ No se pudo copiar automáticamente. Código: {valor}",
+                es_exito=False,
+            )
 
     def confirmar_regenerar_codigo(e):
         def ejecutar_regeneracion(ev):
@@ -140,7 +158,7 @@ def crear_vista_gestion_personal(page: ft.Page, on_volver=None):
                 ft.TextButton("Cancelar", on_click=lambda _: cerrar_dialogo(page, modal_op)),
                 ft.FilledButton(
                     "Guardar Operador",
-                    style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color="#0B0F19"),
+                    style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color=COLOR_ON_ACCENT),
                     on_click=guardar_operador,
                 ),
             ],
@@ -328,7 +346,7 @@ def crear_vista_gestion_personal(page: ft.Page, on_volver=None):
                     controls=[
                         ft.FilledButton(
                             content=ft.Row(
-                                [ft.Icon(ft.Icons.COPY_ROUNDED, size=16, color="#0B0F19"), ft.Text("Copiar Código", size=12, weight=ft.FontWeight.BOLD, color="#0B0F19")],
+                                [ft.Icon(ft.Icons.COPY_ROUNDED, size=16, color=COLOR_ON_ACCENT), ft.Text("Copiar Código", size=12, weight=ft.FontWeight.BOLD, color=COLOR_ON_ACCENT)],
                                 spacing=6,
                             ),
                             style=ft.ButtonStyle(

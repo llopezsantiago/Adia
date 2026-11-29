@@ -5,6 +5,7 @@ from src.views.history_view import crear_vista_historial
 from src.views.reconciliation_view import crear_vista_conciliacion
 from src.views.auth_view import crear_vista_auth
 from src.views.staff_manage_view import crear_vista_gestion_personal
+from src.views.billing_view import crear_vista_facturacion
 
 __all__ = [
     "crear_formulario_registro",

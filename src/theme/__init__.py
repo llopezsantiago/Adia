@@ -1,12 +1,28 @@
-# Archivo de inicialización del módulo de temas
+# Archivo de inicialización del módulo de temas (Obsidian Cyber-Cyan)
 from src.theme.colors import (
     COLOR_BG,
     COLOR_SURFACE,
     COLOR_SURFACE_HIGH,
     COLOR_ACCENT,
+    COLOR_ACCENT_SECONDARY,
     COLOR_INCOME,
     COLOR_EXPENSE,
+    COLOR_WARN,
+    COLOR_TEXT_PRIMARY,
     COLOR_TEXT_MUTED,
+    COLOR_ON_ACCENT,
+    COLOR_BORDER,
+    COLOR_BORDER_SUBTLE,
+)
+from src.theme.styles import (
+    borde_input_futurista,
+    construir_tema_adia,
+    etiqueta_seccion,
+    gradiente_cyber_accent,
+    gradiente_glass,
+    gradiente_hero,
+    gradiente_holo,
+    sombra_glow,
 )
 
 __all__ = [
@@ -14,8 +30,21 @@ __all__ = [
     "COLOR_SURFACE",
     "COLOR_SURFACE_HIGH",
     "COLOR_ACCENT",
+    "COLOR_ACCENT_SECONDARY",
     "COLOR_INCOME",
     "COLOR_EXPENSE",
+    "COLOR_WARN",
+    "COLOR_TEXT_PRIMARY",
     "COLOR_TEXT_MUTED",
+    "COLOR_ON_ACCENT",
+    "COLOR_BORDER",
+    "COLOR_BORDER_SUBTLE",
+    "borde_input_futurista",
+    "construir_tema_adia",
+    "etiqueta_seccion",
+    "gradiente_cyber_accent",
+    "gradiente_glass",
+    "gradiente_hero",
+    "gradiente_holo",
+    "sombra_glow",
 ]
-

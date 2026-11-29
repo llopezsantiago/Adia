@@ -3,6 +3,7 @@ from datetime import datetime
 import flet as ft
 from src.core.session import SessionManager
 from src.api.config_remoto import enviar_comprobante_remoto as procesar_comprobante
+from src.api import facturacion_client as api_fact
 from src.database.database import guardar_transaccion, limpiar_monto, eliminar_transaccion_por_referencia
 from src.services.treasury_service import (
     get_wallets_summary,
@@ -12,17 +13,22 @@ from src.services.treasury_service import (
 )
 from src.utils.bcv_module import actualizar_tasas_bcv_red, obtener_tasas_bcv_cache
 from src.utils.feedback import mostrar_snackbar, mostrar_alerta
+from src.components.segmented_tabs import CyberSegmentedTabs
 from src.theme.colors import (
     COLOR_BG,
     COLOR_SURFACE,
     COLOR_SURFACE_HIGH,
     COLOR_ACCENT,
+    COLOR_ACCENT_SECONDARY,
     COLOR_INCOME,
     COLOR_EXPENSE,
+    COLOR_TEXT_PRIMARY,
     COLOR_TEXT_MUTED,
+    COLOR_ON_ACCENT,
     COLOR_BORDER,
     COLOR_BORDER_SUBTLE,
 )
+from src.theme.styles import gradiente_glass, gradiente_holo, sombra_glow
 
 
 CATEGORIAS_POR_TIPO = {
@@ -93,11 +99,60 @@ def crear_formulario_registro(
     dropdown_billetera = ft.Dropdown(
         label="Billetera",
         col={"xs": 12, "sm": 12},
+        expand=True,
         border=borde_campo,
         text_size=13,
         bgcolor=COLOR_SURFACE_HIGH,
         options=[],
     )
+
+    # Caché local de documentos pendientes cargados desde el backend para validación y detalle
+    docs_pendientes_map: dict[str, dict] = {}
+
+    lbl_info_doc_fiscal = ft.Text(
+        "Cargando facturas y notas de entrega pendientes...",
+        size=11,
+        color=COLOR_TEXT_MUTED,
+        max_lines=2,
+        overflow=ft.TextOverflow.ELLIPSIS,
+    )
+
+    def _al_seleccionar_doc_fiscal(_e=None):
+        doc_id = str(dropdown_documento_fiscal.value or "").strip()
+        doc_obj = docs_pendientes_map.get(doc_id)
+        if doc_obj:
+            cli = str(doc_obj.get("cliente_razon_social_snapshot") or "Cliente")
+            saldo = float(doc_obj.get("saldo_pendiente_bs") or 0)
+            lbl_info_doc_fiscal.value = f"Cliente: {cli} · Saldo pendiente: Bs. {saldo:,.2f}"
+            lbl_info_doc_fiscal.color = COLOR_ACCENT
+            if not (txt_origen.value or "").strip():
+                txt_origen.value = cli
+                try:
+                    txt_origen.update()
+                except Exception:
+                    pass
+        else:
+            lbl_info_doc_fiscal.value = "⚠️ Selecciona una Factura o Nota de Entrega para registrar el ingreso."
+            lbl_info_doc_fiscal.color = COLOR_EXPENSE
+        try:
+            lbl_info_doc_fiscal.update()
+        except Exception:
+            pass
+
+    # Dropdown OBLIGATORIO para aplicar/abonar cada entrada de dinero a una Factura o Nota de Entrega
+    dropdown_documento_fiscal = ft.Dropdown(
+        label="Factura / Nota de Entrega",
+        hint_text="Selecciona el documento a cobrar o abonar",
+        col={"xs": 12, "sm": 12},
+        expand=True,
+        border=borde_campo,
+        text_size=13,
+        bgcolor=COLOR_SURFACE_HIGH,
+        value=None,
+        options=[],
+        on_select=_al_seleccionar_doc_fiscal,
+    )
+    dropdown_documento_fiscal.on_change = _al_seleccionar_doc_fiscal
 
     def actualizar_dropdown_billeteras(modo: str):
         if modo == "pago_movil":
@@ -178,7 +233,8 @@ def crear_formulario_registro(
         hint_text="0.00",
         col={"xs": 12, "sm": 6},
         border=borde_campo,
-        text_size=13,
+        text_size=17,
+        text_style=ft.TextStyle(weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
         keyboard_type=ft.KeyboardType.NUMBER,
         bgcolor=COLOR_SURFACE_HIGH,
     )
@@ -188,9 +244,10 @@ def crear_formulario_registro(
         value="$ 0.00",
         col={"xs": 12, "sm": 6},
         border=borde_campo,
-        text_size=13,
+        text_size=14,
+        text_style=ft.TextStyle(weight=ft.FontWeight.W_600, color=COLOR_INCOME),
         read_only=True,
-        bgcolor=COLOR_SURFACE_HIGH,
+        bgcolor=COLOR_SURFACE,
     )
 
     # 2. Campos para Modo $ Efectivo / $ Digital
@@ -200,7 +257,8 @@ def crear_formulario_registro(
         hint_text="0.00",
         col={"xs": 12, "sm": 6},
         border=borde_campo,
-        text_size=13,
+        text_size=17,
+        text_style=ft.TextStyle(weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
         keyboard_type=ft.KeyboardType.NUMBER,
         bgcolor=COLOR_SURFACE_HIGH,
     )
@@ -210,9 +268,10 @@ def crear_formulario_registro(
         value="Bs. 0.00",
         col={"xs": 12, "sm": 6},
         border=borde_campo,
-        text_size=13,
+        text_size=14,
+        text_style=ft.TextStyle(weight=ft.FontWeight.W_600, color=COLOR_INCOME),
         read_only=True,
-        bgcolor=COLOR_SURFACE_HIGH,
+        bgcolor=COLOR_SURFACE,
     )
 
     # Fila responsiva de montos condicionales
@@ -230,6 +289,7 @@ def crear_formulario_registro(
         label="Banco Emisor",
         value="Banco de Venezuela",
         col={"xs": 12, "sm": 12},
+        expand=True,
         border=borde_campo,
         text_size=13,
         bgcolor=COLOR_SURFACE_HIGH,
@@ -240,6 +300,7 @@ def crear_formulario_registro(
         label="Categoría Contable",
         value=CATEGORIAS_POR_TIPO["Ingreso"][0],
         col={"xs": 12, "sm": 12},
+        expand=True,
         border=borde_campo,
         text_size=13,
         bgcolor=COLOR_SURFACE_HIGH,
@@ -259,16 +320,19 @@ def crear_formulario_registro(
     )
 
     # Botón dinámico de confirmación (adapta texto y color según Tipo Flujo)
-    txt_btn_guardar = ft.Text("Confirmar y Guardar Cobro", weight=ft.FontWeight.BOLD, color="#0B0F19")
-    icon_btn_guardar = ft.Icon(ft.Icons.CHECK_CIRCLE, color="#0B0F19")
+    txt_btn_guardar = ft.Text("Confirmar y Guardar Cobro", weight=ft.FontWeight.BOLD, color=COLOR_ON_ACCENT, size=14)
+    icon_btn_guardar = ft.Icon(ft.Icons.CHECK_CIRCLE_ROUNDED, color=COLOR_ON_ACCENT, size=20)
     btn_guardar = ft.FilledButton(
         content=ft.Row(
             alignment=ft.MainAxisAlignment.CENTER,
             spacing=8,
             controls=[icon_btn_guardar, txt_btn_guardar],
         ),
-        style=ft.ButtonStyle(bgcolor=COLOR_ACCENT),
-        height=48,
+        style=ft.ButtonStyle(
+            bgcolor=COLOR_ACCENT,
+            shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(14)),
+        ),
+        height=50,
         on_click=lambda e: confirmar_guardar(e),
     )
 
@@ -303,21 +367,31 @@ def crear_formulario_registro(
             btn_guardar.style = ft.ButtonStyle(bgcolor=COLOR_EXPENSE)
             txt_origen.label = "Proveedor / Beneficiario"
             txt_origen.hint_text = "Nombre del proveedor o persona a pagar"
+            dropdown_documento_fiscal.value = None
+            dropdown_documento_fiscal.visible = False
+            bloque_documento_fiscal.visible = False
         else:
             txt_btn_guardar.value = "Confirmar y Guardar Cobro"
-            txt_btn_guardar.color = "#0B0F19"
-            icon_btn_guardar.name = ft.Icons.CHECK_CIRCLE
-            icon_btn_guardar.color = "#0B0F19"
-            btn_guardar.style = ft.ButtonStyle(bgcolor=COLOR_ACCENT)
+            txt_btn_guardar.color = COLOR_ON_ACCENT
+            icon_btn_guardar.name = ft.Icons.CHECK_CIRCLE_ROUNDED
+            icon_btn_guardar.color = COLOR_ON_ACCENT
+            btn_guardar.style = ft.ButtonStyle(
+                bgcolor=COLOR_ACCENT,
+                shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(14)),
+            )
             modo = "pago_movil"
             if hasattr(seg_tipo_cobro, "selected") and seg_tipo_cobro.selected:
                 sel = seg_tipo_cobro.selected
                 modo = list(sel)[0] if isinstance(sel, (list, tuple, set)) and len(sel) > 0 else (sel if isinstance(sel, str) else "pago_movil")
             txt_origen.label = "Nombre / Emisor" if modo == "pago_movil" else "Cliente / Pagador"
             txt_origen.hint_text = "Nombre del pagador o cliente"
+            dropdown_documento_fiscal.visible = True
+            bloque_documento_fiscal.visible = True
 
         try:
             dropdown_categoria.update()
+            dropdown_documento_fiscal.update()
+            bloque_documento_fiscal.update()
             btn_guardar.update()
             txt_origen.update()
         except Exception:
@@ -327,6 +401,7 @@ def crear_formulario_registro(
         label="Tipo Flujo",
         value="Ingreso",
         col={"xs": 12, "sm": 12},
+        expand=True,
         border=borde_campo,
         text_size=13,
         bgcolor=COLOR_SURFACE_HIGH,
@@ -340,17 +415,17 @@ def crear_formulario_registro(
 
     # --- RECALCULAR CONVERSIONES EN TIEMPO REAL ---
     def recalcular_conversion_bs(e=None):
-        """Calcula monto USD cuando se escribe en Bs."""
+        """Calcula equivalente en USD ($) usando la tasa BCV seleccionada (USD o EUR como referencia)."""
         try:
             monto_bs = limpiar_monto(txt_monto_bs.value)
-            simbolo = "€ " if tasa_activa["moneda"] == "EUR" else "$ "
-            txt_monto_usd_calc.label = f"Monto Convertido ({tasa_activa['moneda']})"
+            ref_tag = "Ref. EUR BCV" if tasa_activa["moneda"] == "EUR" else "Ref. USD BCV"
+            txt_monto_usd_calc.label = f"Equivalente ($ · {ref_tag})"
 
             if tasa_activa["valor"] > 0 and monto_bs > 0:
                 calculado = monto_bs / tasa_activa["valor"]
-                txt_monto_usd_calc.value = f"{simbolo}{calculado:,.2f}"
+                txt_monto_usd_calc.value = f"$ {calculado:,.2f}"
             else:
-                txt_monto_usd_calc.value = f"{simbolo}0.00"
+                txt_monto_usd_calc.value = "$ 0.00"
         except Exception:
             txt_monto_usd_calc.value = "$ 0.00"
 
@@ -360,7 +435,7 @@ def crear_formulario_registro(
             pass
 
     def recalcular_conversion_usd(e=None):
-        """Calcula equivalente en Bs. cuando se escribe en USD ($)."""
+        """Calcula equivalente en Bs. cuando se escribe en USD ($) usando la tasa BCV de referencia."""
         try:
             monto_usd = limpiar_monto(txt_monto_usd_input.value)
             if tasa_activa["valor"] > 0 and monto_usd > 0:
@@ -379,18 +454,20 @@ def crear_formulario_registro(
     txt_monto_bs.on_change = recalcular_conversion_bs
     txt_monto_usd_input.on_change = recalcular_conversion_usd
 
-    # --- SELECTOR DE TASAS (USD / EUR) ---
+    # --- SELECTOR DE TASA DE REFERENCIA (USD BCV / EUR BCV) ---
+    # Nota de negocio: EUR BCV se usa únicamente como tasa de referencia para
+    # convertir Bs. <-> USD; el dinero recibido en divisas sigue siendo USD ($).
     def cambiar_tasa(moneda: str):
         tasa_activa["moneda"] = moneda
         tasa_activa["valor"] = tasas[moneda]
         txt_tasa_display.value = f"Bs. {tasa_activa['valor']:.2f}"
-        txt_monto_usd_input.label = "Monto (€)" if moneda == "EUR" else "Monto ($)"
+        txt_monto_usd_input.label = "Monto ($)"
 
         btn_usd.bgcolor = COLOR_ACCENT if moneda == "USD" else COLOR_SURFACE_HIGH
-        btn_usd.content.color = "#0B0F19" if moneda == "USD" else ft.Colors.WHITE
+        btn_usd.content.color = COLOR_ON_ACCENT if moneda == "USD" else COLOR_TEXT_PRIMARY
 
         btn_eur.bgcolor = COLOR_ACCENT if moneda == "EUR" else COLOR_SURFACE_HIGH
-        btn_eur.content.color = "#0B0F19" if moneda == "EUR" else ft.Colors.WHITE
+        btn_eur.content.color = COLOR_ON_ACCENT if moneda == "EUR" else COLOR_TEXT_PRIMARY
 
         recalcular_conversion_bs()
         recalcular_conversion_usd()
@@ -403,19 +480,19 @@ def crear_formulario_registro(
             pass
 
     btn_usd = ft.Container(
-        content=ft.Text("USD BCV", size=12, weight=ft.FontWeight.BOLD, color="#0B0F19"),
+        content=ft.Text("USD BCV", size=11, weight=ft.FontWeight.BOLD, color=COLOR_ON_ACCENT),
         bgcolor=COLOR_ACCENT,
-        padding=ft.Padding.symmetric(horizontal=14, vertical=8),
-        border_radius=ft.BorderRadius.all(10),
+        padding=ft.Padding.symmetric(horizontal=12, vertical=6),
+        border_radius=ft.BorderRadius.all(20),
         ink=True,
         on_click=lambda _: cambiar_tasa("USD"),
     )
 
     btn_eur = ft.Container(
-        content=ft.Text("EUR BCV", size=12, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE),
+        content=ft.Text("EUR BCV", size=11, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
         bgcolor=COLOR_SURFACE_HIGH,
-        padding=ft.Padding.symmetric(horizontal=14, vertical=8),
-        border_radius=ft.BorderRadius.all(10),
+        padding=ft.Padding.symmetric(horizontal=12, vertical=6),
+        border_radius=ft.BorderRadius.all(20),
         ink=True,
         on_click=lambda _: cambiar_tasa("EUR"),
     )
@@ -515,28 +592,43 @@ def crear_formulario_registro(
             page.update()
             mostrar_snackbar(page, f"Error al abrir selector: {ex}", es_exito=False)
 
-    # --- CONTENEDOR OCR CONDICIONAL ---
+    # --- CONTENEDOR OCR CONDICIONAL (COMPACTO FUTURISTA) ---
     card_ocr = ft.Container(
-        bgcolor=COLOR_SURFACE_HIGH,
+        gradient=gradiente_holo(),
         border_radius=ft.BorderRadius.all(16),
-        padding=ft.Padding.all(16),
-        border=ft.Border.all(1, COLOR_BORDER),
+        padding=ft.Padding.symmetric(horizontal=14, vertical=12),
+        border=ft.Border.all(1, ft.Colors.with_opacity(0.35, COLOR_ACCENT)),
+        shadow=sombra_glow(COLOR_ACCENT, blur=14, opacity=0.10),
         visible=True,
-        content=ft.Column(
-            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-            spacing=8,
+        content=ft.Row(
+            spacing=12,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
             controls=[
-                ft.Icon(ft.Icons.DOCUMENT_SCANNER_ROUNDED, size=32, color=COLOR_ACCENT),
-                ft.Text(
-                    "Cargar Comprobante Pago Móvil",
-                    size=13,
-                    weight=ft.FontWeight.BOLD,
-                    color=ft.Colors.WHITE,
+                ft.Container(
+                    width=42,
+                    height=42,
+                    border_radius=ft.BorderRadius.all(12),
+                    bgcolor=ft.Colors.with_opacity(0.16, COLOR_ACCENT),
+                    border=ft.Border.all(1, ft.Colors.with_opacity(0.35, COLOR_ACCENT)),
+                    alignment=ft.Alignment(0, 0),
+                    content=ft.Icon(ft.Icons.DOCUMENT_SCANNER_ROUNDED, size=22, color=COLOR_ACCENT),
                 ),
-                progreso_ocr,
-                lbl_estado_ocr,
+                ft.Column(
+                    expand=True,
+                    spacing=2,
+                    controls=[
+                        ft.Text(
+                            "Escanear Comprobante",
+                            size=13,
+                            weight=ft.FontWeight.BOLD,
+                            color=COLOR_TEXT_PRIMARY,
+                        ),
+                        lbl_estado_ocr,
+                        progreso_ocr,
+                    ],
+                ),
                 ft.FilledTonalButton(
-                    "Buscar Archivo",
+                    "Escanear",
                     icon=ft.Icons.IMAGE_SEARCH,
                     on_click=abrir_selector,
                 ),
@@ -625,30 +717,15 @@ def crear_formulario_registro(
         except Exception:
             pass
 
-    # --- SELECTOR SEGMENTADO DE TIPO DE COBRO ---
-    seg_tipo_cobro = ft.SegmentedButton(
-        selected=["pago_movil"],
-        allow_empty_selection=False,
-        allow_multiple_selection=False,
-        show_selected_icon=False,
-        segments=[
-            ft.Segment(
-                value="pago_movil",
-                label=ft.Text("Bs. Pago Móvil", size=11, weight=ft.FontWeight.BOLD),
-                icon=ft.Icon(ft.Icons.PHONE_ANDROID_ROUNDED, size=15),
-            ),
-            ft.Segment(
-                value="cash_usd",
-                label=ft.Text("$ Efectivo", size=11, weight=ft.FontWeight.BOLD),
-                icon=ft.Icon(ft.Icons.PAYMENTS_OUTLINED, size=15),
-            ),
-            ft.Segment(
-                value="digital_usd",
-                label=ft.Text("$ Digital", size=11, weight=ft.FontWeight.BOLD),
-                icon=ft.Icon(ft.Icons.ACCOUNT_BALANCE_WALLET_OUTLINED, size=15),
-            ),
+    # --- SELECTOR UNIFICADO DE TIPO DE COBRO (OBSIDIAN GLASS DOCK) ---
+    seg_tipo_cobro = CyberSegmentedTabs(
+        items=[
+            ("pago_movil", "Pago Móvil", ft.Icons.PHONE_ANDROID_ROUNDED),
+            ("cash_usd", "$ Efectivo", ft.Icons.PAYMENTS_OUTLINED),
+            ("digital_usd", "$ Digital", ft.Icons.ACCOUNT_BALANCE_WALLET_OUTLINED),
         ],
-        on_change=al_cambiar_tipo_cobro,
+        initial_value="pago_movil",
+        on_change=lambda _v=None: al_cambiar_tipo_cobro(None),
     )
 
     # --- CONFIRMAR Y GUARDAR COBRO MULTIDIVISA ---
@@ -667,10 +744,10 @@ def crear_formulario_registro(
                     modo = sel
             ref_val = str(txt_referencia.value or "").strip()
             tasa_v = tasa_activa["valor"] if tasa_activa["valor"] > 0 else 1.0
-            tasa_usd_ref = tasas["USD"] if tasas["USD"] > 0 else tasa_v
-            moneda_sel = tasa_activa.get("moneda", "USD")
 
             # 1. Validaciones específicas según el tipo de cobro
+            # Nota: La tasa EUR BCV solo actúa como tasa de referencia para el equivalente en Bs.;
+            # el dinero recibido en efectivo o digital siempre es USD ($).
             if modo == "pago_movil":
                 monto_bs_num = limpiar_monto(txt_monto_bs.value)
                 if monto_bs_num <= 0:
@@ -688,37 +765,29 @@ def crear_formulario_registro(
             elif modo == "cash_usd":
                 monto_usd_num = limpiar_monto(txt_monto_usd_input.value)
                 if monto_usd_num <= 0:
-                    mostrar_snackbar(page, f"⚠️ Ingrese un monto en {moneda_sel} válido mayor a cero.", es_exito=False)
+                    mostrar_snackbar(page, "⚠️ Ingrese un monto en USD ($) válido mayor a cero.", es_exito=False)
                     return
 
                 if not ref_val:
                     ref_val = f"EFEC-{datetime.now().strftime('%y%m%d%H%M%S')}"
 
                 monto_bs_num = round(monto_usd_num * tasa_v, 2)
-                moneda_op = moneda_sel
-                monto_operacion = (
-                    round(monto_bs_num / tasa_usd_ref, 2)
-                    if moneda_op == "EUR" and tasa_usd_ref > 0
-                    else monto_usd_num
-                )
+                moneda_op = "USD"
+                monto_operacion = monto_usd_num
                 banco_op = "Caja Efectivo USD"
 
             else:  # digital_usd
                 monto_usd_num = limpiar_monto(txt_monto_usd_input.value)
                 if monto_usd_num <= 0:
-                    mostrar_snackbar(page, f"⚠️ Ingrese un monto en {moneda_sel} válido mayor a cero.", es_exito=False)
+                    mostrar_snackbar(page, "⚠️ Ingrese un monto en USD ($) válido mayor a cero.", es_exito=False)
                     return
 
                 if not ref_val:
                     ref_val = f"DIG-{datetime.now().strftime('%y%m%d%H%M%S')}"
 
                 monto_bs_num = round(monto_usd_num * tasa_v, 2)
-                moneda_op = moneda_sel
-                monto_operacion = (
-                    round(monto_bs_num / tasa_usd_ref, 2)
-                    if moneda_op == "EUR" and tasa_usd_ref > 0
-                    else monto_usd_num
-                )
+                moneda_op = "USD"
+                monto_operacion = monto_usd_num
                 banco_op = dropdown_banco.value or "Zelle / Digital"
 
             # 2. Billetera destino
@@ -731,16 +800,46 @@ def crear_formulario_registro(
 
             fecha_val = str(txt_fecha.value or "").strip() or datetime.now().strftime("%Y-%m-%d")
             tipo_sel = dropdown_tipo.value or "Ingreso"
+            doc_fiscal_id = str(dropdown_documento_fiscal.value or "").strip()
+            doc_sel_obj = docs_pendientes_map.get(doc_fiscal_id) if doc_fiscal_id else None
+
+            # 2.5 Regla obligatoria: todo Ingreso debe aplicarse o abonarse a una Factura o Nota de Entrega
+            if tipo_sel == "Ingreso":
+                if not doc_fiscal_id:
+                    mostrar_alerta(
+                        page,
+                        "Factura o Nota de Entrega Obligatoria",
+                        "⚠️ Cada cobro (ingreso) debe vincularse o abonarse a una Factura o Nota de Entrega pendiente.\n\n"
+                        "Selecciona un documento en la lista o emite uno primero desde la pestaña Facturas.",
+                    )
+                    return
+                if doc_sel_obj is not None:
+                    saldo_doc_bs = float(doc_sel_obj.get("saldo_pendiente_bs") or 0)
+                    if saldo_doc_bs > 0 and monto_bs_num > saldo_doc_bs + 0.05:
+                        mostrar_alerta(
+                            page,
+                            "Monto Excede el Saldo del Documento",
+                            f"⚠️ El monto del cobro (Bs. {monto_bs_num:,.2f}) supera el saldo pendiente de "
+                            f"{doc_sel_obj.get('numero_documento', 'este documento')} (Bs. {saldo_doc_bs:,.2f}).",
+                        )
+                        return
+
             cats_validas = CATEGORIAS_POR_TIPO.get(tipo_sel, CATEGORIAS_POR_TIPO["Ingreso"])
             cat_sel = dropdown_categoria.value
             if cat_sel not in cats_validas:
                 cat_sel = cats_validas[0] if cats_validas else "Ventas / Facturación"
 
+            origen_default = (
+                str(doc_sel_obj.get("cliente_razon_social_snapshot") or "").strip()
+                if doc_sel_obj
+                else ""
+            ) or ("Cliente Mostrador" if modo != "pago_movil" else "No especificado")
+
             sesion_actual = SessionManager.obtener_sesion() or {}
             datos = {
                 "fecha": fecha_val,
                 "referencia": ref_val,
-                "origen": str(txt_origen.value or "").strip() or ("Cliente Mostrador" if modo != "pago_movil" else "No especificado"),
+                "origen": str(txt_origen.value or "").strip() or origen_default,
                 "monto_bs": monto_bs_num,
                 "monto_usd": monto_usd_num,
                 "moneda": moneda_op,
@@ -809,7 +908,52 @@ def crear_formulario_registro(
                 )
                 return
 
-            # 5. Feedback al usuario con saldo en tiempo real
+            # 5. Conciliación obligatoria contra Factura / Nota de Entrega en el Backend Ubuntu
+            if tipo_sel == "Ingreso" and doc_fiscal_id and page and hasattr(page, "run_task"):
+                monto_para_doc = monto_bs_num if moneda_op == "VES" else monto_usd_num
+                tasa_para_doc = tasa_v if tasa_v > 0 else 56.50
+                tipo_cobro_api = modo
+                ikey_conc = api_fact.generar_idempotency_key()
+
+                async def _conciliar_doc_bg(
+                    d_id=doc_fiscal_id,
+                    m_val=monto_para_doc,
+                    mon_val=moneda_op,
+                    t_val=tasa_para_doc,
+                    modo_val=tipo_cobro_api,
+                    r_val=ref_val,
+                    b_val=banco_op,
+                    ik=ikey_conc,
+                ):
+                    res_c = await asyncio.to_thread(
+                        api_fact.conciliar_pago,
+                        documento_id=d_id,
+                        monto_pago=f"{m_val:.2f}",
+                        moneda_pago=mon_val,
+                        tasa_cambio_aplicada=f"{t_val:.4f}",
+                        tipo_cobro=modo_val,
+                        referencia_pago=r_val,
+                        banco_o_canal=b_val,
+                        idempotency_key=ik,
+                    )
+                    if res_c.get("ok"):
+                        d_c = res_c["data"]
+                        mostrar_snackbar(
+                            page,
+                            f"✅ Pago conciliado en documento ({d_c.get('documento_estado_cobro')} · Saldo Bs. {float(d_c.get('documento_saldo_pendiente_bs') or 0):,.2f})",
+                            es_exito=True,
+                        )
+                        await cargar_documentos_pendientes_bg()
+                    else:
+                        mostrar_snackbar(
+                            page,
+                            f"⚠️ Cobro local guardado, pero no se concilió en servidor: {res_c.get('error', 'sin conexión')}",
+                            es_exito=False,
+                        )
+
+                page.run_task(_conciliar_doc_bg)
+
+            # 6. Feedback al usuario con saldo en tiempo real
             nom_b = res_billetera.get("wallet_name", "Billetera")
             nuevo_sal = res_billetera.get("new_balance", 0.0)
             mon_b = res_billetera.get("currency", moneda_op)
@@ -821,7 +965,7 @@ def crear_formulario_registro(
                 es_exito=True,
             )
 
-            # 6. Limpieza para nuevo cobro y actualización del dropdown de billeteras
+            # 7. Limpieza para nuevo cobro y actualización del dropdown de billeteras
             txt_referencia.value = ""
             txt_origen.value = ""
             txt_monto_bs.value = ""
@@ -843,68 +987,178 @@ def crear_formulario_registro(
             tipo_label = "egreso" if dropdown_tipo.value == "Egreso" else "cobro"
             mostrar_snackbar(page, f"Error al registrar {tipo_label}: {ex}", es_exito=False)
 
-    # --- RETORNO DE LA VISTA COMPLETA (ListView Slate) ---
-    form_container = ft.ListView(
-        expand=True,
-        spacing=14,
-        padding=ft.Padding.symmetric(horizontal=16, vertical=12),
-        controls=[
-            # 1. Selector de Tipo de Cobro Multimoneda
-            ft.Container(
-                alignment=ft.Alignment(0, 0),
-                content=seg_tipo_cobro,
-            ),
-
-            # 2. Tarjeta Selección Dinámica de Tasa BCV
-            ft.Container(
-                bgcolor=COLOR_SURFACE,
-                padding=ft.Padding.all(12),
-                border_radius=ft.BorderRadius.all(14),
-                border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
-                content=ft.Column(
-                    spacing=8,
+    # --- BLOQUE OBLIGATORIO DE FACTURA / NOTA DE ENTREGA (SIEMPRE VISIBLE EN INGRESOS) ---
+    bloque_documento_fiscal = ft.Container(
+        gradient=gradiente_glass(),
+        bgcolor=COLOR_SURFACE,
+        padding=ft.Padding.all(14),
+        border_radius=ft.BorderRadius.all(16),
+        border=ft.Border.all(1, ft.Colors.with_opacity(0.32, COLOR_ACCENT)),
+        visible=True,
+        content=ft.Column(
+            spacing=8,
+            controls=[
+                ft.Row(
+                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
                     controls=[
                         ft.Row(
-                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                            spacing=6,
+                            controls=[
+                                ft.Icon(ft.Icons.RECEIPT_LONG_ROUNDED, color=COLOR_ACCENT, size=16),
+                                ft.Text(
+                                    "DOCUMENTO A COBRAR (OBLIGATORIO)",
+                                    size=10,
+                                    weight=ft.FontWeight.W_700,
+                                    color=COLOR_ACCENT,
+                                ),
+                            ],
+                        ),
+                        ft.Row(
+                            spacing=0,
+                            controls=[
+                                ft.IconButton(
+                                    ft.Icons.REFRESH_ROUNDED,
+                                    icon_size=16,
+                                    icon_color=COLOR_TEXT_MUTED,
+                                    tooltip="Actualizar documentos pendientes",
+                                    on_click=(
+                                        lambda _: page.run_task(cargar_documentos_pendientes_bg)
+                                        if (page and hasattr(page, "run_task"))
+                                        else None
+                                    ),
+                                ),
+                                ft.TextButton(
+                                    "+ Emitir",
+                                    style=ft.ButtonStyle(
+                                        color=COLOR_ACCENT,
+                                        padding=ft.Padding.symmetric(horizontal=6, vertical=2),
+                                    ),
+                                    on_click=(lambda _: ir_a_pestana(6)) if callable(ir_a_pestana) else None,
+                                ),
+                            ],
+                        ),
+                    ],
+                ),
+                ft.Row([dropdown_documento_fiscal]),
+                lbl_info_doc_fiscal,
+            ],
+        ),
+    )
+
+    # --- PANEL PLEGABLE DE OPCIONES AVANZADAS (FLUJO, BILLETERA, FECHA) ---
+    panel_opciones_avanzadas = ft.Container(
+        bgcolor=COLOR_SURFACE,
+        border_radius=ft.BorderRadius.all(16),
+        border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+        content=ft.ExpansionTile(
+            title=ft.Row(
+                spacing=8,
+                controls=[
+                    ft.Icon(ft.Icons.TUNE_ROUNDED, color=COLOR_ACCENT, size=16),
+                    ft.Text(
+                        "Opciones adicionales (Flujo, Billetera, Fecha)",
+                        size=12,
+                        weight=ft.FontWeight.W_600,
+                        color=COLOR_TEXT_PRIMARY,
+                    ),
+                ],
+            ),
+            expanded=False,
+            tile_padding=ft.Padding.symmetric(horizontal=14, vertical=2),
+            controls_padding=ft.Padding.only(left=14, right=14, top=12, bottom=14),
+            shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(16)),
+            collapsed_shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(16)),
+            controls=[
+                ft.Column(
+                    spacing=10,
+                    controls=[
+                        ft.Row([dropdown_tipo]),
+                        ft.Row([dropdown_billetera]),
+                        ft.Row([dropdown_categoria]),
+                        txt_origen,
+                        txt_fecha,
+                        txt_descripcion,
+                    ],
+                )
+            ],
+        ),
+    )
+
+    # --- RETORNO DE LA VISTA COMPLETA (Obsidian Cyber-Cyan Simplificado) ---
+    form_container = ft.ListView(
+        expand=True,
+        spacing=12,
+        padding=ft.Padding.symmetric(horizontal=16, vertical=12),
+        controls=[
+            # 1. Selector unificado de Tipo de Cobro Multimoneda
+            seg_tipo_cobro,
+
+            # 2. Barra compacta de Tasa Oficial BCV
+            ft.Container(
+                gradient=gradiente_glass(),
+                bgcolor=COLOR_SURFACE,
+                padding=ft.Padding.symmetric(horizontal=14, vertical=10),
+                border_radius=ft.BorderRadius.all(16),
+                border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+                content=ft.Row(
+                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    controls=[
+                        ft.Column(
+                            spacing=1,
                             controls=[
                                 ft.Text(
-                                    "Tasa Oficial BCV de Referencia",
-                                    size=12,
+                                    "Tasa Oficial BCV",
+                                    size=10,
                                     color=COLOR_TEXT_MUTED,
                                     weight=ft.FontWeight.W_600,
                                 ),
                                 txt_tasa_display,
                             ],
                         ),
-                        ft.Row(spacing=8, controls=[btn_usd, btn_eur]),
+                        ft.Row(spacing=6, controls=[btn_usd, btn_eur]),
                     ],
                 ),
             ),
 
-            # 3. Tarjeta Cargar y Escanear Comprobante (Solo visible en Pago Móvil)
+            # 3. Escáner OCR compacto (solo en Pago Móvil)
             card_ocr,
 
-            # 4. Datos del Cobro
-            ft.Text(
-                "Datos del Cobro y Tesorería",
-                size=13,
-                weight=ft.FontWeight.BOLD,
-                color=COLOR_TEXT_MUTED,
-            ),
-            ft.ResponsiveRow([txt_fecha, txt_referencia], spacing=8, run_spacing=8),
-            txt_origen,
-            row_monto_bs_group,
-            row_monto_usd_group,
-            dropdown_billetera,
-            dropdown_tipo,
-            dropdown_banco,
-            dropdown_categoria,
-            txt_descripcion,
+            # 4. Selección OBLIGATORIA de Factura o Nota de Entrega (en Ingresos)
+            bloque_documento_fiscal,
 
-            # 5. Botón de Confirmación
-            ft.Container(height=4),
+            # 5. Datos esenciales del cobro
+            ft.Container(
+                gradient=gradiente_glass(),
+                bgcolor=COLOR_SURFACE,
+                padding=ft.Padding.all(14),
+                border_radius=ft.BorderRadius.all(16),
+                border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+                content=ft.Column(
+                    spacing=10,
+                    controls=[
+                        ft.Text(
+                            "Datos del Cobro",
+                            size=11,
+                            weight=ft.FontWeight.BOLD,
+                            color=COLOR_TEXT_MUTED,
+                        ),
+                        row_monto_bs_group,
+                        row_monto_usd_group,
+                        txt_referencia,
+                        ft.Row([dropdown_banco]),
+                    ],
+                ),
+            ),
+
+            # 6. Opciones avanzadas plegables
+            panel_opciones_avanzadas,
+
+            # 7. Botón de Confirmación luminoso
+            ft.Container(height=2),
             btn_guardar,
-            ft.Container(height=36),
+            ft.Container(height=28),
         ],
     )
 
@@ -926,7 +1180,62 @@ def crear_formulario_registro(
         except Exception:
             pass
 
+    # 7. Cargar documentos pendientes en segundo plano (cliente delgado, sin bloquear UI)
+    async def cargar_documentos_pendientes_bg():
+        try:
+            r_pend = await asyncio.to_thread(api_fact.listar_documentos, estado_cobro="PENDIENTE", limit=25)
+            r_parc = await asyncio.to_thread(api_fact.listar_documentos, estado_cobro="ABONADO_PARCIAL", limit=25)
+            docs_abiertos = []
+            if r_pend.get("ok"):
+                docs_abiertos.extend(r_pend.get("data") or [])
+            if r_parc.get("ok"):
+                docs_abiertos.extend(r_parc.get("data") or [])
+
+            docs_pendientes_map.clear()
+            opciones = []
+            for d in docs_abiertos:
+                if d.get("tipo_documento") == "NOTA_CREDITO":
+                    continue
+                if d.get("estado_fiscal") not in ("EMITIDO", "CONTINGENCIA"):
+                    continue
+                doc_key = str(d["id"])
+                docs_pendientes_map[doc_key] = d
+                num = d.get("numero_documento") or "DOC"
+                cli = str(d.get("cliente_razon_social_snapshot") or "")[:18]
+                saldo = float(d.get("saldo_pendiente_bs") or 0)
+                opciones.append(
+                    ft.dropdown.Option(
+                        key=doc_key,
+                        text=f"{num} · {cli} (Saldo Bs. {saldo:,.2f})",
+                    )
+                )
+
+            dropdown_documento_fiscal.options = opciones
+            val_prev = str(dropdown_documento_fiscal.value or "").strip()
+            if opciones:
+                if val_prev not in docs_pendientes_map:
+                    dropdown_documento_fiscal.value = opciones[0].key
+                _al_seleccionar_doc_fiscal()
+            else:
+                dropdown_documento_fiscal.value = None
+                if not r_pend.get("ok") and not r_parc.get("ok"):
+                    lbl_info_doc_fiscal.value = "⚠️ Sin conexión con el servidor de facturación. Pulsa 🔄 para reintentar."
+                else:
+                    lbl_info_doc_fiscal.value = "⚠️ No hay Facturas ni Notas de Entrega pendientes. Emite una con '+ Emitir'."
+                lbl_info_doc_fiscal.color = COLOR_EXPENSE
+                try:
+                    lbl_info_doc_fiscal.update()
+                except Exception:
+                    pass
+            try:
+                dropdown_documento_fiscal.update()
+            except Exception:
+                pass
+        except Exception:
+            pass
+
     if page and hasattr(page, "run_task"):
         page.run_task(refrescar_tasas_segundo_plano)
+        page.run_task(cargar_documentos_pendientes_bg)
 
     return form_container

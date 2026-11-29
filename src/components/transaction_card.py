@@ -1,16 +1,19 @@
 import flet as ft
 from src.theme.colors import (
-    COLOR_SURFACE,
-    COLOR_TEXT_MUTED,
-    COLOR_INCOME,
-    COLOR_EXPENSE,
     COLOR_ACCENT,
     COLOR_BORDER_SUBTLE,
+    COLOR_EXPENSE,
+    COLOR_INCOME,
+    COLOR_SURFACE,
+    COLOR_TEXT_MUTED,
+    COLOR_TEXT_PRIMARY,
+    COLOR_WARN,
 )
+from src.theme.styles import gradiente_glass
 
 
 class MobileTransaccion(ft.Container):
-    """Elemento visual de transacción para la lista de movimientos con diseño Neobanco estructurado (estilo Tesorería FX)."""
+    """Tarjeta de movimiento simplificada y escaneable con estética Obsidian Glass."""
 
     def __init__(
         self,
@@ -29,35 +32,37 @@ class MobileTransaccion(ft.Container):
     ):
         super().__init__()
         self.bgcolor = COLOR_SURFACE
-        self.border_radius = ft.BorderRadius.all(12)
-        self.padding = ft.Padding.all(12)
+        self.gradient = gradiente_glass()
+        self.border_radius = ft.BorderRadius.all(16)
+        self.padding = ft.Padding.symmetric(horizontal=14, vertical=12)
         self.border = ft.Border.all(1, COLOR_BORDER_SUBTLE)
         self.ink = True
         if on_click:
             self.on_click = on_click
 
         color_tipo = COLOR_INCOME if es_ingreso else COLOR_EXPENSE
+        icono_flujo = ft.Icons.SOUTH_WEST_ROUNDED if es_ingreso else ft.Icons.NORTH_EAST_ROUNDED
         prefijo = "+" if es_ingreso else "-"
 
-        # 1. Determinación de Badge de Tipo/Moneda
+        # 1. Determinación de Badge compacto de canal
         banco_str = str(banco or "Banco").strip()
         b_lower = banco_str.lower()
         t_cobro_lower = str(tipo_cobro or "").lower()
 
         if t_cobro_lower == "cash_usd" or "efectivo" in b_lower:
-            badge_texto = "EFECTIVO USD"
+            badge_texto = "EFECTIVO"
             badge_color = COLOR_INCOME
         elif t_cobro_lower == "digital_usd" or "zelle" in b_lower:
             badge_texto = "ZELLE"
             badge_color = COLOR_ACCENT
         elif "paypal" in b_lower or "binance" in b_lower or "zinli" in b_lower:
-            badge_texto = "USD DIGITAL"
+            badge_texto = "DIGITAL"
             badge_color = COLOR_ACCENT
         else:
             badge_texto = "PAGO MÓVIL"
-            badge_color = ft.Colors.AMBER_400
+            badge_color = COLOR_WARN
 
-        # Fecha formateada limpia
+        # Fecha corta limpia
         fecha_str = str(fecha or "").strip()
         try:
             fecha_corta = fecha_str[:16].replace("T", " ")
@@ -73,70 +78,80 @@ class MobileTransaccion(ft.Container):
         if not titulo_cliente or titulo_cliente in ("N/A", "No especificado"):
             titulo_cliente = descripcion or banco_str or "Cliente Mostrador"
 
-        # 4. Fila inferior de referencia y cuenta
-        ref_texto = f"Ref: {ref}" if ref else "Sin ref."
-        cuenta_afectada = f"{banco_str} · {texto_secundario}" if texto_secundario else banco_str
+        # 4. Metadato compacto (Ref + Fecha)
+        ref_texto = f"Ref {ref}" if ref else banco_str
+        meta_inferior = f"{ref_texto} · {fecha_corta}" if fecha_corta else ref_texto
 
-        self.content = ft.Column(
-            spacing=5,
+        self.content = ft.Row(
+            spacing=12,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
             controls=[
-                # Fila 1: Badge a la izquierda y fecha/hora a la derecha
-                ft.Row(
-                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                    controls=[
-                        ft.Container(
-                            content=ft.Text(
-                                badge_texto,
-                                size=9,
-                                weight=ft.FontWeight.BOLD,
-                                color=badge_color,
-                            ),
-                            padding=ft.Padding.symmetric(horizontal=6, vertical=2),
-                            border_radius=ft.BorderRadius.all(4),
-                            bgcolor=ft.Colors.with_opacity(0.12, badge_color),
-                        ),
-                        ft.Text(fecha_corta, size=10, color=COLOR_TEXT_MUTED),
-                    ],
+                # Indicador direccional luminoso
+                ft.Container(
+                    width=36,
+                    height=36,
+                    border_radius=ft.BorderRadius.all(12),
+                    bgcolor=ft.Colors.with_opacity(0.12, color_tipo),
+                    border=ft.Border.all(1, ft.Colors.with_opacity(0.28, color_tipo)),
+                    alignment=ft.Alignment(0, 0),
+                    content=ft.Icon(icono_flujo, color=color_tipo, size=18),
                 ),
-                # Fila 2: Nombre del cliente/concepto a la izquierda y monto destacado a la derecha
-                ft.Row(
-                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                # Zona central: Título + Badge + Referencia/Fecha
+                ft.Column(
+                    expand=True,
+                    spacing=4,
                     controls=[
                         ft.Text(
                             titulo_cliente,
                             size=13,
                             weight=ft.FontWeight.BOLD,
-                            color=ft.Colors.WHITE,
-                            expand=True,
+                            color=COLOR_TEXT_PRIMARY,
                             max_lines=1,
                             overflow=ft.TextOverflow.ELLIPSIS,
                         ),
-                        ft.Text(
-                            texto_principal,
-                            size=14,
-                            weight=ft.FontWeight.BOLD,
-                            color=color_tipo,
+                        ft.Row(
+                            spacing=6,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            controls=[
+                                ft.Container(
+                                    content=ft.Text(
+                                        badge_texto,
+                                        size=8,
+                                        weight=ft.FontWeight.BOLD,
+                                        color=badge_color,
+                                    ),
+                                    padding=ft.Padding.symmetric(horizontal=6, vertical=2),
+                                    border_radius=ft.BorderRadius.all(6),
+                                    bgcolor=ft.Colors.with_opacity(0.12, badge_color),
+                                ),
+                                ft.Text(
+                                    meta_inferior,
+                                    size=10,
+                                    color=COLOR_TEXT_MUTED,
+                                    expand=True,
+                                    max_lines=1,
+                                    overflow=ft.TextOverflow.ELLIPSIS,
+                                ),
+                            ],
                         ),
                     ],
                 ),
-                # Fila 3: Referencia bancaria y cuenta afectada en texto atenuado
-                ft.Row(
-                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                # Zona derecha: Monto principal + equivalente discreto
+                ft.Column(
+                    spacing=2,
+                    horizontal_alignment=ft.CrossAxisAlignment.END,
                     controls=[
                         ft.Text(
-                            ref_texto,
-                            size=10,
-                            color=COLOR_TEXT_MUTED,
-                            max_lines=1,
-                            overflow=ft.TextOverflow.ELLIPSIS,
+                            texto_principal,
+                            size=14,
+                            weight=ft.FontWeight.W_800,
+                            color=color_tipo,
                         ),
                         ft.Text(
-                            cuenta_afectada,
+                            texto_secundario or "",
                             size=10,
                             color=COLOR_TEXT_MUTED,
-                            max_lines=1,
-                            overflow=ft.TextOverflow.ELLIPSIS,
+                            visible=bool(texto_secundario),
                         ),
                     ],
                 ),

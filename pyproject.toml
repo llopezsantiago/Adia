@@ -37,11 +37,11 @@ exclude = [
 ]
 
 [tool.flet.splash]
-color = "#0B0F19"
-dark_color = "#0B0F19"
+color = "#05070D"
+dark_color = "#05070D"
 
 [tool.flet.android]
-adaptive_icon_background = "#0B0F19"
+adaptive_icon_background = "#05070D"
 split_per_abi = false
 
 [tool.flet.android.manifest_application]

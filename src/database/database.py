@@ -1372,8 +1372,14 @@ def obtener_negocio_por_id(negocio_id: int) -> dict | None:
     conn.close()
 
 
-def actualizar_datos_negocio_db(negocio_id: int, nombre_comercio: str, rif: str) -> bool:
-  """Actualiza nombre y RIF del negocio en negocios, sesion_activa y configuracion."""
+def actualizar_datos_negocio_db(
+    negocio_id: int,
+    nombre_comercio: str,
+    rif: str,
+    direccion: str | None = None,
+    telefono: str | None = None,
+) -> bool:
+  """Actualiza nombre, RIF y opcionalmente domicilio fiscal/teléfono del negocio."""
   inicializar_bd()
   conn = obtener_conexion_bd()
   cursor = conn.cursor()
@@ -1381,10 +1387,21 @@ def actualizar_datos_negocio_db(negocio_id: int, nombre_comercio: str, rif: str)
   rif_limpio = str(rif or "").strip().upper()
   try:
     if negocio_id:
-      cursor.execute(
-          "UPDATE negocios SET nombre_comercio = ?, rif = ? WHERE id = ?",
-          (nombre_limpio, rif_limpio, int(negocio_id)),
-      )
+      if direccion is not None and telefono is not None:
+        cursor.execute(
+            "UPDATE negocios SET nombre_comercio = ?, rif = ?, direccion = ?, telefono = ? WHERE id = ?",
+            (nombre_limpio, rif_limpio, str(direccion).strip(), str(telefono).strip(), int(negocio_id)),
+        )
+      elif direccion is not None:
+        cursor.execute(
+            "UPDATE negocios SET nombre_comercio = ?, rif = ?, direccion = ? WHERE id = ?",
+            (nombre_limpio, rif_limpio, str(direccion).strip(), int(negocio_id)),
+        )
+      else:
+        cursor.execute(
+            "UPDATE negocios SET nombre_comercio = ?, rif = ? WHERE id = ?",
+            (nombre_limpio, rif_limpio, int(negocio_id)),
+        )
       cursor.execute(
           "UPDATE sesion_activa SET nombre_negocio = ? WHERE negocio_id = ?",
           (nombre_limpio, int(negocio_id)),

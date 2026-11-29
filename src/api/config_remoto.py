@@ -99,6 +99,22 @@ def obtener_url_en_cache() -> str | None:
   return _cache_url.get("url")
 
 
+def obtener_base_url_backend(forzar_refresco: bool = False) -> str | None:
+  """Retorna la URL raíz del backend Ubuntu (sin '/api/escanear') para endpoints /api/v1.
+
+  Si existe la variable de entorno ADIA_BACKEND_URL (ej. http://127.0.0.1:8000 o LAN),
+  tiene prioridad para pruebas locales o red interna sin túnel Cloudflare.
+  """
+  override = os.getenv("ADIA_BACKEND_URL", "").strip().rstrip("/")
+  if override:
+    return override.removesuffix("/api/escanear").rstrip("/")
+
+  url_ocr = obtener_url_servidor(forzar_refresco=forzar_refresco)
+  if not url_ocr:
+    return None
+  return url_ocr.removesuffix("/api/escanear").rstrip("/")
+
+
 def diagnosticar_enlace_remoto(timeout_supabase: float = 4.0, timeout_ocr: float = 4.0) -> dict:
   """Realiza un diagnóstico integral del estado del enlace OCR y Supabase.
 

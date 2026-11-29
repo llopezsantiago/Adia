@@ -10,16 +10,22 @@ from src.views.app_lock_view import crear_vista_app_lock
 from src.views.form_view import crear_formulario_registro
 from src.views.dashboard_view import crear_vista_dashboard
 from src.views.business_view import crear_vista_negocio
+from src.views.billing_view import crear_vista_facturacion
 from src.views.reconciliation_view import crear_vista_conciliacion
 from src.views.staff_manage_view import crear_vista_gestion_personal
 from src.theme.colors import (
     COLOR_BG,
+    COLOR_SURFACE,
     COLOR_ACCENT,
+    COLOR_ACCENT_SECONDARY,
     COLOR_INCOME,
     COLOR_EXPENSE,
+    COLOR_TEXT_PRIMARY,
     COLOR_TEXT_MUTED,
+    COLOR_ON_ACCENT,
     COLOR_BORDER_SUBTLE,
 )
+from src.theme.styles import construir_tema_adia, gradiente_holo, sombra_glow
 
 
 def main(page: ft.Page):
@@ -50,8 +56,11 @@ def main(page: ft.Page):
 
     page.title = "Adia Mobile"
     page.theme_mode = ft.ThemeMode.DARK
+    tema_adia = construir_tema_adia()
+    page.theme = tema_adia
+    page.dark_theme = tema_adia
     page.bgcolor = COLOR_BG
-    page.padding = 12  # Padding seguro para bordes de pantalla móvil
+    page.padding = 0  # Fondo AMOLED a pantalla completa con barra flotante
 
     # Configuración de Viewport de pruebas para simular un teléfono real (ej. 390x844)
     try:
@@ -87,7 +96,7 @@ def main(page: ft.Page):
             actions=[
                 ft.FilledButton(
                     "Entendido",
-                    style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color="#0B0F19"),
+                    style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color=COLOR_ON_ACCENT),
                     on_click=lambda _: cerrar_dialogo(page, dlg),
                 )
             ],
@@ -142,8 +151,8 @@ def main(page: ft.Page):
     # Función de navegación centralizada con UI Guard para RBAC y cambio instantáneo (0 ms)
     def ir_a_pestana(indice: int, subpestana: int = 0):
         # 1. Retroalimentación táctil inmediata en la barra de navegación (0 ms)
-        # 0: Dashboard/Mi Turno, 1: Cobros, 2: Negocio (y subvistas 4, 5)
-        indice_visual = 2 if indice in (2, 4, 5) else (1 if indice == 1 else 0)
+        # 0: Dashboard/Mi Turno, 1: Cobros, 6: Facturas/NE, 2: Negocio (y subvistas 4, 5)
+        indice_visual = 6 if indice == 6 else (2 if indice in (2, 4, 5) else (1 if indice == 1 else 0))
         bottom_bar.actualizar_pestana_visual(indice_visual)
 
         # 2. Validación ultra-rápida en SQLite local (sin bloquear con llamadas a la nube)
@@ -177,6 +186,8 @@ def main(page: ft.Page):
             cuerpo.content = crear_vista_conciliacion(page, file_picker, ir_a_pestana)
         elif indice == 5:
             cuerpo.content = crear_vista_gestion_personal(page, on_volver=lambda: ir_a_pestana(2, subpestana=2))
+        elif indice == 6:
+            cuerpo.content = crear_vista_facturacion(page, ir_a_pestana)
 
         page.update()
 
@@ -247,7 +258,7 @@ def main(page: ft.Page):
                     ft.TextButton("Cancelar", on_click=lambda _: cerrar_dialogo(page, modal_op)),
                     ft.FilledButton(
                         "Guardar Cambios",
-                        style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color="#0B0F19"),
+                        style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color=COLOR_ON_ACCENT),
                         on_click=guardar_ajustes_operador,
                     ),
                 ],
@@ -283,17 +294,30 @@ def main(page: ft.Page):
         ])
 
         badge_rol = ft.Container(
-            content=ft.Text(rol_tag[:18], size=9, weight=ft.FontWeight.BOLD, color=color_badge),
+            content=ft.Text(rol_tag[:16], size=9, weight=ft.FontWeight.BOLD, color=color_badge),
             bgcolor=ft.Colors.with_opacity(0.12, color_badge),
-            padding=ft.Padding.symmetric(horizontal=6, vertical=2),
-            border_radius=ft.BorderRadius.all(4),
+            border=ft.Border.all(1, ft.Colors.with_opacity(0.32, color_badge)),
+            padding=ft.Padding.symmetric(horizontal=8, vertical=3),
+            border_radius=ft.BorderRadius.all(20),
             ink=es_empleado,
             on_click=modal_seguridad_operador if es_empleado else None,
             tooltip="Toca para cambiar tu PIN o huella" if es_empleado else None,
         )
 
+        emblema_adia = ft.Container(
+            width=36,
+            height=36,
+            border_radius=ft.BorderRadius.all(12),
+            gradient=gradiente_holo(),
+            border=ft.Border.all(1, ft.Colors.with_opacity(0.45, COLOR_ACCENT)),
+            shadow=sombra_glow(COLOR_ACCENT, blur=12, opacity=0.22),
+            alignment=ft.Alignment(0, 0),
+            content=ft.Icon(ft.Icons.BOLT_ROUNDED, color=COLOR_ACCENT, size=20),
+        )
+
         return ft.Container(
-            padding=ft.Padding.symmetric(horizontal=16, vertical=10),
+            bgcolor=COLOR_BG,
+            padding=ft.Padding.only(left=16, right=10, top=10, bottom=10),
             border=ft.Border(bottom=ft.BorderSide(1, COLOR_BORDER_SUBTLE)),
             content=ft.Row(
                 alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
@@ -301,23 +325,35 @@ def main(page: ft.Page):
                 controls=[
                     ft.Row(
                         expand=True,
-                        spacing=8,
+                        spacing=10,
                         vertical_alignment=ft.CrossAxisAlignment.CENTER,
                         controls=[
-                            ft.Icon(ft.Icons.WALLET, color=COLOR_ACCENT, size=24),
+                            emblema_adia,
                             ft.Column(
                                 expand=True,
                                 spacing=1,
                                 controls=[
-                                    ft.Text("ADIA", size=15, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE),
-                                    ft.Text(nombre_negocio[:22], size=10, color=COLOR_TEXT_MUTED, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+                                    ft.Row(
+                                        spacing=6,
+                                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                        controls=[
+                                            ft.Text("ADIA", size=15, weight=ft.FontWeight.W_800, color=COLOR_TEXT_PRIMARY),
+                                            badge_rol,
+                                        ],
+                                    ),
+                                    ft.Text(
+                                        nombre_negocio[:26],
+                                        size=11,
+                                        color=COLOR_TEXT_MUTED,
+                                        max_lines=1,
+                                        overflow=ft.TextOverflow.ELLIPSIS,
+                                    ),
                                 ],
                             ),
-                            badge_rol,
                         ],
                     ),
                     ft.Row(
-                        spacing=2,
+                        spacing=0,
                         controls=iconos_header,
                     ),
                 ],

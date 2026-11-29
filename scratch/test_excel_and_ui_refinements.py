@@ -298,8 +298,9 @@ class TestExcelAndUIRefinements(unittest.TestCase):
         dd_wallet = next((dd for dd in dropdowns if "Billetera" in (dd.label or "")), None)
         self.assertIsNotNone(dd_wallet, "Debe existir el dropdown de billeteras.")
 
-        # Buscar selector segmentado
-        segmented = buscar_por_tipo(vista_form, ft.SegmentedButton)
+        # Buscar selector segmentado unificado (CyberSegmentedTabs)
+        from src.components.segmented_tabs import CyberSegmentedTabs
+        segmented = buscar_por_tipo(vista_form, CyberSegmentedTabs)
         self.assertEqual(len(segmented), 1)
         seg = segmented[0]
 

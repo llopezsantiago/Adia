@@ -1,13 +1,16 @@
 import flet as ft
 from src.theme.colors import (
+    COLOR_ACCENT,
+    COLOR_BORDER_SUBTLE,
     COLOR_SURFACE,
     COLOR_TEXT_MUTED,
-    COLOR_BORDER_SUBTLE,
+    COLOR_TEXT_PRIMARY,
 )
+from src.theme.styles import gradiente_glass, gradiente_hero, sombra_glow
 
 
 class MobileKPICard(ft.Container):
-    """Tarjeta KPI para el resumen gerencial con diseño Neobanco estructurado (estilo Tesorería FX)."""
+    """Tarjeta KPI con estética Obsidian Glass y acento luminoso minimalista."""
 
     def __init__(
         self,
@@ -20,22 +23,33 @@ class MobileKPICard(ft.Container):
         horizontal: bool = False,
     ):
         super().__init__()
-        self.bgcolor = COLOR_SURFACE
-        self.border_radius = ft.BorderRadius.all(14)
         self.expand = True
-        self.border = ft.Border.all(1, COLOR_BORDER_SUBTLE)
+        self.border_radius = ft.BorderRadius.all(18)
+        self.horizontal = horizontal
+
+        color_glow = COLOR_ACCENT if color_icono == ft.Colors.WHITE else color_icono
+        if horizontal:
+            self.gradient = gradiente_hero()
+            self.border = ft.Border.all(1, ft.Colors.with_opacity(0.35, color_glow))
+            self.shadow = sombra_glow(color_glow, blur=16, opacity=0.14)
+        else:
+            self.gradient = gradiente_glass()
+            self.bgcolor = COLOR_SURFACE
+            self.border = ft.Border.all(1, ft.Colors.with_opacity(0.18, color_glow) if color_icono != ft.Colors.WHITE else COLOR_BORDER_SUBTLE)
+
         if on_click:
             self.on_click = on_click
             self.ink = True
 
-        self.horizontal = horizontal
         self.lbl_bs = ft.Text(
             bs,
-            size=17,
-            weight=ft.FontWeight.BOLD,
-            color=color_icono if color_icono != ft.Colors.WHITE else ft.Colors.WHITE,
+            size=19 if horizontal else 16,
+            weight=ft.FontWeight.W_800,
+            color=color_icono if color_icono != ft.Colors.WHITE else COLOR_TEXT_PRIMARY,
+            max_lines=1,
+            overflow=ft.TextOverflow.ELLIPSIS,
         )
-        txt_sub = usd if (not usd or usd.startswith(("≈", "$", "Bs.", "•")) or " " in usd) else f"≈ {usd}"
+        txt_sub = usd if (not usd or usd.startswith(("≈", "$", "Bs.", "•", "+", "-")) or " " in usd) else f"≈ {usd}"
         self.lbl_usd = ft.Text(
             txt_sub,
             size=11,
@@ -46,20 +60,23 @@ class MobileKPICard(ft.Container):
             overflow=ft.TextOverflow.ELLIPSIS,
         )
 
+        icono_chip = ft.Container(
+            width=40 if horizontal else 30,
+            height=40 if horizontal else 30,
+            border_radius=ft.BorderRadius.all(12 if horizontal else 10),
+            bgcolor=ft.Colors.with_opacity(0.13, color_glow),
+            border=ft.Border.all(1, ft.Colors.with_opacity(0.28, color_glow)),
+            alignment=ft.Alignment(0, 0),
+            content=ft.Icon(icono, color=color_glow, size=20 if horizontal else 16),
+        )
+
         if horizontal:
-            self.padding = ft.Padding.symmetric(horizontal=14, vertical=12)
+            self.padding = ft.Padding.symmetric(horizontal=16, vertical=14)
             self.content = ft.Row(
                 spacing=12,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 controls=[
-                    ft.Container(
-                        width=38,
-                        height=38,
-                        border_radius=ft.BorderRadius.all(10),
-                        bgcolor=ft.Colors.with_opacity(0.12, color_icono),
-                        alignment=ft.Alignment(0, 0),
-                        content=ft.Icon(icono, color=color_icono, size=20),
-                    ),
+                    icono_chip,
                     ft.Column(
                         spacing=2,
                         expand=True,
@@ -68,7 +85,9 @@ class MobileKPICard(ft.Container):
                                 titulo,
                                 size=11,
                                 color=COLOR_TEXT_MUTED,
-                                weight=ft.FontWeight.W_500,
+                                weight=ft.FontWeight.W_600,
+                                max_lines=1,
+                                overflow=ft.TextOverflow.ELLIPSIS,
                             ),
                             self.lbl_bs,
                             self.lbl_usd,
@@ -77,7 +96,7 @@ class MobileKPICard(ft.Container):
                 ],
             )
         else:
-            self.height = 108
+            self.height = 104
             self.padding = ft.Padding.all(12)
             self.content = ft.Column(
                 alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
@@ -85,14 +104,18 @@ class MobileKPICard(ft.Container):
                 controls=[
                     ft.Row(
                         alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
                         controls=[
                             ft.Text(
                                 titulo,
                                 size=11,
                                 color=COLOR_TEXT_MUTED,
-                                weight=ft.FontWeight.W_500,
+                                weight=ft.FontWeight.W_600,
+                                expand=True,
+                                max_lines=1,
+                                overflow=ft.TextOverflow.ELLIPSIS,
                             ),
-                            ft.Icon(icono, size=18, color=color_icono),
+                            icono_chip,
                         ],
                     ),
                     self.lbl_bs,
@@ -102,7 +125,6 @@ class MobileKPICard(ft.Container):
 
     def actualizar_valores(self, bs: str, usd: str = ""):
         self.lbl_bs.value = bs
-        txt_sub = usd if (not usd or usd.startswith(("≈", "$", "Bs.", "•")) or " " in usd) else f"≈ {usd}"
+        txt_sub = usd if (not usd or usd.startswith(("≈", "$", "Bs.", "•", "+", "-")) or " " in usd) else f"≈ {usd}"
         self.lbl_usd.value = txt_sub
         self.lbl_usd.visible = bool(usd)
-

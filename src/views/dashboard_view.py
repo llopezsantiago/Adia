@@ -27,12 +27,17 @@ from src.theme.colors import (
     COLOR_SURFACE,
     COLOR_SURFACE_HIGH,
     COLOR_ACCENT,
+    COLOR_ACCENT_SECONDARY,
     COLOR_INCOME,
     COLOR_EXPENSE,
+    COLOR_WARN,
+    COLOR_TEXT_PRIMARY,
     COLOR_TEXT_MUTED,
+    COLOR_ON_ACCENT,
     COLOR_BORDER,
     COLOR_BORDER_SUBTLE,
 )
+from src.theme.styles import gradiente_glass, gradiente_holo, sombra_glow
 
 
 def crear_vista_dashboard(
@@ -290,7 +295,7 @@ def crear_vista_dashboard(
             f"{pref_ves}Bs. {abs(metricas_ventas['neto_ves']):,.2f}",
             f"≈ ${metricas_ventas['neto_ves_en_usd']:,.2f} (@ {metricas_ventas['tasa_bcv']:.2f})",
             ft.Icons.POINT_OF_SALE_ROUNDED,
-            ft.Colors.AMBER_400,
+            COLOR_WARN,
         )
         card_kpi_4.data = {"tipo": "ventas_ves", "valor": metricas_ventas["neto_ves"]}
 
@@ -356,7 +361,7 @@ def crear_vista_dashboard(
             actions=[
                 ft.FilledButton(
                     "Cerrar",
-                    style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color="#0B0F19"),
+                    style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color=COLOR_ON_ACCENT),
                     on_click=lambda _: cerrar_dialogo(page, dlg),
                 )
             ],
@@ -573,7 +578,7 @@ def crear_vista_dashboard(
 
     txt_btn_excel = ft.Text(
         f"EXPORTAR FILTRADOS A EXCEL ({len(todas_las_transacciones)})",
-        color="#0B0F19",
+        color=COLOR_ON_ACCENT,
         weight=ft.FontWeight.BOLD,
         size=12,
     )
@@ -810,11 +815,14 @@ def crear_vista_dashboard(
 
     btn_exportar_excel = ft.FilledButton(
         content=ft.Row(
-            [ft.Icon(ft.Icons.FILE_DOWNLOAD_ROUNDED, color="#0B0F19", size=18), txt_btn_excel],
+            [ft.Icon(ft.Icons.FILE_DOWNLOAD_ROUNDED, color=COLOR_ON_ACCENT, size=18), txt_btn_excel],
             alignment=ft.MainAxisAlignment.CENTER,
             spacing=8,
         ),
-        style=ft.ButtonStyle(bgcolor=COLOR_ACCENT),
+        style=ft.ButtonStyle(
+            bgcolor=COLOR_ACCENT,
+            shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(14)),
+        ),
         height=44,
         on_click=exportar_excel,
     )
@@ -838,23 +846,39 @@ def crear_vista_dashboard(
         abrir_dialogo(page, modal_turno)
 
     banner_empleado = ft.Container(
+        gradient=gradiente_glass(),
         bgcolor=COLOR_SURFACE,
-        border_radius=ft.BorderRadius.all(14),
-        padding=ft.Padding.symmetric(horizontal=14, vertical=10),
-        border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+        border_radius=ft.BorderRadius.all(16),
+        padding=ft.Padding.symmetric(horizontal=14, vertical=12),
+        border=ft.Border.all(1, ft.Colors.with_opacity(0.22, COLOR_ACCENT)),
         content=ft.Row(
             alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
             controls=[
                 ft.Row(
+                    expand=True,
                     spacing=10,
                     controls=[
                         ft.Icon(ft.Icons.BADGE_ROUNDED, color=COLOR_ACCENT, size=22),
                         ft.Column(
+                            expand=True,
                             spacing=2,
                             controls=[
-                                ft.Text(f"Operador: {nombre_usuario}", size=13, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE),
-                                ft.Text(f"Jornada de Hoy · {fecha_hoy}", size=11, color=COLOR_TEXT_MUTED),
+                                ft.Text(
+                                    f"Operador: {nombre_usuario}",
+                                    size=13,
+                                    weight=ft.FontWeight.BOLD,
+                                    color=ft.Colors.WHITE,
+                                    max_lines=1,
+                                    overflow=ft.TextOverflow.ELLIPSIS,
+                                ),
+                                ft.Text(
+                                    f"Jornada de Hoy · {fecha_hoy}",
+                                    size=11,
+                                    color=COLOR_TEXT_MUTED,
+                                    max_lines=1,
+                                    overflow=ft.TextOverflow.ELLIPSIS,
+                                ),
                             ],
                         ),
                     ],
@@ -876,11 +900,53 @@ def crear_vista_dashboard(
     # Render inicial de la lista
     renderizar_lista(todas_las_transacciones)
 
+    # Barra de accesos rápidos futurista (1 toque a Cobros o Facturas)
+    acciones_rapidas = ft.Row(
+        spacing=10,
+        controls=[
+            ft.Container(
+                expand=True,
+                bgcolor=COLOR_ACCENT,
+                border_radius=ft.BorderRadius.all(14),
+                padding=ft.Padding.symmetric(vertical=11, horizontal=12),
+                shadow=sombra_glow(COLOR_ACCENT, blur=14, opacity=0.22),
+                ink=True,
+                on_click=(lambda _: ir_a_pestana(1)) if callable(ir_a_pestana) else None,
+                content=ft.Row(
+                    alignment=ft.MainAxisAlignment.CENTER,
+                    spacing=6,
+                    controls=[
+                        ft.Icon(ft.Icons.ADD_CIRCLE_ROUNDED, color=COLOR_ON_ACCENT, size=18),
+                        ft.Text("Nuevo Cobro", size=12, weight=ft.FontWeight.BOLD, color=COLOR_ON_ACCENT),
+                    ],
+                ),
+            ),
+            ft.Container(
+                expand=True,
+                gradient=gradiente_holo(),
+                border_radius=ft.BorderRadius.all(14),
+                padding=ft.Padding.symmetric(vertical=11, horizontal=12),
+                border=ft.Border.all(1, ft.Colors.with_opacity(0.35, COLOR_ACCENT_SECONDARY)),
+                ink=True,
+                on_click=(lambda _: ir_a_pestana(6)) if callable(ir_a_pestana) else None,
+                content=ft.Row(
+                    alignment=ft.MainAxisAlignment.CENTER,
+                    spacing=6,
+                    controls=[
+                        ft.Icon(ft.Icons.RECEIPT_LONG_ROUNDED, color=COLOR_ACCENT, size=18),
+                        ft.Text("Nueva Factura", size=12, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
+                    ],
+                ),
+            ),
+        ],
+    )
+
     controles_vista = []
     if es_empleado:
         controles_vista.append(banner_empleado)
         controles_vista.extend([
-            ft.Text("Métricas de Mi Turno", size=13, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_MUTED),
+            acciones_rapidas,
+            ft.Text("MÉTRICAS DE MI TURNO", size=10, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_MUTED),
             ft.ResponsiveRow(
                 spacing=8,
                 run_spacing=8,
@@ -892,14 +958,16 @@ def crear_vista_dashboard(
             ),
         ])
     else:
-        # Administrador: Indicadores Comerciales y Resumen de Operaciones (Opción B)
+        # Administrador: Hero del Día primero + Acciones Rápidas + Grid compacto 2x2
         controles_vista.extend([
             ft.Row(
                 alignment=ft.MainAxisAlignment.START,
                 controls=[
-                    ft.Text("RESUMEN DE OPERACIONES Y VENTAS", size=11, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_MUTED),
+                    ft.Text("RESUMEN DE OPERACIONES Y VENTAS", size=10, weight=ft.FontWeight.W_700, color=COLOR_TEXT_MUTED),
                 ],
             ),
+            card_kpi_5,
+            acciones_rapidas,
             ft.ResponsiveRow(
                 spacing=8,
                 run_spacing=8,
@@ -908,13 +976,41 @@ def crear_vista_dashboard(
                     ft.Container(card_kpi_2, col={"xs": 6, "sm": 6}),
                     ft.Container(card_kpi_3, col={"xs": 6, "sm": 6}),
                     ft.Container(card_kpi_4, col={"xs": 6, "sm": 6}),
-                    ft.Container(card_kpi_5, col={"xs": 12, "sm": 12}),
                 ],
             ),
-            ft.Container(height=4),
+            ft.Container(height=2),
         ])
 
-    # Controles comunes de búsqueda y filtros
+    # Búsqueda limpia + Filtros avanzados plegables (reduce ruido visual en móvil)
+    panel_filtros_avanzados = ft.Container(
+        bgcolor=COLOR_SURFACE,
+        border_radius=ft.BorderRadius.all(14),
+        border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+        content=ft.ExpansionTile(
+            title=ft.Row(
+                spacing=8,
+                controls=[
+                    ft.Icon(ft.Icons.TUNE_ROUNDED, color=COLOR_ACCENT, size=16),
+                    ft.Text("Filtros y fechas", size=12, weight=ft.FontWeight.W_600, color=COLOR_TEXT_PRIMARY),
+                ],
+            ),
+            expanded=False,
+            tile_padding=ft.Padding.symmetric(horizontal=12, vertical=0),
+            controls_padding=ft.Padding.only(left=12, right=12, top=12, bottom=12),
+            shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(14)),
+            collapsed_shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(14)),
+            controls=[
+                ft.Column(
+                    spacing=8,
+                    controls=[
+                        ft.Row([dropdown_filtro_tipo, dropdown_filtro_banco], spacing=8),
+                        ft.Row([dropdown_filtro_fecha, btn_calendario_fecha], spacing=8),
+                    ],
+                )
+            ],
+        ),
+    )
+
     controles_vista.extend([
         ft.Row(
             [
@@ -926,10 +1022,9 @@ def crear_vista_dashboard(
                     on_click=limpiar_filtros,
                 ),
             ],
-            spacing=8,
+            spacing=6,
         ),
-        ft.Row([dropdown_filtro_tipo, dropdown_filtro_banco], spacing=8),
-        ft.Row([dropdown_filtro_fecha, btn_calendario_fecha], spacing=8),
+        panel_filtros_avanzados,
     ])
 
     # Sincronización remota y botón de refresco

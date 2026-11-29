@@ -89,8 +89,10 @@ class TestMobileDensityAndFormRedesign(unittest.TestCase):
         """Verifica que al alternar entre modos (Pago Móvil, $ Efectivo, $ Digital)
         se configure la visibilidad de los controles correspondientes.
         """
+        from src.components.segmented_tabs import CyberSegmentedTabs
+
         vista = crear_formulario_registro(page=None)
-        seg_buttons = self._buscar_controles(vista, ft.SegmentedButton)
+        seg_buttons = self._buscar_controles(vista, CyberSegmentedTabs)
         self.assertEqual(len(seg_buttons), 1)
         seg = seg_buttons[0]
 
