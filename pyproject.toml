@@ -1,0 +1,58 @@
+# =============================================================================
+# Configuración de proyecto y compilación Android (.apk) para Adia (Flet 1.x)
+# =============================================================================
+# Nota sobre dependencias:
+# Se omite `dependencies` en `[project]` de forma intencional para que
+# `requirements.txt` siga siendo la única fuente de verdad tanto para
+# `pip install -r requirements.txt` como para `flet build apk`.
+
+[project]
+name = "adia"
+version = "1.0.0"
+description = "Aplicación móvil para el escaneo de comprobantes OCR y gestión financiera."
+requires-python = ">=3.10"
+
+[tool.flet]
+org = "com.adia"
+bundle_id = "com.adia.gestorcomprobantes"
+product = "Adia"
+company = "Adia"
+copyright = "Copyright © 2026 Adia"
+
+[tool.flet.app]
+path = "."
+module = "main"
+exclude = [
+    "scratch",
+    "Android",
+    "seed_demo_database.py",
+    "flet.yaml",
+    ".venv",
+    "venv",
+    "build",
+    "*.db",
+    "*.db-wal",
+    "*.db-shm",
+    "*.log",
+]
+
+[tool.flet.splash]
+color = "#0B0F19"
+dark_color = "#0B0F19"
+
+[tool.flet.android]
+adaptive_icon_background = "#0B0F19"
+split_per_abi = false
+
+[tool.flet.android.manifest_application]
+label = "Adia"
+allowBackup = true
+usesCleartextTraffic = true
+
+[tool.flet.android.permission]
+"android.permission.INTERNET" = true
+"android.permission.ACCESS_NETWORK_STATE" = true
+"android.permission.ACCESS_WIFI_STATE" = true
+"android.permission.READ_MEDIA_IMAGES" = true
+"android.permission.READ_EXTERNAL_STORAGE" = { maxSdkVersion = "32" }
+"android.permission.WRITE_EXTERNAL_STORAGE" = { maxSdkVersion = "32" }

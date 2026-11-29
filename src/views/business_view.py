@@ -26,7 +26,7 @@ from src.api.config_remoto import (
     obtener_url_en_cache,
 )
 from src.utils.feedback import abrir_dialogo, mostrar_snackbar, cerrar_dialogo
-from src.utils.excel_exporter import generar_reporte_excel
+from src.utils.excel_exporter import generar_reporte_excel_bytes
 from src.views.fx_treasury_component import crear_componente_tesoreria_fx
 from src.views.reconciliation_view import crear_vista_conciliacion
 from src.theme.colors import (
@@ -394,18 +394,20 @@ def crear_vista_negocio(
         nom_sanitizado = nombre_guardado.replace(" ", "_").replace("/", "_")
 
         try:
+            todas_tx = await asyncio.to_thread(obtener_todas_las_transacciones, negocio_id)
+            exito, excel_bytes, msg = await asyncio.to_thread(generar_reporte_excel_bytes, todas_tx)
+            if not exito or not excel_bytes:
+                mostrar_snackbar(page, f"⚠️ {msg}", es_exito=False)
+                return
+
             path_salida = await file_picker.save_file(
                 dialog_title="Exportar Reporte Contable a Excel",
                 file_name=f"Reporte_Contable_{nom_sanitizado}_{fecha_str}.xlsx",
                 allowed_extensions=["xlsx"],
+                src_bytes=excel_bytes,
             )
             if path_salida:
-                todas_tx = await asyncio.to_thread(obtener_todas_las_transacciones, negocio_id)
-                exito, msg = await asyncio.to_thread(generar_reporte_excel, todas_tx, path_salida)
-                if exito:
-                    mostrar_snackbar(page, f"✅ Se exportaron {len(todas_tx)} transacciones a Excel exitosamente.", es_exito=True)
-                else:
-                    mostrar_snackbar(page, f"⚠️ {msg}", es_exito=False)
+                mostrar_snackbar(page, f"✅ Se exportaron {len(todas_tx)} transacciones a Excel exitosamente.", es_exito=True)
         except Exception as ex:
             mostrar_snackbar(page, f"Error al exportar: {ex}", es_exito=False)
 

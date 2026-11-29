@@ -1,4 +1,26 @@
-flet
-requests
-certifi
-openpyxl
+# =============================================================================
+# Dependencias de Adia Mobile (Flet 1.x — Ejecución local y compilación .apk)
+# =============================================================================
+# Nota: `flet build apk` lee este archivo para empaquetar las dependencias
+# dentro del APK mediante `serious_python`. Las herramientas de escritorio/CLI
+# llevan marcadores PEP 508 para instalarse en PC (Linux/Windows/macOS) y
+# excluirse automáticamente al empaquetar para Android/iOS/Web.
+
+# --- Framework UI (el código usa APIs de Flet 1.x: ft.run, OutlineInputBorder, FilePicker async) ---
+flet>=1.0.0,<2.0.0
+
+# --- Herramientas de ejecución local y compilación .apk (solo host, excluidas del APK) ---
+flet-cli>=1.0.0,<2.0.0; platform_system != "Android" and platform_system != "iOS" and platform_system != "Emscripten" and sys_platform != "android" and sys_platform != "ios"
+flet-desktop>=1.0.0,<2.0.0; platform_system != "Android" and platform_system != "iOS" and platform_system != "Emscripten" and sys_platform != "android" and sys_platform != "ios"
+flet-web>=1.0.0,<2.0.0; platform_system != "Android" and platform_system != "iOS" and platform_system != "Emscripten" and sys_platform != "android" and sys_platform != "ios"
+
+# --- Red, sincronización Supabase/Cloudflare OCR y tasas BCV ---
+requests>=2.31.0
+urllib3>=2.0.0
+certifi>=2024.0.0
+
+# --- Exportación contable y lectura de extractos bancarios (.xlsx) ---
+openpyxl>=3.1.0
+
+# --- Serialización de protocolo Flet 1.x y pruebas ---
+msgpack>=1.1.0

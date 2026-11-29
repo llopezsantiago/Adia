@@ -1,4 +1,5 @@
 import gc
+import io
 from typing import Any
 import openpyxl
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -34,17 +35,18 @@ def resolver_billetera_transaccion(t: dict) -> str:
     return "Bancos Pago Móvil"
 
 
-def generar_reporte_excel(
+def generar_reporte_excel_bytes(
     transacciones: list,
-    ruta_guardado: str,
     wallets_summary: list = None,
     fx_transactions: list = None,
-) -> tuple[bool, str]:
-    """Genera un libro Excel contable y de auditoría bancaria con 3 hojas:
+) -> tuple[bool, bytes | None, str]:
+    """Genera un libro Excel contable y de auditoría bancaria en memoria (bytes) con 3 hojas:
 
     1. 'Dashboard y Balances': KPIs de ingresos/egresos, arqueo de billeteras y patrimonio total en USD.
     2. 'Ventas y Cobros': Movimientos comerciales con desglose de moneda original y billetera receptora.
     3. 'Operaciones Cambiarias FX': Historial completo de compra y venta de divisas.
+
+    Compatible con FilePicker.save_file(..., src_bytes=...) en Android, iOS, Web y Escritorio.
     """
     if transacciones is None:
         transacciones = []
@@ -65,7 +67,7 @@ def generar_reporte_excel(
             fx_transactions = []
 
     if not transacciones and not fx_transactions and not wallets_summary:
-        return False, "No hay transacciones ni saldos para exportar."
+        return False, None, "No hay transacciones ni saldos para exportar."
 
     wb = None
     try:
@@ -461,11 +463,14 @@ def generar_reporte_excel(
                 col_letter = get_column_letter(col[0].column)
                 ws.column_dimensions[col_letter].width = max(max_len + 4, 15)
 
-        wb.save(ruta_guardado)
-        return True, "Reporte Excel guardado con éxito."
+        buffer = io.BytesIO()
+        wb.save(buffer)
+        excel_bytes = buffer.getvalue()
+        buffer.close()
+        return True, excel_bytes, "Reporte Excel generado con éxito."
 
     except Exception as ex:
-        return False, f"Error al exportar Excel: {str(ex)}"
+        return False, None, f"Error al exportar Excel: {str(ex)}"
     finally:
         if wb is not None:
             try:
@@ -474,3 +479,26 @@ def generar_reporte_excel(
                 pass
             del wb
         gc.collect()
+
+
+def generar_reporte_excel(
+    transacciones: list,
+    ruta_guardado: str,
+    wallets_summary: list = None,
+    fx_transactions: list = None,
+) -> tuple[bool, str]:
+    """Genera y guarda el reporte Excel contable en la ruta indicada del sistema de archivos."""
+    exito, excel_bytes, msg = generar_reporte_excel_bytes(
+        transacciones,
+        wallets_summary=wallets_summary,
+        fx_transactions=fx_transactions,
+    )
+    if not exito or not excel_bytes:
+        return False, msg
+
+    try:
+        with open(ruta_guardado, "wb") as f:
+            f.write(excel_bytes)
+        return True, "Reporte Excel guardado con éxito."
+    except Exception as ex:
+        return False, f"Error al guardar Excel: {str(ex)}"

@@ -20,7 +20,7 @@ from src.database.database import (
 from src.utils.bcv_module import obtener_tasas_bcv_cache
 from src.components.kpi_card import MobileKPICard
 from src.components.transaction_card import MobileTransaccion
-from src.utils.excel_exporter import generar_reporte_excel
+from src.utils.excel_exporter import generar_reporte_excel_bytes
 from src.utils.feedback import mostrar_snackbar, abrir_dialogo, cerrar_dialogo
 from src.theme.colors import (
     COLOR_BG,
@@ -789,21 +789,24 @@ def crear_vista_dashboard(
             mostrar_snackbar(page, "⚠️ No hay transacciones filtradas para exportar.", es_exito=False)
             return
 
-        path_salida = await file_picker.save_file(
-            dialog_title="Exportar Reporte Excel",
-            file_name=f"reporte_movimientos_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx",
-            allowed_extensions=["xlsx"],
-        )
-        if not path_salida:
-            return
+        try:
+            exito, excel_bytes, msg = await asyncio.to_thread(
+                generar_reporte_excel_bytes, transacciones_filtradas
+            )
+            if not exito or not excel_bytes:
+                mostrar_snackbar(page, f"⚠️ {msg}", es_exito=False)
+                return
 
-        exito, msg = await asyncio.to_thread(
-            generar_reporte_excel, transacciones_filtradas, path_salida
-        )
-        if exito:
-            mostrar_snackbar(page, f"✅ Se exportaron {len(transacciones_filtradas)} transacciones a Excel", es_exito=True)
-        else:
-            mostrar_snackbar(page, f"⚠️ {msg}", es_exito=False)
+            path_salida = await file_picker.save_file(
+                dialog_title="Exportar Reporte Excel",
+                file_name=f"reporte_movimientos_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx",
+                allowed_extensions=["xlsx"],
+                src_bytes=excel_bytes,
+            )
+            if path_salida:
+                mostrar_snackbar(page, f"✅ Se exportaron {len(transacciones_filtradas)} transacciones a Excel", es_exito=True)
+        except Exception as ex:
+            mostrar_snackbar(page, f"Error al exportar: {ex}", es_exito=False)
 
     btn_exportar_excel = ft.FilledButton(
         content=ft.Row(
