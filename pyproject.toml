@@ -47,7 +47,7 @@ split_per_abi = false
 [tool.flet.android.manifest_application]
 label = "Adia"
 allowBackup = true
-usesCleartextTraffic = true
+usesCleartextTraffic = false
 
 [tool.flet.android.permission]
 "android.permission.INTERNET" = true

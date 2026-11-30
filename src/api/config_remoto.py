@@ -273,8 +273,17 @@ def diagnosticar_enlace_remoto(timeout_supabase: float = 4.0, timeout_ocr: float
     }
 
 
-def enviar_comprobante_remoto(image_path: str) -> dict:
-  """Envía la imagen del comprobante al servidor FastAPI vía túnel Cloudflare optimizado con Keep-Alive."""
+def enviar_comprobante_remoto(
+    image_path: str | None = None,
+    *,
+    image_bytes: bytes | None = None,
+    filename: str | None = None,
+) -> dict:
+  """Envía la imagen del comprobante al servidor FastAPI vía túnel Cloudflare optimizado con Keep-Alive.
+
+  Soporta tanto ruta en disco (`image_path`) como bytes en memoria (`image_bytes`) para
+  compatibilidad total con Android 11+ Scoped Storage / Photo Picker.
+  """
   global _cache_url
   url_base = obtener_url_servidor()
   if not url_base:
@@ -287,12 +296,18 @@ def enviar_comprobante_remoto(image_path: str) -> dict:
     }
 
   try:
-    nombre_archivo = os.path.basename(image_path) or "comprobante.jpg"
+    nombre_base = filename or (os.path.basename(image_path) if image_path else "") or "comprobante.jpg"
+    nombre_archivo = nombre_base
     if not any(nombre_archivo.lower().endswith(ext) for ext in [".jpg", ".jpeg", ".png"]):
       nombre_archivo = f"{nombre_archivo}.jpg"
 
-    with open(image_path, "rb") as f:
-      img_bytes = f.read()
+    if image_bytes is not None and len(image_bytes) > 0:
+      img_bytes = bytes(image_bytes)
+    elif image_path:
+      with open(image_path, "rb") as f:
+        img_bytes = f.read()
+    else:
+      return {"exito": False, "error": "No se pudo leer el archivo de imagen seleccionado."}
 
     for intento_envio in range(2):
       try:

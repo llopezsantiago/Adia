@@ -12,6 +12,7 @@ from src.services.treasury_service import (
     withdraw_funds,
 )
 from src.utils.bcv_module import actualizar_tasas_bcv_red, obtener_tasas_bcv_cache
+from src.utils.currency_input import formatear_monto_ve
 from src.utils.feedback import mostrar_snackbar, mostrar_alerta
 from src.components.segmented_tabs import CyberSegmentedTabs
 from src.theme.colors import (
@@ -123,7 +124,7 @@ def crear_formulario_registro(
         if doc_obj:
             cli = str(doc_obj.get("cliente_razon_social_snapshot") or "Cliente")
             saldo = float(doc_obj.get("saldo_pendiente_bs") or 0)
-            lbl_info_doc_fiscal.value = f"Cliente: {cli} · Saldo pendiente: Bs. {saldo:,.2f}"
+            lbl_info_doc_fiscal.value = f"Cliente: {cli} · Saldo pendiente: Bs. {formatear_monto_ve(saldo)}"
             lbl_info_doc_fiscal.color = COLOR_ACCENT
             if not (txt_origen.value or "").strip():
                 txt_origen.value = cli
@@ -533,20 +534,28 @@ def crear_formulario_registro(
             res = await file_picker.pick_files(
                 file_type=ft.FilePickerFileType.CUSTOM,
                 allowed_extensions=["png", "jpg", "jpeg"],
+                with_data=True,
             )
 
             archivos = res if isinstance(res, list) else getattr(res, "files", [])
             if archivos and len(archivos) > 0:
                 archivo = archivos[0]
-                ruta_archivo = getattr(archivo, "path", str(archivo))
+                ruta_archivo = getattr(archivo, "path", None)
+                bytes_archivo = getattr(archivo, "bytes", None)
+                nombre_archivo = getattr(archivo, "name", None) or "comprobante.jpg"
 
-                if ruta_archivo:
+                if ruta_archivo or bytes_archivo:
                     progreso_ocr.visible = True
                     lbl_estado_ocr.value = "Analizando comprobante en servidor OCR..."
                     lbl_estado_ocr.color = COLOR_ACCENT
                     page.update()
 
-                    resultado_ocr = await asyncio.to_thread(procesar_comprobante, ruta_archivo)
+                    resultado_ocr = await asyncio.to_thread(
+                        procesar_comprobante,
+                        ruta_archivo,
+                        image_bytes=bytes_archivo,
+                        filename=nombre_archivo,
+                    )
                     progreso_ocr.visible = False
 
                     if resultado_ocr and resultado_ocr.get("exito"):
@@ -819,8 +828,8 @@ def crear_formulario_registro(
                         mostrar_alerta(
                             page,
                             "Monto Excede el Saldo del Documento",
-                            f"⚠️ El monto del cobro (Bs. {monto_bs_num:,.2f}) supera el saldo pendiente de "
-                            f"{doc_sel_obj.get('numero_documento', 'este documento')} (Bs. {saldo_doc_bs:,.2f}).",
+                            f"⚠️ El monto del cobro (Bs. {formatear_monto_ve(monto_bs_num)}) supera el saldo pendiente de "
+                            f"{doc_sel_obj.get('numero_documento', 'este documento')} (Bs. {formatear_monto_ve(saldo_doc_bs)}).",
                         )
                         return
 
@@ -854,7 +863,79 @@ def crear_formulario_registro(
                 "tipo_cobro": modo,
             }
 
-            # 3. Si es un Egreso, validar disponibilidad de fondos ANTES de insertar o sincronizar a la nube
+            def _persistir_local_y_limpiar(detalle_doc_ok: str = ""):
+                # Guardar la transacción en SQLite local y acreditar/debitar billetera
+                exito, mensaje = guardar_transaccion(datos)
+                if not exito:
+                    mostrar_alerta(page, "Atención", str(mensaje))
+                    return False
+
+                res_billetera = None
+                try:
+                    if tipo_sel == "Ingreso":
+                        res_billetera = deposit_funds(
+                            wallet_id=wallet_id,
+                            amount=monto_operacion,
+                            notes=f"Cobro {modo} ref {ref_val}",
+                        )
+                    else:
+                        res_billetera = withdraw_funds(
+                            wallet_id=wallet_id,
+                            amount=monto_operacion,
+                            notes=f"Egreso {modo} ref {ref_val}",
+                        )
+
+                    if not (res_billetera and res_billetera.get("success")):
+                        raise Exception("No se pudo confirmar la actualización en la billetera.")
+                except Exception as ex_b:
+                    print(f"⚠️ Error actualizando balance de tesorería: {ex_b}")
+                    eliminar_transaccion_por_referencia(
+                        referencia=ref_val,
+                        banco=banco_op,
+                        negocio_id=sesion_actual.get("negocio_id"),
+                    )
+                    mostrar_alerta(
+                        page,
+                        "Error de Tesorería",
+                        f"⚠️ No se pudo impactar el balance de la bóveda/billetera: {ex_b}.\n\n"
+                        "El registro de venta fue cancelado para evitar inconsistencias contables.",
+                    )
+                    return False
+
+                nom_b = res_billetera.get("wallet_name", "Billetera")
+                nuevo_sal = res_billetera.get("new_balance", 0.0)
+                mon_b = res_billetera.get("currency", moneda_op)
+                simbolo_sal = "$" if mon_b == "USD" else "Bs."
+                tipo_label = "Egreso" if tipo_sel == "Egreso" else "Cobro"
+                sufijo_doc = f" · {detalle_doc_ok}" if detalle_doc_ok else ""
+                mostrar_snackbar(
+                    page,
+                    f"✅ {tipo_label} registrado{sufijo_doc}. Saldo {nom_b}: {simbolo_sal} {formatear_monto_ve(nuevo_sal)}",
+                    es_exito=True,
+                )
+
+                # Limpieza para nuevo cobro y actualización del dropdown de billeteras
+                txt_referencia.value = ""
+                txt_origen.value = ""
+                txt_monto_bs.value = ""
+                txt_monto_usd_calc.value = "$ 0.00"
+                txt_monto_usd_input.value = ""
+                txt_monto_bs_equivalente.value = "Bs. 0.00"
+                txt_descripcion.value = ""
+                dropdown_tipo.value = "Ingreso"
+                actualizar_categorias_por_tipo("Ingreso")
+                on_tipo_flujo_cambiado()
+                txt_fecha.value = datetime.now().strftime("%Y-%m-%d")
+                lbl_estado_ocr.value = "Selecciona una captura para auto-completar los datos"
+                lbl_estado_ocr.color = COLOR_TEXT_MUTED
+                actualizar_dropdown_billeteras(modo)
+                try:
+                    page.update()
+                except Exception:
+                    pass
+                return True
+
+            # 3. Flujo EGRESO: validar disponibilidad de fondos y aplicar localmente
             if tipo_sel == "Egreso":
                 tiene_fondos, msg_fondos = validate_funds(
                     wallet_id=wallet_id,
@@ -868,120 +949,83 @@ def crear_formulario_registro(
                         f"⚠️ {msg_fondos}",
                     )
                     return
-
-            # 4. Guardar la transacción en la base de datos local
-            exito, mensaje = guardar_transaccion(datos)
-            if not exito:
-                mostrar_alerta(page, "Atención", str(mensaje))
+                _persistir_local_y_limpiar()
                 return
 
-            # 4. Actualizar inmediatamente el balance de la billetera afectada vía TreasuryService
-            res_billetera = None
-            try:
-                if tipo_sel == "Ingreso":
-                    res_billetera = deposit_funds(
-                        wallet_id=wallet_id,
-                        amount=monto_operacion,
-                        notes=f"Cobro {modo} ref {ref_val}",
-                    )
-                else:
-                    res_billetera = withdraw_funds(
-                        wallet_id=wallet_id,
-                        amount=monto_operacion,
-                        notes=f"Egreso {modo} ref {ref_val}",
-                    )
+            # 4. Flujo INGRESO: conciliar PRIMERO contra el servidor Ubuntu (evita descuadre entre caja y factura)
+            monto_para_doc = monto_bs_num if moneda_op == "VES" else monto_usd_num
+            tasa_para_doc = tasa_v if tasa_v > 0 else 56.50
+            tipo_cobro_api = modo
+            ikey_conc = api_fact.generar_idempotency_key()
 
-                if not (res_billetera and res_billetera.get("success")):
-                    raise Exception("No se pudo confirmar la actualización en la billetera.")
-            except Exception as ex_b:
-                print(f"⚠️ Error actualizando balance de tesorería: {ex_b}")
-                eliminar_transaccion_por_referencia(
-                    referencia=ref_val,
-                    banco=banco_op,
-                    negocio_id=sesion_actual.get("negocio_id"),
-                )
-                mostrar_alerta(
-                    page,
-                    "Error de Tesorería",
-                    f"⚠️ No se pudo impactar el balance de la bóveda/billetera: {ex_b}.\n\n"
-                    "El registro de venta fue cancelado para evitar inconsistencias contables.",
-                )
-                return
-
-            # 5. Conciliación obligatoria contra Factura / Nota de Entrega en el Backend Ubuntu
-            if tipo_sel == "Ingreso" and doc_fiscal_id and page and hasattr(page, "run_task"):
-                monto_para_doc = monto_bs_num if moneda_op == "VES" else monto_usd_num
-                tasa_para_doc = tasa_v if tasa_v > 0 else 56.50
-                tipo_cobro_api = modo
-                ikey_conc = api_fact.generar_idempotency_key()
-
-                async def _conciliar_doc_bg(
-                    d_id=doc_fiscal_id,
-                    m_val=monto_para_doc,
-                    mon_val=moneda_op,
-                    t_val=tasa_para_doc,
-                    modo_val=tipo_cobro_api,
-                    r_val=ref_val,
-                    b_val=banco_op,
-                    ik=ikey_conc,
-                ):
-                    res_c = await asyncio.to_thread(
-                        api_fact.conciliar_pago,
-                        documento_id=d_id,
-                        monto_pago=f"{m_val:.2f}",
-                        moneda_pago=mon_val,
-                        tasa_cambio_aplicada=f"{t_val:.4f}",
-                        tipo_cobro=modo_val,
-                        referencia_pago=r_val,
-                        banco_o_canal=b_val,
-                        idempotency_key=ik,
-                    )
-                    if res_c.get("ok"):
-                        d_c = res_c["data"]
-                        mostrar_snackbar(
-                            page,
-                            f"✅ Pago conciliado en documento ({d_c.get('documento_estado_cobro')} · Saldo Bs. {float(d_c.get('documento_saldo_pendiente_bs') or 0):,.2f})",
-                            es_exito=True,
+            if page and hasattr(page, "run_task"):
+                async def _conciliar_y_guardar_async():
+                    btn_guardar.disabled = True
+                    txt_btn_guardar.value = "Conciliando pago..."
+                    try:
+                        btn_guardar.update()
+                    except Exception:
+                        pass
+                    try:
+                        res_c = await asyncio.to_thread(
+                            api_fact.conciliar_pago,
+                            documento_id=doc_fiscal_id,
+                            monto_pago=f"{monto_para_doc:.2f}",
+                            moneda_pago=moneda_op,
+                            tasa_cambio_aplicada=f"{tasa_para_doc:.4f}",
+                            tipo_cobro=tipo_cobro_api,
+                            referencia_pago=ref_val,
+                            banco_o_canal=banco_op,
+                            idempotency_key=ikey_conc,
                         )
+                        if not res_c.get("ok"):
+                            mostrar_alerta(
+                                page,
+                                "No se pudo conciliar el cobro",
+                                f"⚠️ {res_c.get('error', 'Sin conexión con el servidor de facturación')}\n\n"
+                                "El cobro NO fue sumado a la caja local para evitar descuadres con el documento.",
+                            )
+                            return
+
+                        d_c = res_c.get("data") or {}
+                        det_doc = (
+                            f"Doc {d_c.get('documento_estado_cobro', 'OK')} "
+                            f"(Saldo Bs. {formatear_monto_ve(d_c.get('documento_saldo_pendiente_bs') or 0)})"
+                        )
+                        _persistir_local_y_limpiar(detalle_doc_ok=det_doc)
                         await cargar_documentos_pendientes_bg()
-                    else:
-                        mostrar_snackbar(
-                            page,
-                            f"⚠️ Cobro local guardado, pero no se concilió en servidor: {res_c.get('error', 'sin conexión')}",
-                            es_exito=False,
+                    finally:
+                        btn_guardar.disabled = False
+                        txt_btn_guardar.value = (
+                            "Confirmar y Registrar Egreso"
+                            if (dropdown_tipo.value or "Ingreso") == "Egreso"
+                            else "Confirmar y Guardar Cobro"
                         )
+                        try:
+                            btn_guardar.update()
+                        except Exception:
+                            pass
 
-                page.run_task(_conciliar_doc_bg)
-
-            # 6. Feedback al usuario con saldo en tiempo real
-            nom_b = res_billetera.get("wallet_name", "Billetera")
-            nuevo_sal = res_billetera.get("new_balance", 0.0)
-            mon_b = res_billetera.get("currency", moneda_op)
-            simbolo_sal = "$" if mon_b == "USD" else "Bs."
-            tipo_label = "Egreso" if tipo_sel == "Egreso" else "Cobro"
-            mostrar_snackbar(
-                page,
-                f"✅ {tipo_label} registrado con éxito. Saldo {nom_b}: {simbolo_sal} {nuevo_sal:,.2f}",
-                es_exito=True,
-            )
-
-            # 7. Limpieza para nuevo cobro y actualización del dropdown de billeteras
-            txt_referencia.value = ""
-            txt_origen.value = ""
-            txt_monto_bs.value = ""
-            txt_monto_usd_calc.value = "$ 0.00"
-            txt_monto_usd_input.value = ""
-            txt_monto_bs_equivalente.value = "Bs. 0.00"
-            txt_descripcion.value = ""
-            dropdown_tipo.value = "Ingreso"
-            actualizar_categorias_por_tipo("Ingreso")
-            on_tipo_flujo_cambiado()
-            txt_fecha.value = datetime.now().strftime("%Y-%m-%d")
-            lbl_estado_ocr.value = "Selecciona una captura para auto-completar los datos"
-            lbl_estado_ocr.color = COLOR_TEXT_MUTED
-            actualizar_dropdown_billeteras(modo)
-
-            page.update()
+                page.run_task(_conciliar_y_guardar_async)
+            else:
+                res_c = api_fact.conciliar_pago(
+                    documento_id=doc_fiscal_id,
+                    monto_pago=f"{monto_para_doc:.2f}",
+                    moneda_pago=moneda_op,
+                    tasa_cambio_aplicada=f"{tasa_para_doc:.4f}",
+                    tipo_cobro=tipo_cobro_api,
+                    referencia_pago=ref_val,
+                    banco_o_canal=banco_op,
+                    idempotency_key=ikey_conc,
+                )
+                if not res_c.get("ok"):
+                    mostrar_alerta(
+                        page,
+                        "No se pudo conciliar el cobro",
+                        f"⚠️ {res_c.get('error', 'Sin conexión con el servidor de facturación')}",
+                    )
+                    return
+                _persistir_local_y_limpiar()
 
         except Exception as ex:
             tipo_label = "egreso" if dropdown_tipo.value == "Egreso" else "cobro"
@@ -1206,7 +1250,7 @@ def crear_formulario_registro(
                 opciones.append(
                     ft.dropdown.Option(
                         key=doc_key,
-                        text=f"{num} · {cli} (Saldo Bs. {saldo:,.2f})",
+                        text=f"{num} · {cli} (Saldo Bs. {formatear_monto_ve(saldo)})",
                     )
                 )
 

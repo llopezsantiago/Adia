@@ -269,6 +269,71 @@ class TestFacturacionClientAndUI(unittest.TestCase):
 
         self.assertEqual(len(alertas), 1)
 
+    def test_08_pre_apk_android_storage_bytes_ocr_y_conciliacion_atomica(self):
+        """Verifica fixes críticos pre-APK: creación de FLET_APP_STORAGE_DATA, OCR por bytes y no-guardado si servidor rechaza."""
+        import tempfile
+        from src.database.database import obtener_ruta_bd
+
+        # 1. FLET_APP_STORAGE_DATA inexistente debe crearse automáticamente en primer arranque Android
+        with tempfile.TemporaryDirectory() as tmp_root:
+            sub_dir = os.path.join(tmp_root, "adia_android_data")
+            self.assertFalse(os.path.exists(sub_dir))
+            with patch.dict(os.environ, {"FLET_APP_STORAGE_DATA": sub_dir}):
+                ruta = obtener_ruta_bd()
+                self.assertTrue(os.path.isdir(sub_dir))
+                self.assertEqual(ruta, os.path.join(sub_dir, "transacciones_local.db"))
+
+        # 2. enviar_comprobante_remoto soporta bytes en memoria (Android Scoped Storage)
+        resp_ocr = MagicMock(status_code=200)
+        resp_ocr.json.return_value = {"exito": True, "monto_bs": 120.5, "referencia": "998877"}
+        with patch.object(config_remoto, "obtener_url_servidor", return_value="https://demo.trycloudflare.com/api/escanear"):
+            with patch.object(config_remoto._session, "post", return_value=resp_ocr) as mock_post:
+                out = config_remoto.enviar_comprobante_remoto(
+                    None, image_bytes=b"\xff\xd8\xff\xe0test", filename="captura.jpg"
+                )
+        self.assertTrue(out["exito"])
+        self.assertEqual(mock_post.call_count, 1)
+
+        # 3. Si el servidor rechaza la conciliación de un ingreso, NO se guarda en SQLite ni se suma a billetera
+        alertas = []
+        page_mock = MagicMock()
+        page_mock.show_dialog = lambda d: alertas.append(d)
+        page_mock.open = lambda d: alertas.append(d)
+        page_mock.update = lambda: None
+        del page_mock.run_task  # Forzar rama síncrona determinística para test
+
+        v_form = crear_formulario_registro(page=page_mock)
+
+        def _buscar(ctrl, cls, acc):
+            if isinstance(ctrl, cls):
+                acc.append(ctrl)
+            for c in (getattr(ctrl, "controls", None) or []):
+                _buscar(c, cls, acc)
+            if getattr(ctrl, "content", None):
+                _buscar(ctrl.content, cls, acc)
+
+        dds = []
+        _buscar(v_form, ft.Dropdown, dds)
+        dd_doc = next(d for d in dds if d.label == "Factura / Nota de Entrega")
+        dd_doc.options = [ft.dropdown.Option(key="doc-uuid-1", text="FAC-1")]
+        dd_doc.value = "doc-uuid-1"
+
+        tfs = []
+        _buscar(v_form, ft.TextField, tfs)
+        next(t for t in tfs if t.label == "Monto (Bs.)").value = "250.00"
+        next(t for t in tfs if t.label == "Referencia").value = "776655"
+
+        btns = []
+        _buscar(v_form, ft.FilledButton, btns)
+        btn_guardar = btns[0]
+
+        with patch("src.views.form_view.api_fact.conciliar_pago", return_value={"ok": False, "error": "Saldo excedido"}):
+            with patch("src.views.form_view.guardar_transaccion") as mock_guardar:
+                btn_guardar.on_click(None)
+                mock_guardar.assert_not_called()
+
+        self.assertEqual(len(alertas), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

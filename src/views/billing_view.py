@@ -240,6 +240,16 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
         except Exception:
             pass
 
+    def _altura_modal(base: int = 440) -> int:
+        """Calcula altura segura para modales en teléfonos Android con teclado virtual."""
+        try:
+            h_pag = getattr(page, "height", None) or 0
+            if h_pag and float(h_pag) > 300:
+                return min(base, max(320, int(float(h_pag) * 0.54)))
+        except Exception:
+            pass
+        return base
+
     async def _asegurar_negocio_una_vez(notificar_error: bool = False):
         if not negocio_id_local:
             return
@@ -1061,7 +1071,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
             ),
             content=ft.Container(
                 width=320,
-                height=440,
+                height=_altura_modal(440),
                 content=ft.Column(
                     spacing=8,
                     scroll=ft.ScrollMode.AUTO,
@@ -1162,7 +1172,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
 
         dd_cliente = ft.Dropdown(
             label="Cliente",
-            col={"xs": 12},
+            expand=True,
             border=borde_campo,
             bgcolor=COLOR_SURFACE_HIGH,
             text_size=13,
@@ -1198,7 +1208,12 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
         def _igtf_condicional_activo() -> bool:
             es_fac = (seg_tipo_doc.value or "FACTURA") == "FACTURA"
             es_usd = (seg_moneda.value or "USD") == "USD"
-            return es_fac and es_usd
+            if not (es_fac and es_usd):
+                return False
+            # Si es empleado y la config fiscal ya cargó con SPE=False, el servidor no cobrará IGTF
+            if not es_admin and estado_ui["config_fiscal"] and not _es_spe_activo():
+                return False
+            return True
 
         def _actualizar_preview(_val=None):
             tasa_dec = parsear_monto_ve(txt_tasa.value)
@@ -1282,7 +1297,10 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
             mostrar_igtf = es_fac and es_usd
             banner_igtf_usd.visible = mostrar_igtf
             aliq_igtf = _fmt_cant(estado_ui["config_fiscal"].get("alicuota_igtf") or "3")
-            lbl_aviso_igtf.value = f"Incluye IGTF ({aliq_igtf}%) por pago en USD"
+            if mostrar_igtf and not es_admin and estado_ui["config_fiscal"] and not _es_spe_activo():
+                lbl_aviso_igtf.value = "Pago en USD · IGTF pendiente de activar SPE por Admin"
+            else:
+                lbl_aviso_igtf.value = f"Incluye IGTF ({aliq_igtf}%) por pago en USD"
 
             _safe_update(txt_item_precio)
             _safe_update(lbl_items_titulo)
@@ -1715,14 +1733,14 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
             ),
             content=ft.Container(
                 width=330,
-                height=460,
+                height=_altura_modal(460),
                 padding=ft.Padding.only(top=6, right=6),
                 content=ft.Column(
                     spacing=12,
                     scroll=ft.ScrollMode.AUTO,
                     controls=[
                         seg_tipo_doc,
-                        ft.ResponsiveRow([dd_cliente], spacing=0, run_spacing=0),
+                        ft.Row([dd_cliente]),
                         card_moneda_tasa,
                         card_items_builder,
                         card_resumen_fiscal,
@@ -1757,7 +1775,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
             value="TODOS",
             border=borde_campo,
             text_size=12,
-            col={"xs": 6},
+            expand=True,
             options=[
                 ft.dropdown.Option("TODOS", "Todos"),
                 ft.dropdown.Option("FACTURA", "Facturas"),
@@ -1771,7 +1789,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
             value="TODOS",
             border=borde_campo,
             text_size=12,
-            col={"xs": 6},
+            expand=True,
             options=[
                 ft.dropdown.Option("TODOS", "Todos"),
                 ft.dropdown.Option("PENDIENTE", "Pendiente"),
@@ -1958,7 +1976,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                         ),
                     ],
                 ),
-                ft.ResponsiveRow([dd_filtro_tipo, dd_filtro_cobro], spacing=8),
+                ft.Row([dd_filtro_tipo, dd_filtro_cobro], spacing=8),
                 lista_docs,
                 ft.Container(height=24),
             ],

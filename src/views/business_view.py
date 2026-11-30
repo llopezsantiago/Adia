@@ -154,7 +154,8 @@ def crear_vista_negocio(
             estado_empresa["nombre"] = nuevo_n
             estado_empresa["rif"] = nuevo_r
 
-            def _sync_neg():
+            def _sync_neg_sync():
+                err_fiscal = None
                 if codigo_vinculacion:
                     try:
                         import src.services.cloud_sync_service as cloud_sync
@@ -168,16 +169,30 @@ def crear_vista_negocio(
                     except Exception:
                         pass
                 try:
-                    api_fact.asegurar_negocio_remoto(
+                    res_f = api_fact.asegurar_negocio_remoto(
                         nombre_comercio=nuevo_n,
                         rif=nuevo_r,
                         direccion=nueva_dir,
                         telefono=nuevo_tel,
                     )
-                except Exception:
-                    pass
+                    if not res_f.get("ok"):
+                        err_fiscal = res_f.get("error") or "Sin enlace con servidor fiscal"
+                except Exception as exc_f:
+                    err_fiscal = str(exc_f)
+                return err_fiscal
 
-            threading.Thread(target=_sync_neg, daemon=True).start()
+            if page and hasattr(page, "run_task"):
+                async def _sync_neg_async():
+                    err_f = await asyncio.to_thread(_sync_neg_sync)
+                    if err_f:
+                        mostrar_snackbar(
+                            page,
+                            f"⚠️ Guardado localmente, pero no sincronizó con servidor fiscal: {err_f}",
+                            es_exito=False,
+                        )
+                page.run_task(_sync_neg_async)
+            else:
+                threading.Thread(target=_sync_neg_sync, daemon=True).start()
 
             txt_nombre_empresa.value = nuevo_n
             txt_rif_empresa.value = f"RIF: {nuevo_r}\nAdmin: {nombre_admin}"
@@ -304,8 +319,9 @@ def crear_vista_negocio(
             active_color=COLOR_ACCENT,
         )
         switch_huella_admin = ft.Switch(
-            label="Permitir huella dactilar",
-            value=SessionManager.es_huella_habilitada(),
+            label="Huella dactilar (Próximamente)",
+            value=False,
+            disabled=True,
             active_color=COLOR_ACCENT,
         )
 

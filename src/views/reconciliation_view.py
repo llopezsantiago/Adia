@@ -582,17 +582,31 @@ def crear_vista_conciliacion(
     file_picker = ft.FilePicker()
 
   async def seleccionar_extracto(e):
+    ruta_temporal_creada = None
     try:
       res = await file_picker.pick_files(
           file_type=ft.FilePickerFileType.CUSTOM,
           allowed_extensions=["csv", "xlsx", "xls", "txt"],
           dialog_title="Seleccionar Extracto Bancario Oficial",
+          with_data=True,
       )
 
       archivos = res if isinstance(res, list) else getattr(res, "files", [])
       if archivos and len(archivos) > 0:
         archivo = archivos[0]
-        ruta_archivo = getattr(archivo, "path", str(archivo))
+        ruta_archivo = getattr(archivo, "path", None)
+        bytes_archivo = getattr(archivo, "bytes", None)
+        nombre_archivo = getattr(archivo, "name", None) or "extracto.xlsx"
+
+        if (not ruta_archivo or not os.path.exists(str(ruta_archivo))) and bytes_archivo:
+          import tempfile
+          tmp_dir = (os.environ.get("FLET_APP_STORAGE_TEMP") or "").strip() or tempfile.gettempdir()
+          os.makedirs(tmp_dir, exist_ok=True)
+          ext = os.path.splitext(nombre_archivo)[1] or ".xlsx"
+          fd, ruta_temporal_creada = tempfile.mkstemp(prefix="adia_ext_", suffix=ext, dir=tmp_dir)
+          with os.fdopen(fd, "wb") as f_tmp:
+            f_tmp.write(bytes(bytes_archivo))
+          ruta_archivo = ruta_temporal_creada
 
         if ruta_archivo:
           try:
@@ -646,18 +660,23 @@ def crear_vista_conciliacion(
             await recargar_datos_asincronos()
 
           finally:
-            # Optimización de Almacenamiento Móvil y RAM:
-            # En Flet / Android, los archivos de FilePicker se almacenan en carpetas temporales/cache.
+            # Limpieza estricta: solo borrar archivos temporales propios en FLET_APP_STORAGE_TEMP / tempdir
             try:
-              norm_p = ruta_archivo.lower().replace("\\", "/")
-              es_cache_o_temp = any(
-                  k in norm_p for k in ["/cache/", "/tmp/", "/temp/", "/cache", "/tmp", "/temp"]
-              ) or any(
-                  k in os.path.basename(os.path.dirname(ruta_archivo)).lower()
-                  for k in ["cache", "tmp", "temp"]
-              )
-              if es_cache_o_temp and os.path.exists(ruta_archivo):
-                os.remove(ruta_archivo)
+              import tempfile
+              if ruta_temporal_creada and os.path.exists(ruta_temporal_creada):
+                os.remove(ruta_temporal_creada)
+              else:
+                dirs_temp = [
+                    os.path.realpath(d)
+                    for d in [
+                        (os.environ.get("FLET_APP_STORAGE_TEMP") or "").strip(),
+                        tempfile.gettempdir(),
+                    ]
+                    if d
+                ]
+                ruta_real = os.path.realpath(str(ruta_archivo))
+                if any(ruta_real.startswith(td + os.sep) for td in dirs_temp) and os.path.exists(ruta_real):
+                  os.remove(ruta_real)
             except Exception as e_del:
               print(f"⚠️ Aviso al limpiar archivo temporal: {e_del}")
 

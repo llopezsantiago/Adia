@@ -9,7 +9,7 @@ import asyncio
 import flet as ft
 from src.core.session import SessionManager
 from src.services.auth_service import validar_pin_desbloqueo, cerrar_sesion_activa
-from src.services.biometrics_service import autenticar_biometria
+from src.services.biometrics_service import autenticar_biometria, es_biometria_soportada
 from src.utils.feedback import mostrar_snackbar, abrir_dialogo, cerrar_dialogo
 from src.theme.colors import (
     COLOR_BG,
@@ -177,18 +177,22 @@ def crear_vista_app_lock(page: ft.Page, on_unlock=None, on_logout=None):
             border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
         )
 
-    # Teclado en matriz 3x4
-    btn_huella = ft.Container(
-        content=ft.Icon(ft.Icons.FINGERPRINT_ROUNDED, size=32, color=COLOR_ACCENT),
-        width=72,
-        height=72,
-        border_radius=36,
-        bgcolor=COLOR_SURFACE,
-        alignment=ft.Alignment(0, 0),
-        ink=True,
-        on_click=intentar_huella,
-        border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
-        tooltip="Desbloquear con Huella Dactilar",
+    # Teclado en matriz 3x4 (solo muestra huella si el plugin biométrico nativo está disponible)
+    btn_huella = (
+        ft.Container(
+            content=ft.Icon(ft.Icons.FINGERPRINT_ROUNDED, size=32, color=COLOR_ACCENT),
+            width=72,
+            height=72,
+            border_radius=36,
+            bgcolor=COLOR_SURFACE,
+            alignment=ft.Alignment(0, 0),
+            ink=True,
+            on_click=intentar_huella,
+            border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+            tooltip="Desbloquear con Huella Dactilar",
+        )
+        if es_biometria_soportada()
+        else ft.Container(width=72, height=72)
     )
 
     btn_borrar = ft.Container(

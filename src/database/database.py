@@ -2,20 +2,29 @@
 import os
 import re
 import sqlite3
+import tempfile
 import threading
 import uuid
 from datetime import datetime
 
-# Ruta absoluta canónica para evitar bases de datos huérfanas si cambia el directorio de trabajo
+# Ruta absoluta canónica compatible con Android (FLET_APP_STORAGE_DATA) y escritorio
 def obtener_ruta_bd() -> str:
-  storage_app = os.environ.get("FLET_APP_STORAGE_DATA")
-  if storage_app and os.path.isdir(storage_app):
-    return os.path.join(storage_app, "transacciones_local.db")
+  storage_app = (os.environ.get("FLET_APP_STORAGE_DATA") or "").strip()
+  if storage_app:
+    try:
+      os.makedirs(storage_app, exist_ok=True)
+      if os.path.isdir(storage_app) and os.access(storage_app, os.W_OK):
+        return os.path.join(storage_app, "transacciones_local.db")
+    except Exception:
+      pass
   db_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-  return os.path.join(db_dir, "transacciones_local.db")
+  if os.path.isdir(db_dir) and os.access(db_dir, os.W_OK):
+    return os.path.join(db_dir, "transacciones_local.db")
+  return os.path.join(tempfile.gettempdir(), "transacciones_local.db")
 
 DB_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-DB_PATH = obtener_ruta_bd()
+_DEFAULT_DB_PATH_INIT = obtener_ruta_bd()
+DB_PATH = _DEFAULT_DB_PATH_INIT
 
 _bd_inicializada = False
 
@@ -119,7 +128,8 @@ def asegurar_billeteras_negocio(cursor: sqlite3.Cursor, negocio_id: int | None) 
 
 def obtener_conexion_bd(row_factory: bool = False) -> sqlite3.Connection:
   """Crea una conexión SQLite segura con timeout extendido (30s), modo WAL y claves foráneas activas."""
-  conn = sqlite3.connect(DB_PATH, timeout=30.0)
+  ruta_bd = DB_PATH if DB_PATH != _DEFAULT_DB_PATH_INIT else obtener_ruta_bd()
+  conn = sqlite3.connect(ruta_bd, timeout=30.0)
   if row_factory:
     conn.row_factory = sqlite3.Row
   conn.execute("PRAGMA journal_mode = WAL;")

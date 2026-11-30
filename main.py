@@ -1,6 +1,16 @@
 import asyncio
+import os
+try:
+    import certifi
+    _ca_bundle = certifi.where()
+    if _ca_bundle and os.path.exists(_ca_bundle):
+        os.environ.setdefault("SSL_CERT_FILE", _ca_bundle)
+        os.environ.setdefault("REQUESTS_CA_BUNDLE", _ca_bundle)
+except Exception:
+    pass
 import flet as ft
 from src.database.database import inicializar_bd
+from src.utils.bcv_module import actualizar_tasas_bcv_red
 from src.core.session import SessionManager
 from src.services.auth_service import cerrar_sesion_activa, cambiar_pin_empleado
 from src.utils.feedback import mostrar_snackbar, abrir_dialogo, cerrar_dialogo
@@ -62,9 +72,11 @@ def main(page: ft.Page):
     page.bgcolor = COLOR_BG
     page.padding = 0  # Fondo AMOLED a pantalla completa con barra flotante
 
-    # Configuración de Viewport de pruebas para simular un teléfono real (ej. 390x844)
+    # Configuración de Viewport solo en escritorio (en Android/iOS ocupa pantalla completa nativa)
     try:
-        if hasattr(page, "window"):
+        plat = getattr(page, "platform", None)
+        es_movil = bool(plat and hasattr(plat, "is_mobile") and plat.is_mobile())
+        if not es_movil and hasattr(page, "window"):
             page.window.width = 390
             page.window.height = 844
             page.window.resizable = True
@@ -225,8 +237,9 @@ def main(page: ft.Page):
                 border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
             )
             switch_huella_op = ft.Switch(
-                label="Permitir huella dactilar",
-                value=SessionManager.es_huella_habilitada(),
+                label="Huella dactilar (Próximamente)",
+                value=False,
+                disabled=True,
                 active_color=COLOR_ACCENT,
             )
 
@@ -433,6 +446,15 @@ def main(page: ft.Page):
 
         if hasattr(page, "run_task"):
             page.run_task(_bucle_vigilancia)
+
+    # Precarga no bloqueante de tasas oficiales BCV al iniciar (evita tasa estática vieja en instalaciones nuevas)
+    if hasattr(page, "run_task"):
+        async def _precargar_tasas_bcv():
+            try:
+                await asyncio.to_thread(actualizar_tasas_bcv_red)
+            except Exception:
+                pass
+        page.run_task(_precargar_tasas_bcv)
 
     # Iniciar la vigilancia reactiva y evaluar sesión persistida
     iniciar_vigilante_sesion()

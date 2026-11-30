@@ -10,10 +10,10 @@ from src.core.session import SessionManager
 
 
 def es_biometria_soportada() -> bool:
-    """Verifica si la autenticación biométrica está permitida y soportada en el entorno actual."""
-    if not SessionManager.es_huella_habilitada():
-        return False
-    return True
+    """Verifica si la autenticación biométrica nativa está disponible en el build actual."""
+    # Mientras no se empaquete el plugin nativo local_auth de Flutter,
+    # se reporta False para no mostrar botones de huella inactivos en el APK.
+    return False
 
 
 def autenticar_biometria() -> Tuple[bool, str]:
