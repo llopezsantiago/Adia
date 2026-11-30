@@ -1,18 +1,16 @@
 # src/services/employee_service.py
 """Servicio de gestión de personal, operadores y administración del Código de Negocio.
 
-Permite al Administrador (Dueño) ver el código único de vinculación, regenerarlo,
+Permite al Administrador (Dueño) ver el código único de vinculación,
 listar a los operadores vinculados, suspender o revocar accesos y añadir personal manualmente.
 """
 
 import threading
 from typing import Any
-from src.core.security import generar_codigo_negocio, hash_pin
+from src.core.security import hash_pin
 from src.core.session import SessionManager
 from src.database.database import (
     obtener_negocio_por_id,
-    obtener_negocio_por_codigo,
-    actualizar_codigo_negocio_db,
     listar_empleados_negocio,
     obtener_empleado_por_nombre,
     obtener_empleado_por_id,
@@ -29,59 +27,6 @@ import src.services.cloud_sync_service as cloud_sync
 def obtener_info_negocio(negocio_id: int) -> dict[str, Any] | None:
     """Obtiene los datos completos de la empresa, incluyendo su código de vinculación."""
     return obtener_negocio_por_id(negocio_id)
-
-
-def regenerar_codigo_vinculacion(negocio_id: int) -> tuple[bool, str]:
-    """Genera y asigna un nuevo Código de Negocio único (ej. ADIA-XXXX)."""
-    if not SessionManager.es_admin():
-        return False, "⚠️ Solo el Administrador puede regenerar el código de negocio."
-
-    nuevo_codigo = None
-    for _ in range(10):
-        cand = generar_codigo_negocio()
-        if not obtener_negocio_por_codigo(cand):
-            nuevo_codigo = cand
-            break
-
-    if not nuevo_codigo:
-        nuevo_codigo = generar_codigo_negocio(longitud_aleatoria=5)
-
-    exito = actualizar_codigo_negocio_db(negocio_id, nuevo_codigo)
-    if exito:
-        # Sincronizar en sesión activa en memoria
-        s = SessionManager.obtener_sesion()
-        if s and s.get("negocio_id") == negocio_id:
-            s["codigo_negocio"] = nuevo_codigo
-            SessionManager.guardar_sesion(s)
-
-        # Republicar el negocio y sus operadores activos bajo el nuevo código en segundo plano
-        def _republicar_bajo_nuevo_codigo():
-            try:
-                info_n = obtener_negocio_por_id(negocio_id)
-                if info_n:
-                    cloud_sync.sincronizar_negocio_cloud({
-                        "codigo_vinculacion": nuevo_codigo,
-                        "nombre_comercio": info_n.get("nombre_comercio", "Negocio"),
-                        "rif": info_n.get("rif", ""),
-                        "direccion": info_n.get("direccion", ""),
-                        "telefono": info_n.get("telefono", ""),
-                    })
-                locales = listar_empleados_negocio(negocio_id)
-                for loc in locales:
-                    emp_full = obtener_empleado_por_id(loc["id"])
-                    if emp_full:
-                        cloud_sync.sincronizar_empleado_cloud(nuevo_codigo, {
-                            "nombre": emp_full["nombre"],
-                            "pin_hash": emp_full.get("pin_hash", ""),
-                            "rol": emp_full.get("rol", "EMPLEADO"),
-                            "activo": bool(emp_full.get("activo", 1)),
-                        })
-            except Exception as e_rep:
-                print(f"⚠️ Aviso al republicar bajo nuevo código: {e_rep}")
-
-        threading.Thread(target=_republicar_bajo_nuevo_codigo, daemon=True).start()
-        return True, nuevo_codigo
-    return False, "⚠️ No se pudo actualizar el código en la base de datos."
 
 
 def listar_empleados(negocio_id: int) -> list[dict[str, Any]]:

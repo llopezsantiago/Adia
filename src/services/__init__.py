@@ -14,7 +14,6 @@ from src.services.auth_service import (
 )
 from src.services.employee_service import (
     obtener_info_negocio,
-    regenerar_codigo_vinculacion,
     listar_empleados,
     crear_empleado_manual,
     toggle_estado_empleado,
@@ -49,7 +48,6 @@ __all__ = [
     "vincular_o_login_empleado",
     "cerrar_sesion_activa",
     "obtener_info_negocio",
-    "regenerar_codigo_vinculacion",
     "listar_empleados",
     "crear_empleado_manual",
     "toggle_estado_empleado",

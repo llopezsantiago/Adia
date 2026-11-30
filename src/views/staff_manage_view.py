@@ -3,10 +3,9 @@
 
 Permite al Dueño de Negocio (Admin):
 1. Ver y copiar su Código de Negocio (ej. ADIA-XXXX).
-2. Regenerar el código cuando sea necesario.
-3. Listar a todos los operadores vinculados.
-4. Suspender o reactivar el acceso de un operador.
-5. Eliminar operadores o agregarlos manualmente con PIN.
+2. Listar a todos los operadores vinculados.
+3. Suspender o reactivar el acceso de un operador.
+4. Eliminar operadores o agregarlos manualmente con PIN.
 """
 
 import asyncio
@@ -14,7 +13,6 @@ import flet as ft
 from src.core.session import SessionManager
 from src.services.employee_service import (
     obtener_info_negocio,
-    regenerar_codigo_vinculacion,
     listar_empleados,
     sincronizar_empleados_remotos_a_local,
     crear_empleado_manual,
@@ -31,10 +29,12 @@ from src.theme.colors import (
     COLOR_INCOME,
     COLOR_EXPENSE,
     COLOR_TEXT_MUTED,
+    COLOR_TEXT_PRIMARY,
     COLOR_ON_ACCENT,
     COLOR_BORDER,
     COLOR_BORDER_SUBTLE,
 )
+from src.theme.styles import gradiente_glass, gradiente_holo
 
 
 def crear_vista_gestion_personal(page: ft.Page, on_volver=None):
@@ -77,49 +77,27 @@ def crear_vista_gestion_personal(page: ft.Page, on_volver=None):
                 es_exito=False,
             )
 
-    def confirmar_regenerar_codigo(e):
-        def ejecutar_regeneracion(ev):
-            cerrar_dialogo(page, modal_confirm)
-            ok, nuevo_c = regenerar_codigo_vinculacion(negocio_id)
-            if ok:
-                txt_codigo_display.value = nuevo_c
-                txt_codigo_display.update()
-                mostrar_snackbar(page, f"✅ Nuevo Código generado: {nuevo_c}", es_exito=True)
-            else:
-                mostrar_snackbar(page, nuevo_c, es_exito=False)
-
-        modal_confirm = ft.AlertDialog(
-            title=ft.Row(
-                [
-                    ft.Icon(ft.Icons.WARNING_AMBER_ROUNDED, color=COLOR_EXPENSE, size=24),
-                    ft.Text("Regenerar Código"),
-                ],
-                spacing=8,
-            ),
-            content=ft.Text(
-                "Al regenerar el código de negocio, el código anterior dejará de ser válido para vincular nuevo personal. "
-                "Los operadores que ya estén vinculados mantendrán su acceso. ¿Deseas continuar?",
-                size=13,
-            ),
-            actions=[
-                ft.TextButton("Cancelar", on_click=lambda _: cerrar_dialogo(page, modal_confirm)),
-                ft.FilledButton(
-                    "Regenerar",
-                    style=ft.ButtonStyle(bgcolor=COLOR_EXPENSE, color=ft.Colors.WHITE),
-                    on_click=ejecutar_regeneracion,
-                ),
-            ],
-        )
-        abrir_dialogo(page, modal_confirm)
+    def _altura_modal(base: int = 205) -> int:
+        try:
+            alto_pag = float(getattr(page, "height", 0) or 0)
+            if alto_pag > 0:
+                return max(180, min(base, int(alto_pag * 0.45)))
+        except Exception:
+            pass
+        return base
 
     def modal_agregar_operador(e):
+        borde_campo = ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10))
+        padding_campo = ft.Padding.symmetric(horizontal=12, vertical=10)
+
         input_nombre = ft.TextField(
             label="Nombre del Operador",
             hint_text="Ej. Marcos Martínez",
-            border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
-            text_align=ft.TextAlign.CENTER,
-            dense=True,
-            content_padding=14,
+            border=borde_campo,
+            bgcolor=COLOR_SURFACE_HIGH,
+            text_size=13,
+            prefix_icon=ft.Icons.PERSON_OUTLINE,
+            content_padding=padding_campo,
         )
         input_pin = ft.TextField(
             label="PIN (4 dígitos)",
@@ -128,10 +106,27 @@ def crear_vista_gestion_personal(page: ft.Page, on_volver=None):
             can_reveal_password=True,
             keyboard_type=ft.KeyboardType.NUMBER,
             max_length=4,
-            border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
-            text_align=ft.TextAlign.CENTER,
-            dense=True,
-            content_padding=14,
+            border=borde_campo,
+            bgcolor=COLOR_SURFACE_HIGH,
+            text_size=13,
+            prefix_icon=ft.Icons.LOCK_OUTLINE_ROUNDED,
+            content_padding=padding_campo,
+        )
+
+        card_datos_op = ft.Container(
+            gradient=gradiente_glass(),
+            bgcolor=COLOR_SURFACE,
+            padding=ft.Padding.all(12),
+            border_radius=ft.BorderRadius.all(16),
+            border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+            content=ft.Column(
+                spacing=10,
+                controls=[
+                    ft.Text("DATOS DE ACCESO", size=10, weight=ft.FontWeight.W_700, color=COLOR_TEXT_MUTED),
+                    input_nombre,
+                    input_pin,
+                ],
+            ),
         )
 
         def guardar_operador(ev):
@@ -144,21 +139,53 @@ def crear_vista_gestion_personal(page: ft.Page, on_volver=None):
                 mostrar_snackbar(page, msg, es_exito=False)
 
         modal_op = ft.AlertDialog(
-            title=ft.Text("Nuevo Operador de Caja"),
+            bgcolor=COLOR_BG,
+            shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(22)),
+            title_padding=ft.Padding.only(left=18, right=18, top=16, bottom=6),
+            content_padding=ft.Padding.only(left=16, right=12, top=4, bottom=8),
+            actions_padding=ft.Padding.only(left=16, right=16, bottom=14, top=4),
+            title=ft.Row(
+                spacing=10,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[
+                    ft.Container(
+                        width=34,
+                        height=34,
+                        border_radius=ft.BorderRadius.all(10),
+                        gradient=gradiente_holo(),
+                        border=ft.Border.all(1, ft.Colors.with_opacity(0.45, COLOR_ACCENT)),
+                        alignment=ft.Alignment(0, 0),
+                        content=ft.Icon(ft.Icons.PERSON_ADD_ALT_1_ROUNDED, color=COLOR_ACCENT, size=18),
+                    ),
+                    ft.Column(
+                        spacing=1,
+                        controls=[
+                            ft.Text("Nuevo Operador", size=15, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
+                            ft.Text("Acceso de equipo con PIN", size=10, color=COLOR_TEXT_MUTED),
+                        ],
+                    ),
+                ],
+            ),
             content=ft.Container(
-                width=340,
+                width=330,
+                height=_altura_modal(205),
+                padding=ft.Padding.only(top=6, right=6),
                 content=ft.Column(
-                    [input_nombre, input_pin],
-                    scroll=ft.ScrollMode.ADAPTIVE,
-                    tight=True,
-                    spacing=12,
+                    spacing=10,
+                    scroll=ft.ScrollMode.AUTO,
+                    controls=[card_datos_op],
                 ),
             ),
+            actions_overflow_button_spacing=8,
             actions=[
                 ft.TextButton("Cancelar", on_click=lambda _: cerrar_dialogo(page, modal_op)),
                 ft.FilledButton(
-                    "Guardar Operador",
-                    style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color=COLOR_ON_ACCENT),
+                    "Guardar",
+                    style=ft.ButtonStyle(
+                        bgcolor=COLOR_ACCENT,
+                        color=COLOR_ON_ACCENT,
+                        shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(12)),
+                    ),
                     on_click=guardar_operador,
                 ),
             ],
@@ -311,6 +338,7 @@ def crear_vista_gestion_personal(page: ft.Page, on_volver=None):
 
     # Tarjeta del Código de Negocio
     tarjeta_codigo = ft.Container(
+        gradient=gradiente_glass(),
         bgcolor=COLOR_SURFACE_HIGH,
         border_radius=ft.BorderRadius.all(18),
         padding=ft.Padding.all(18),
@@ -334,7 +362,7 @@ def crear_vista_gestion_personal(page: ft.Page, on_volver=None):
                 ),
                 txt_codigo_display,
                 ft.Text(
-                    "Comparte este código con tus empleados para que puedan vincularse a la caja con su nombre y PIN.",
+                    "Comparte este código con tus empleados para que puedan vincularse con su nombre y PIN.",
                     size=11,
                     color=COLOR_TEXT_MUTED,
                     text_align=ft.TextAlign.CENTER,
@@ -342,31 +370,23 @@ def crear_vista_gestion_personal(page: ft.Page, on_volver=None):
                 ft.Container(height=4),
                 ft.Row(
                     alignment=ft.MainAxisAlignment.CENTER,
-                    spacing=10,
                     controls=[
                         ft.FilledButton(
                             content=ft.Row(
-                                [ft.Icon(ft.Icons.COPY_ROUNDED, size=16, color=COLOR_ON_ACCENT), ft.Text("Copiar Código", size=12, weight=ft.FontWeight.BOLD, color=COLOR_ON_ACCENT)],
+                                [
+                                    ft.Icon(ft.Icons.COPY_ROUNDED, size=16, color=COLOR_ON_ACCENT),
+                                    ft.Text("Copiar Código", size=12, weight=ft.FontWeight.BOLD, color=COLOR_ON_ACCENT),
+                                ],
                                 spacing=6,
+                                tight=True,
                             ),
                             style=ft.ButtonStyle(
                                 bgcolor=COLOR_ACCENT,
-                                shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(10)),
+                                padding=ft.Padding.symmetric(horizontal=22, vertical=8),
+                                shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(12)),
                             ),
-                            height=38,
+                            height=40,
                             on_click=copiar_codigo,
-                        ),
-                        ft.OutlinedButton(
-                            content=ft.Row(
-                                [ft.Icon(ft.Icons.REFRESH_ROUNDED, size=16, color=COLOR_TEXT_MUTED), ft.Text("Regenerar", size=12, color=COLOR_TEXT_MUTED)],
-                                spacing=6,
-                            ),
-                            style=ft.ButtonStyle(
-                                side=ft.BorderSide(1, COLOR_BORDER),
-                                shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(10)),
-                            ),
-                            height=38,
-                            on_click=confirmar_regenerar_codigo,
                         ),
                     ],
                 ),
@@ -462,24 +482,13 @@ def crear_vista_gestion_personal(page: ft.Page, on_volver=None):
                     alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
                     controls=[
-                        ft.Row(
-                            spacing=4,
-                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                            controls=[
-                                ft.Text(
-                                    "OPERADORES VINCULADOS",
-                                    size=12,
-                                    weight=ft.FontWeight.BOLD,
-                                    color=COLOR_TEXT_MUTED,
-                                ),
-                                btn_sync_ops,
-                            ],
+                        ft.Text(
+                            "OPERADORES VINCULADOS",
+                            size=12,
+                            weight=ft.FontWeight.BOLD,
+                            color=COLOR_TEXT_MUTED,
                         ),
-                        ft.TextButton(
-                            "+ Agregar Operador",
-                            style=ft.ButtonStyle(color=COLOR_ACCENT),
-                            on_click=modal_agregar_operador,
-                        ),
+                        btn_sync_ops,
                     ],
                 ),
                 lista_operadores_columna,

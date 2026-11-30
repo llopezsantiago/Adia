@@ -39,10 +39,12 @@ from src.theme.colors import (
     COLOR_INCOME,
     COLOR_EXPENSE,
     COLOR_TEXT_MUTED,
+    COLOR_TEXT_PRIMARY,
     COLOR_ON_ACCENT,
     COLOR_BORDER,
     COLOR_BORDER_SUBTLE,
 )
+from src.theme.styles import gradiente_glass, gradiente_holo
 
 
 def crear_vista_negocio(
@@ -104,6 +106,15 @@ def crear_vista_negocio(
         color=COLOR_TEXT_MUTED,
     )
 
+    def _altura_modal(base: int = 360) -> int:
+        try:
+            alto_pag = float(getattr(page, "height", 0) or 0)
+            if alto_pag > 0:
+                return max(260, min(base, int(alto_pag * 0.62)))
+        except Exception:
+            pass
+        return base
+
     def modal_editar_empresa(e):
         info_reciente = obtener_negocio_por_id(negocio_id) if negocio_id else None
         val_nombre = (info_reciente.get("nombre_comercio") if info_reciente else None) or estado_empresa["nombre"]
@@ -111,31 +122,87 @@ def crear_vista_negocio(
         val_direccion = (info_reciente.get("direccion") if info_reciente else None) or ""
         val_telefono = (info_reciente.get("telefono") if info_reciente else None) or ""
 
+        borde_campo = ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10))
+        padding_campo = ft.Padding.symmetric(horizontal=12, vertical=10)
+
         input_nombre = ft.TextField(
-            label="Nombre del Negocio / Razón Social",
+            label="Razón Social",
+            hint_text="Ej. El Éxito C.A.",
             value=val_nombre,
-            border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
+            border=borde_campo,
+            bgcolor=COLOR_SURFACE_HIGH,
+            text_size=13,
+            prefix_icon=ft.Icons.BUSINESS_OUTLINED,
+            content_padding=padding_campo,
         )
         input_rif = ft.TextField(
-            label="RIF / Identificación Fiscal",
+            label="RIF Fiscal",
+            hint_text="Ej. J-30330479-3",
             value=val_rif,
             capitalization=ft.TextCapitalization.CHARACTERS,
-            border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
+            border=borde_campo,
+            bgcolor=COLOR_SURFACE_HIGH,
+            text_size=13,
+            prefix_icon=ft.Icons.BADGE_OUTLINED,
+            content_padding=padding_campo,
         )
         input_direccion = ft.TextField(
-            label="Domicilio Fiscal (para Facturas SENIAT)",
+            label="Domicilio Fiscal",
             value=val_direccion,
             hint_text="Av. Principal, Local 4, Caracas",
             multiline=True,
-            min_lines=1,
+            min_lines=2,
             max_lines=3,
-            border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
+            border=borde_campo,
+            bgcolor=COLOR_SURFACE_HIGH,
+            text_size=13,
+            prefix_icon=ft.Icons.LOCATION_ON_OUTLINED,
+            content_padding=padding_campo,
         )
         input_telefono = ft.TextField(
             label="Teléfono del Comercio",
             value=val_telefono,
-            hint_text="0414-0000000",
-            border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
+            hint_text="Ej. 0414-0000000",
+            keyboard_type=ft.KeyboardType.PHONE,
+            border=borde_campo,
+            bgcolor=COLOR_SURFACE_HIGH,
+            text_size=13,
+            prefix_icon=ft.Icons.PHONE_OUTLINED,
+            content_padding=padding_campo,
+        )
+
+        # Tarjeta 1: Identidad Comercial
+        card_identidad = ft.Container(
+            gradient=gradiente_glass(),
+            bgcolor=COLOR_SURFACE,
+            padding=ft.Padding.all(12),
+            border_radius=ft.BorderRadius.all(16),
+            border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+            content=ft.Column(
+                spacing=10,
+                controls=[
+                    ft.Text("IDENTIDAD COMERCIAL", size=10, weight=ft.FontWeight.W_700, color=COLOR_TEXT_MUTED),
+                    input_nombre,
+                    input_rif,
+                ],
+            ),
+        )
+
+        # Tarjeta 2: Ubicación y Contacto (Facturas SENIAT)
+        card_contacto = ft.Container(
+            gradient=gradiente_glass(),
+            bgcolor=COLOR_SURFACE,
+            padding=ft.Padding.all(12),
+            border_radius=ft.BorderRadius.all(16),
+            border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+            content=ft.Column(
+                spacing=10,
+                controls=[
+                    ft.Text("DOMICILIO Y CONTACTO", size=10, weight=ft.FontWeight.W_700, color=COLOR_TEXT_MUTED),
+                    input_direccion,
+                    input_telefono,
+                ],
+            ),
         )
 
         def guardar_empresa(ev):
@@ -206,14 +273,41 @@ def crear_vista_negocio(
             mostrar_snackbar(page, "Datos del negocio y domicilio fiscal actualizados", es_exito=True)
 
         modal_empresa = ft.AlertDialog(
-            title=ft.Text("Datos de la Empresa"),
+            bgcolor=COLOR_BG,
+            shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(22)),
+            title_padding=ft.Padding.only(left=18, right=18, top=16, bottom=6),
+            content_padding=ft.Padding.only(left=16, right=12, top=4, bottom=8),
+            actions_padding=ft.Padding.only(left=16, right=16, bottom=14, top=4),
+            title=ft.Row(
+                spacing=10,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[
+                    ft.Container(
+                        width=34,
+                        height=34,
+                        border_radius=ft.BorderRadius.all(10),
+                        gradient=gradiente_holo(),
+                        border=ft.Border.all(1, ft.Colors.with_opacity(0.45, COLOR_ACCENT)),
+                        alignment=ft.Alignment(0, 0),
+                        content=ft.Icon(ft.Icons.STOREFRONT_ROUNDED, color=COLOR_ACCENT, size=18),
+                    ),
+                    ft.Column(
+                        spacing=1,
+                        controls=[
+                            ft.Text("Datos de la Empresa", size=15, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
+                            ft.Text("Identidad y Facturación SENIAT", size=10, color=COLOR_TEXT_MUTED),
+                        ],
+                    ),
+                ],
+            ),
             content=ft.Container(
-                width=320,
+                width=330,
+                height=_altura_modal(360),
+                padding=ft.Padding.only(top=6, right=6),
                 content=ft.Column(
-                    [input_nombre, input_rif, input_direccion, input_telefono],
-                    tight=True,
-                    spacing=10,
+                    spacing=12,
                     scroll=ft.ScrollMode.AUTO,
+                    controls=[card_identidad, card_contacto],
                 ),
             ),
             actions_overflow_button_spacing=8,
@@ -221,7 +315,11 @@ def crear_vista_negocio(
                 ft.TextButton("Cancelar", on_click=lambda _: cerrar_dialogo(page, modal_empresa)),
                 ft.FilledButton(
                     "Guardar",
-                    style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color=COLOR_ON_ACCENT),
+                    style=ft.ButtonStyle(
+                        bgcolor=COLOR_ACCENT,
+                        color=COLOR_ON_ACCENT,
+                        shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(12)),
+                    ),
                     on_click=guardar_empresa,
                 ),
             ],
@@ -291,38 +389,170 @@ def crear_vista_negocio(
 
     def modal_configurar_app_lock(e=None):
         esta_activo = SessionManager.es_bloqueo_habilitado()
+        tiene_pin_guardado = bool(SessionManager.obtener_pin_admin_hash())
+        borde_campo = ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10))
+        padding_campo = ft.Padding.symmetric(horizontal=12, vertical=10)
+
         txt_pin_lock = ft.TextField(
             label="PIN (4 dígitos)",
+            hint_text="••••",
             password=True,
             can_reveal_password=True,
             max_length=4,
             keyboard_type=ft.KeyboardType.NUMBER,
-            text_align=ft.TextAlign.CENTER,
-            dense=True,
-            content_padding=14,
-            border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
+            bgcolor=COLOR_SURFACE_HIGH,
+            text_size=13,
+            prefix_icon=ft.Icons.LOCK_OUTLINE_ROUNDED,
+            content_padding=padding_campo,
+            border=borde_campo,
         )
         txt_pin_lock_confirm = ft.TextField(
             label="Confirmar PIN",
+            hint_text="••••",
             password=True,
             can_reveal_password=True,
             max_length=4,
             keyboard_type=ft.KeyboardType.NUMBER,
-            text_align=ft.TextAlign.CENTER,
-            dense=True,
-            content_padding=14,
-            border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
+            bgcolor=COLOR_SURFACE_HIGH,
+            text_size=13,
+            prefix_icon=ft.Icons.VERIFIED_USER_OUTLINED,
+            content_padding=padding_campo,
+            border=borde_campo,
+        )
+
+        lbl_estado_lock = ft.Text(
+            "Activo · Solicita PIN al abrir la app" if esta_activo else "Inactivo · Acceso directo sin PIN",
+            size=10,
+            color=COLOR_INCOME if esta_activo else COLOR_TEXT_MUTED,
         )
         switch_lock_activo = ft.Switch(
-            label="Exigir bloqueo al entrar",
             value=esta_activo,
             active_color=COLOR_ACCENT,
         )
-        switch_huella_admin = ft.Switch(
-            label="Huella dactilar (Próximamente)",
-            value=False,
-            disabled=True,
-            active_color=COLOR_ACCENT,
+
+        card_estado_lock = ft.Container(
+            gradient=gradiente_glass(),
+            bgcolor=COLOR_SURFACE,
+            padding=ft.Padding.symmetric(horizontal=12, vertical=10),
+            border_radius=ft.BorderRadius.all(16),
+            border=ft.Border.all(
+                1,
+                ft.Colors.with_opacity(0.42, COLOR_ACCENT) if esta_activo else COLOR_BORDER_SUBTLE,
+            ),
+            content=ft.Row(
+                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                spacing=8,
+                controls=[
+                    ft.Column(
+                        expand=True,
+                        spacing=2,
+                        controls=[
+                            ft.Text(
+                                "Exigir bloqueo al entrar",
+                                size=13,
+                                weight=ft.FontWeight.W_600,
+                                color=COLOR_TEXT_PRIMARY,
+                            ),
+                            lbl_estado_lock,
+                        ],
+                    ),
+                    switch_lock_activo,
+                ],
+            ),
+        )
+
+        def _on_toggle_lock(_ev):
+            act = bool(switch_lock_activo.value)
+            lbl_estado_lock.value = (
+                "Activo · Solicita PIN al abrir la app" if act else "Inactivo · Acceso directo sin PIN"
+            )
+            lbl_estado_lock.color = COLOR_INCOME if act else COLOR_TEXT_MUTED
+            card_estado_lock.border = ft.Border.all(
+                1,
+                ft.Colors.with_opacity(0.42, COLOR_ACCENT) if act else COLOR_BORDER_SUBTLE,
+            )
+            try:
+                card_estado_lock.update()
+            except Exception:
+                pass
+
+        switch_lock_activo.on_change = _on_toggle_lock
+
+        badge_pin_color = COLOR_INCOME if tiene_pin_guardado else COLOR_ACCENT
+        badge_pin_estado = ft.Container(
+            bgcolor=ft.Colors.with_opacity(0.14, badge_pin_color),
+            border=ft.Border.all(1, ft.Colors.with_opacity(0.35, badge_pin_color)),
+            border_radius=ft.BorderRadius.all(8),
+            padding=ft.Padding.symmetric(horizontal=7, vertical=2),
+            content=ft.Text(
+                "PIN ACTIVO" if tiene_pin_guardado else "REQUERIDO",
+                size=9,
+                weight=ft.FontWeight.BOLD,
+                color=badge_pin_color,
+            ),
+        )
+
+        card_pin_admin = ft.Container(
+            gradient=gradiente_glass(),
+            bgcolor=COLOR_SURFACE,
+            padding=ft.Padding.all(12),
+            border_radius=ft.BorderRadius.all(16),
+            border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+            content=ft.Column(
+                spacing=10,
+                controls=[
+                    ft.Row(
+                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        controls=[
+                            ft.Text(
+                                "PIN DE ADMINISTRADOR",
+                                size=10,
+                                weight=ft.FontWeight.W_700,
+                                color=COLOR_TEXT_MUTED,
+                            ),
+                            badge_pin_estado,
+                        ],
+                    ),
+                    ft.Text(
+                        "Déjalo vacío para conservar tu PIN actual."
+                        if tiene_pin_guardado
+                        else "Define 4 dígitos numéricos para proteger tu sesión.",
+                        size=11,
+                        color=COLOR_TEXT_MUTED,
+                    ),
+                    txt_pin_lock,
+                    txt_pin_lock_confirm,
+                ],
+            ),
+        )
+
+        card_biometria = ft.Container(
+            bgcolor=COLOR_SURFACE,
+            padding=ft.Padding.symmetric(horizontal=12, vertical=10),
+            border_radius=ft.BorderRadius.all(14),
+            border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+            content=ft.Row(
+                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[
+                    ft.Row(
+                        spacing=8,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        controls=[
+                            ft.Icon(ft.Icons.FINGERPRINT_ROUNDED, size=18, color=COLOR_TEXT_MUTED),
+                            ft.Text("Huella dactilar", size=12, color=COLOR_TEXT_MUTED),
+                        ],
+                    ),
+                    ft.Container(
+                        bgcolor=COLOR_SURFACE_HIGH,
+                        border_radius=ft.BorderRadius.all(8),
+                        padding=ft.Padding.symmetric(horizontal=8, vertical=3),
+                        content=ft.Text("PRÓXIMAMENTE", size=9, weight=ft.FontWeight.W_600, color=COLOR_TEXT_MUTED),
+                    ),
+                ],
+            ),
         )
 
         def cancelar_config_lock(ev):
@@ -334,21 +564,20 @@ def crear_vista_negocio(
                 pass
 
         def guardar_config_lock(ev):
-            activo = switch_lock_activo.value
-            p1 = txt_pin_lock.value.strip()
-            p2 = txt_pin_lock_confirm.value.strip()
+            activo = bool(switch_lock_activo.value)
+            p1 = (txt_pin_lock.value or "").strip()
+            p2 = (txt_pin_lock_confirm.value or "").strip()
 
-            if activo:
-                if p1 or not SessionManager.obtener_pin_admin_hash():
-                    if len(p1) != 4 or not p1.isdigit():
-                        mostrar_snackbar(page, "⚠️ El PIN debe constar exactamente de 4 dígitos numéricos.", es_exito=False)
-                        return
-                    if p1 != p2:
-                        mostrar_snackbar(page, "⚠️ Los PINs ingresados no coinciden.", es_exito=False)
-                        return
+            if p1 or p2 or (activo and not SessionManager.obtener_pin_admin_hash()):
+                if len(p1) != 4 or not p1.isdigit():
+                    mostrar_snackbar(page, "⚠️ El PIN debe constar exactamente de 4 dígitos numéricos.", es_exito=False)
+                    return
+                if p1 != p2:
+                    mostrar_snackbar(page, "⚠️ Los PINs ingresados no coinciden.", es_exito=False)
+                    return
 
             SessionManager.establecer_bloqueo_habilitado(activo, p1 if p1 else None)
-            SessionManager.establecer_huella_habilitada(switch_huella_admin.value)
+            SessionManager.establecer_huella_habilitada(False)
             cerrar_dialogo(page, modal_lock)
             switch_tile_lock.value = SessionManager.es_bloqueo_habilitado()
             try:
@@ -358,28 +587,60 @@ def crear_vista_negocio(
             mostrar_snackbar(page, "✅ Seguridad de App Lock actualizada correctamente", es_exito=True)
 
         modal_lock = ft.AlertDialog(
-            title=ft.Row([ft.Icon(ft.Icons.SECURITY_ROUNDED, color=COLOR_ACCENT), ft.Text("Bloqueo de Aplicación")], spacing=8),
+            bgcolor=COLOR_BG,
+            shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(22)),
+            title_padding=ft.Padding.only(left=18, right=18, top=16, bottom=6),
+            content_padding=ft.Padding.only(left=16, right=12, top=4, bottom=8),
+            actions_padding=ft.Padding.only(left=16, right=16, bottom=14, top=4),
+            title=ft.Row(
+                spacing=10,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[
+                    ft.Container(
+                        width=34,
+                        height=34,
+                        border_radius=ft.BorderRadius.all(10),
+                        gradient=gradiente_holo(),
+                        border=ft.Border.all(1, ft.Colors.with_opacity(0.45, COLOR_ACCENT)),
+                        alignment=ft.Alignment(0, 0),
+                        content=ft.Icon(ft.Icons.SHIELD_ROUNDED, color=COLOR_ACCENT, size=18),
+                    ),
+                    ft.Column(
+                        spacing=1,
+                        controls=[
+                            ft.Text("Bloqueo de Aplicación", size=15, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
+                            ft.Text("Protección con PIN al abrir la app", size=10, color=COLOR_TEXT_MUTED),
+                        ],
+                    ),
+                ],
+            ),
             content=ft.Container(
                 width=340,
+                height=_altura_modal(385),
+                padding=ft.Padding.only(top=6, right=6),
                 content=ft.Column(
                     scroll=ft.ScrollMode.ADAPTIVE,
                     spacing=12,
                     controls=[
-                        ft.Text("Protege el acceso a la app exigiendo PIN o Huella cada vez que se reabre.", size=12, color=COLOR_TEXT_MUTED),
-                        switch_lock_activo,
-                        ft.Divider(height=1),
-                        ft.Text("Definir PIN de Administrador (4 dígitos)", size=12, weight=ft.FontWeight.W_600),
-                        txt_pin_lock,
-                        txt_pin_lock_confirm,
-                        ft.Divider(height=1),
-                        switch_huella_admin,
+                        card_estado_lock,
+                        card_pin_admin,
+                        card_biometria,
                     ],
                     tight=True,
                 ),
             ),
+            actions_overflow_button_spacing=8,
             actions=[
                 ft.TextButton("Cancelar", on_click=cancelar_config_lock),
-                ft.FilledButton("Guardar", style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color=COLOR_ON_ACCENT), on_click=guardar_config_lock),
+                ft.FilledButton(
+                    "Guardar",
+                    style=ft.ButtonStyle(
+                        bgcolor=COLOR_ACCENT,
+                        color=COLOR_ON_ACCENT,
+                        shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(12)),
+                    ),
+                    on_click=guardar_config_lock,
+                ),
             ],
         )
         abrir_dialogo(page, modal_lock)
@@ -500,10 +761,37 @@ def crear_vista_negocio(
         )
         abrir_dialogo(page, dlg_logout)
 
-    # Modal de Configuración Fiscal e IGTF por Negocio (solo ADMIN)
+    # Modal de Configuración Fiscal e IGTF por Negocio (solo ADMIN — Obsidian Glass Dock)
     def modal_config_fiscal(ev=None):
+        borde_campo = ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10))
+        padding_campo = ft.Padding.symmetric(horizontal=12, vertical=10)
+
+        lbl_estado_cfg = ft.Text(
+            "Cargando configuración fiscal...",
+            size=11,
+            color=COLOR_TEXT_MUTED,
+            expand=True,
+            overflow=ft.TextOverflow.ELLIPSIS,
+        )
+        ico_estado_cfg = ft.Icon(ft.Icons.CLOUD_SYNC_ROUNDED, size=15, color=COLOR_ACCENT)
+        banner_estado_cfg = ft.Container(
+            bgcolor=COLOR_SURFACE,
+            border_radius=ft.BorderRadius.all(12),
+            border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+            padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+            content=ft.Row(
+                spacing=8,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[ico_estado_cfg, lbl_estado_cfg],
+            ),
+        )
+
+        lbl_spe_sub = ft.Text(
+            "IGTF desactivado",
+            size=10,
+            color=COLOR_TEXT_MUTED,
+        )
         sw_spe = ft.Switch(
-            label="Sujeto Pasivo Especial (Activar IGTF)",
             value=False,
             active_color=COLOR_ACCENT,
         )
@@ -511,24 +799,109 @@ def crear_vista_negocio(
             label="Alícuota IGTF (%)",
             value="3.00",
             keyboard_type=ft.KeyboardType.NUMBER,
-            border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
+            border=borde_campo,
+            bgcolor=COLOR_SURFACE_HIGH,
             text_size=13,
+            prefix_icon=ft.Icons.PERCENT_ROUNDED,
+            content_padding=padding_campo,
         )
         txt_iva_g = ft.TextField(
             label="IVA General (%)",
             value="16.00",
+            expand=True,
             keyboard_type=ft.KeyboardType.NUMBER,
-            border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
+            border=borde_campo,
+            bgcolor=COLOR_SURFACE_HIGH,
             text_size=13,
+            content_padding=padding_campo,
         )
         txt_iva_r = ft.TextField(
             label="IVA Reducido (%)",
             value="8.00",
+            expand=True,
             keyboard_type=ft.KeyboardType.NUMBER,
-            border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
+            border=borde_campo,
+            bgcolor=COLOR_SURFACE_HIGH,
             text_size=13,
+            content_padding=padding_campo,
         )
-        lbl_estado_cfg = ft.Text("Cargando configuración fiscal desde servidor...", size=11, color=COLOR_TEXT_MUTED)
+
+        card_spe_igtf = ft.Container(
+            gradient=gradiente_glass(),
+            bgcolor=COLOR_SURFACE,
+            padding=ft.Padding.all(12),
+            border_radius=ft.BorderRadius.all(16),
+            border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+            content=ft.Column(
+                spacing=10,
+                controls=[
+                    ft.Row(
+                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        spacing=8,
+                        controls=[
+                            ft.Column(
+                                expand=True,
+                                spacing=2,
+                                controls=[
+                                    ft.Text(
+                                        "Sujeto Pasivo Especial",
+                                        size=13,
+                                        weight=ft.FontWeight.W_600,
+                                        color=COLOR_TEXT_PRIMARY,
+                                    ),
+                                    lbl_spe_sub,
+                                ],
+                            ),
+                            sw_spe,
+                        ],
+                    ),
+                    txt_igtf,
+                ],
+            ),
+        )
+
+        def _refrescar_estado_spe(actualizar_ui: bool = True):
+            act = bool(sw_spe.value)
+            lbl_spe_sub.value = (
+                "IGTF activo en pagos en USD" if act else "IGTF desactivado en facturación"
+            )
+            lbl_spe_sub.color = COLOR_INCOME if act else COLOR_TEXT_MUTED
+            card_spe_igtf.border = ft.Border.all(
+                1,
+                ft.Colors.with_opacity(0.42, COLOR_ACCENT) if act else COLOR_BORDER_SUBTLE,
+            )
+            if actualizar_ui:
+                try:
+                    card_spe_igtf.update()
+                except Exception:
+                    pass
+
+        sw_spe.on_change = lambda _e: _refrescar_estado_spe(True)
+
+        card_iva = ft.Container(
+            gradient=gradiente_glass(),
+            bgcolor=COLOR_SURFACE,
+            padding=ft.Padding.all(12),
+            border_radius=ft.BorderRadius.all(16),
+            border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+            content=ft.Column(
+                spacing=10,
+                controls=[
+                    ft.Text("ALÍCUOTAS DE IVA", size=10, weight=ft.FontWeight.W_700, color=COLOR_TEXT_MUTED),
+                    ft.Row(spacing=10, controls=[txt_iva_g, txt_iva_r]),
+                ],
+            ),
+        )
+
+        btn_guardar_cfg = ft.FilledButton(
+            content=ft.Text("Guardar"),
+            style=ft.ButtonStyle(
+                bgcolor=COLOR_ACCENT,
+                color=COLOR_ON_ACCENT,
+                shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(12)),
+            ),
+        )
 
         async def _cargar_cfg():
             res = await asyncio.to_thread(api_fact.obtener_config_fiscal)
@@ -538,12 +911,17 @@ def crear_vista_negocio(
                 txt_igtf.value = str(d.get("alicuota_igtf", "3.00"))
                 txt_iva_g.value = str(d.get("alicuota_iva_general", "16.00"))
                 txt_iva_r.value = str(d.get("alicuota_iva_reducida", "8.00"))
-                lbl_estado_cfg.value = f"Imprenta activa: {d.get('imprenta_proveedor', 'mock').upper()}"
+                lbl_estado_cfg.value = f"Imprenta activa: {str(d.get('imprenta_proveedor', 'mock')).upper()}"
                 lbl_estado_cfg.color = COLOR_INCOME
+                ico_estado_cfg.name = ft.Icons.CHECK_CIRCLE_OUTLINE_ROUNDED
+                ico_estado_cfg.color = COLOR_INCOME
+                _refrescar_estado_spe(False)
             else:
                 lbl_estado_cfg.value = f"⚠️ {res.get('error', 'Sin conexión con backend')}"
                 lbl_estado_cfg.color = COLOR_EXPENSE
-            for c in (sw_spe, txt_igtf, txt_iva_g, txt_iva_r, lbl_estado_cfg):
+                ico_estado_cfg.name = ft.Icons.CLOUD_OFF_ROUNDED
+                ico_estado_cfg.color = COLOR_EXPENSE
+            for c in (banner_estado_cfg, card_spe_igtf, card_iva):
                 try:
                     c.update()
                 except Exception:
@@ -561,30 +939,71 @@ def crear_vista_negocio(
                 mostrar_snackbar(page, "Ingresa porcentajes numéricos válidos.", es_exito=False)
                 return
 
-            res = await asyncio.to_thread(api_fact.actualizar_config_fiscal, payload)
-            if res.get("ok"):
-                cerrar_dialogo(page, dlg_cfg)
-                mostrar_snackbar(page, "✅ Configuración fiscal e IGTF actualizada.", es_exito=True)
-            else:
-                mostrar_snackbar(page, f"⚠️ {res.get('error', 'No se pudo guardar')}", es_exito=False)
+            btn_guardar_cfg.disabled = True
+            btn_guardar_cfg.content = ft.Text("Guardando...")
+            try:
+                btn_guardar_cfg.update()
+            except Exception:
+                pass
+            try:
+                res = await asyncio.to_thread(api_fact.actualizar_config_fiscal, payload)
+                if res.get("ok"):
+                    cerrar_dialogo(page, dlg_cfg)
+                    mostrar_snackbar(page, "✅ Configuración fiscal e IGTF actualizada.", es_exito=True)
+                else:
+                    mostrar_snackbar(page, f"⚠️ {res.get('error', 'No se pudo guardar')}", es_exito=False)
+            finally:
+                btn_guardar_cfg.disabled = False
+                btn_guardar_cfg.content = ft.Text("Guardar")
+                try:
+                    btn_guardar_cfg.update()
+                except Exception:
+                    pass
+
+        btn_guardar_cfg.on_click = _guardar_cfg
 
         dlg_cfg = ft.AlertDialog(
-            title=ft.Row([ft.Icon(ft.Icons.ACCOUNT_BALANCE_ROUNDED, color=COLOR_ACCENT), ft.Text("Régimen Fiscal e IGTF", size=15)], spacing=8),
+            bgcolor=COLOR_BG,
+            shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(22)),
+            title_padding=ft.Padding.only(left=18, right=18, top=16, bottom=6),
+            content_padding=ft.Padding.only(left=16, right=12, top=4, bottom=8),
+            actions_padding=ft.Padding.only(left=16, right=16, bottom=14, top=4),
+            title=ft.Row(
+                spacing=10,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[
+                    ft.Container(
+                        width=34,
+                        height=34,
+                        border_radius=ft.BorderRadius.all(10),
+                        gradient=gradiente_holo(),
+                        border=ft.Border.all(1, ft.Colors.with_opacity(0.45, COLOR_ACCENT)),
+                        alignment=ft.Alignment(0, 0),
+                        content=ft.Icon(ft.Icons.ACCOUNT_BALANCE_ROUNDED, color=COLOR_ACCENT, size=18),
+                    ),
+                    ft.Column(
+                        spacing=1,
+                        controls=[
+                            ft.Text("Régimen Fiscal e IGTF", size=15, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
+                            ft.Text("Parámetros tributarios SENIAT", size=10, color=COLOR_TEXT_MUTED),
+                        ],
+                    ),
+                ],
+            ),
             content=ft.Container(
                 width=330,
+                height=_altura_modal(340),
+                padding=ft.Padding.only(top=6, right=6),
                 content=ft.Column(
-                    tight=True,
-                    spacing=8,
-                    controls=[lbl_estado_cfg, sw_spe, txt_igtf, txt_iva_g, txt_iva_r],
+                    spacing=12,
+                    scroll=ft.ScrollMode.AUTO,
+                    controls=[banner_estado_cfg, card_spe_igtf, card_iva],
                 ),
             ),
+            actions_overflow_button_spacing=8,
             actions=[
                 ft.TextButton("Cancelar", on_click=lambda _: cerrar_dialogo(page, dlg_cfg)),
-                ft.FilledButton(
-                    "Guardar",
-                    style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color=COLOR_ON_ACCENT),
-                    on_click=_guardar_cfg,
-                ),
+                btn_guardar_cfg,
             ],
         )
         abrir_dialogo(page, dlg_cfg)
@@ -740,15 +1159,6 @@ def crear_vista_negocio(
                                 subtitle=ft.Text("Descargar libro contable con ventas, compras y conciliación", size=11, color=COLOR_TEXT_MUTED),
                                 trailing=ft.Icon(ft.Icons.DOWNLOAD_ROUNDED, color=COLOR_INCOME, size=20),
                                 on_click=exportar_excel,
-                            ),
-                            ft.Divider(color=COLOR_BORDER_SUBTLE, height=1),
-                            ft.ListTile(
-                                content_padding=0,
-                                leading=ft.Icon(ft.Icons.HISTORY_ROUNDED, color=COLOR_ACCENT, size=22),
-                                title=ft.Text("Historial Completo de Movimientos", size=13, weight=ft.FontWeight.W_600),
-                                subtitle=ft.Text("Explorar comprobantes con filtros y búsqueda avanzada", size=11, color=COLOR_TEXT_MUTED),
-                                trailing=ft.Icon(ft.Icons.CHEVRON_RIGHT, color=COLOR_TEXT_MUTED, size=20),
-                                on_click=lambda _: ir_a_pestana(0) if ir_a_pestana else None,
                             ),
                             ft.Divider(color=COLOR_BORDER_SUBTLE, height=1),
                             ft.ListTile(

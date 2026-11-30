@@ -68,7 +68,10 @@ OPCIONES_DIGITAL_USD = [
 
 
 def crear_formulario_registro(
-    page: ft.Page, file_picker: ft.FilePicker = None, ir_a_pestana=None
+    page: ft.Page,
+    file_picker: ft.FilePicker = None,
+    ir_a_pestana=None,
+    doc_inicial: dict | None = None,
 ):
     """Vista de Registro de Cobros Multimoneda (Pago Móvil / Efectivo $ / Digital $) con diseño Neobanco."""
 
@@ -202,6 +205,7 @@ def crear_formulario_registro(
         label="Fecha",
         value=datetime.now().strftime("%Y-%m-%d"),
         col={"xs": 12, "sm": 6},
+        expand=True,
         border=borde_campo,
         text_size=13,
         bgcolor=COLOR_SURFACE_HIGH,
@@ -212,6 +216,7 @@ def crear_formulario_registro(
         value="",
         hint_text="Nro. de comprobante (Requerido)",
         col={"xs": 12, "sm": 6},
+        expand=True,
         border=borde_campo,
         text_size=13,
         bgcolor=COLOR_SURFACE_HIGH,
@@ -221,6 +226,7 @@ def crear_formulario_registro(
         label="Nombre / Emisor",
         value="",
         hint_text="Nombre del pagador o cliente",
+        expand=True,
         border=borde_campo,
         text_size=13,
         prefix_icon=ft.Icons.PERSON_OUTLINE,
@@ -276,8 +282,8 @@ def crear_formulario_registro(
     )
 
     # Fila responsiva de montos condicionales
-    row_monto_bs_group = ft.ResponsiveRow([txt_monto_bs, txt_monto_usd_calc], spacing=8, run_spacing=8, visible=True)
-    row_monto_usd_group = ft.ResponsiveRow([txt_monto_usd_input, txt_monto_bs_equivalente], spacing=8, run_spacing=8, visible=False)
+    row_monto_bs_group = ft.ResponsiveRow([txt_monto_bs, txt_monto_usd_calc], spacing=10, run_spacing=14, visible=True)
+    row_monto_usd_group = ft.ResponsiveRow([txt_monto_usd_input, txt_monto_bs_equivalente], spacing=10, run_spacing=14, visible=False)
 
     txt_tasa_display = ft.Text(
         f"Bs. {tasa_activa['valor']:.2f}",
@@ -315,6 +321,7 @@ def crear_formulario_registro(
         label="Descripción Corta",
         hint_text="Ej: Pago almuerzo / Venta mostrador",
         value="",
+        expand=True,
         border=borde_campo,
         text_size=13,
         bgcolor=COLOR_SURFACE_HIGH,
@@ -1048,6 +1055,7 @@ def crear_formulario_registro(
                     controls=[
                         ft.Row(
                             spacing=6,
+                            expand=True,
                             controls=[
                                 ft.Icon(ft.Icons.RECEIPT_LONG_ROUNDED, color=COLOR_ACCENT, size=16),
                                 ft.Text(
@@ -1055,32 +1063,21 @@ def crear_formulario_registro(
                                     size=10,
                                     weight=ft.FontWeight.W_700,
                                     color=COLOR_ACCENT,
+                                    expand=True,
+                                    overflow=ft.TextOverflow.ELLIPSIS,
                                 ),
                             ],
                         ),
-                        ft.Row(
-                            spacing=0,
-                            controls=[
-                                ft.IconButton(
-                                    ft.Icons.REFRESH_ROUNDED,
-                                    icon_size=16,
-                                    icon_color=COLOR_TEXT_MUTED,
-                                    tooltip="Actualizar documentos pendientes",
-                                    on_click=(
-                                        lambda _: page.run_task(cargar_documentos_pendientes_bg)
-                                        if (page and hasattr(page, "run_task"))
-                                        else None
-                                    ),
-                                ),
-                                ft.TextButton(
-                                    "+ Emitir",
-                                    style=ft.ButtonStyle(
-                                        color=COLOR_ACCENT,
-                                        padding=ft.Padding.symmetric(horizontal=6, vertical=2),
-                                    ),
-                                    on_click=(lambda _: ir_a_pestana(6)) if callable(ir_a_pestana) else None,
-                                ),
-                            ],
+                        ft.IconButton(
+                            ft.Icons.REFRESH_ROUNDED,
+                            icon_size=18,
+                            icon_color=COLOR_TEXT_MUTED,
+                            tooltip="Actualizar documentos pendientes",
+                            on_click=(
+                                lambda _: page.run_task(cargar_documentos_pendientes_bg)
+                                if (page and hasattr(page, "run_task"))
+                                else None
+                            ),
                         ),
                     ],
                 ),
@@ -1101,7 +1098,7 @@ def crear_formulario_registro(
                 controls=[
                     ft.Icon(ft.Icons.TUNE_ROUNDED, color=COLOR_ACCENT, size=16),
                     ft.Text(
-                        "Opciones adicionales (Flujo, Billetera, Fecha)",
+                        "Opciones adicionales",
                         size=12,
                         weight=ft.FontWeight.W_600,
                         color=COLOR_TEXT_PRIMARY,
@@ -1115,14 +1112,14 @@ def crear_formulario_registro(
             collapsed_shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(16)),
             controls=[
                 ft.Column(
-                    spacing=10,
+                    spacing=14,
                     controls=[
                         ft.Row([dropdown_tipo]),
                         ft.Row([dropdown_billetera]),
                         ft.Row([dropdown_categoria]),
-                        txt_origen,
-                        txt_fecha,
-                        txt_descripcion,
+                        ft.Row([txt_origen]),
+                        ft.Row([txt_fecha]),
+                        ft.Row([txt_descripcion]),
                     ],
                 )
             ],
@@ -1180,7 +1177,7 @@ def crear_formulario_registro(
                 border_radius=ft.BorderRadius.all(16),
                 border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
                 content=ft.Column(
-                    spacing=10,
+                    spacing=14,
                     controls=[
                         ft.Text(
                             "Datos del Cobro",
@@ -1190,7 +1187,7 @@ def crear_formulario_registro(
                         ),
                         row_monto_bs_group,
                         row_monto_usd_group,
-                        txt_referencia,
+                        ft.Row([txt_referencia]),
                         ft.Row([dropdown_banco]),
                     ],
                 ),
@@ -1235,6 +1232,9 @@ def crear_formulario_registro(
             if r_parc.get("ok"):
                 docs_abiertos.extend(r_parc.get("data") or [])
 
+            if not r_pend.get("ok") and not r_parc.get("ok") and docs_pendientes_map:
+                return
+
             docs_pendientes_map.clear()
             opciones = []
             for d in docs_abiertos:
@@ -1265,7 +1265,7 @@ def crear_formulario_registro(
                 if not r_pend.get("ok") and not r_parc.get("ok"):
                     lbl_info_doc_fiscal.value = "⚠️ Sin conexión con el servidor de facturación. Pulsa 🔄 para reintentar."
                 else:
-                    lbl_info_doc_fiscal.value = "⚠️ No hay Facturas ni Notas de Entrega pendientes. Emite una con '+ Emitir'."
+                    lbl_info_doc_fiscal.value = "⚠️ No hay Facturas ni Notas de Entrega pendientes. Emite una desde la pestaña Facturas."
                 lbl_info_doc_fiscal.color = COLOR_EXPENSE
                 try:
                     lbl_info_doc_fiscal.update()
@@ -1277,6 +1277,22 @@ def crear_formulario_registro(
                 pass
         except Exception:
             pass
+
+    # Preselección instantánea (0 ms) si se llegó desde Facturas -> "Abonar"
+    if isinstance(doc_inicial, dict) and doc_inicial.get("id"):
+        _dk_ini = str(doc_inicial["id"])
+        docs_pendientes_map[_dk_ini] = doc_inicial
+        _num_ini = doc_inicial.get("numero_documento") or "DOC"
+        _cli_ini = str(doc_inicial.get("cliente_razon_social_snapshot") or "")[:18]
+        _sal_ini = float(doc_inicial.get("saldo_pendiente_bs") or 0)
+        dropdown_documento_fiscal.options = [
+            ft.dropdown.Option(
+                key=_dk_ini,
+                text=f"{_num_ini} · {_cli_ini} (Saldo Bs. {formatear_monto_ve(_sal_ini)})",
+            )
+        ]
+        dropdown_documento_fiscal.value = _dk_ini
+        _al_seleccionar_doc_fiscal()
 
     if page and hasattr(page, "run_task"):
         page.run_task(refrescar_tasas_segundo_plano)
