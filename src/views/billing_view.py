@@ -988,17 +988,83 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
         abrir_dialogo(page, dlg_nd)
 
     # =========================================================================
-    # MODAL: REVERSAR PAGO CONCILIADO (SOLO ADMIN)
+    # MODAL: REVERSAR PAGO CONCILIADO (SOLO ADMIN — OBSIDIAN GLASS DOCK)
     # =========================================================================
     def abrir_modal_reversar_pago(pago: dict, on_reversado=None):
+        padding_campo = ft.Padding.symmetric(horizontal=12, vertical=10)
         txt_motivo_rev = ft.TextField(
-            label="Motivo del reverso de pago",
-            hint_text="Ej. Referencia errónea / Pago no acreditado en banco",
+            label="Motivo del reverso",
+            hint_text="Ej. Referencia errónea / Pago no acreditado",
             border=borde_campo,
+            bgcolor=COLOR_SURFACE_HIGH,
             text_size=13,
+            prefix_icon=ft.Icons.DESCRIPTION_OUTLINED,
             multiline=True,
             min_lines=2,
             max_lines=3,
+            content_padding=padding_campo,
+        )
+
+        card_resumen_rev = ft.Container(
+            bgcolor=ft.Colors.with_opacity(0.08, COLOR_EXPENSE),
+            border=ft.Border.all(1, ft.Colors.with_opacity(0.35, COLOR_EXPENSE)),
+            border_radius=ft.BorderRadius.all(14),
+            padding=ft.Padding.all(12),
+            content=ft.Column(
+                spacing=4,
+                controls=[
+                    ft.Row(
+                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                        spacing=8,
+                        controls=[
+                            ft.Text(
+                                f"Ref: {pago.get('referencia_pago') or 'N/A'}",
+                                size=11,
+                                weight=ft.FontWeight.BOLD,
+                                color=COLOR_TEXT_PRIMARY,
+                                expand=True,
+                                overflow=ft.TextOverflow.ELLIPSIS,
+                            ),
+                            ft.Text(
+                                f"Bs. {_fmt_num(pago.get('monto_aplicado_bs'))}",
+                                size=11,
+                                weight=ft.FontWeight.BOLD,
+                                color=COLOR_EXPENSE,
+                                no_wrap=True,
+                            ),
+                        ],
+                    ),
+                    ft.Text(
+                        "El saldo pendiente del documento será recalculado y este reverso quedará en auditoría.",
+                        size=10,
+                        color=COLOR_TEXT_MUTED,
+                    ),
+                ],
+            ),
+        )
+
+        card_motivo_rev = ft.Container(
+            gradient=gradiente_glass(),
+            bgcolor=COLOR_SURFACE,
+            padding=ft.Padding.all(12),
+            border_radius=ft.BorderRadius.all(16),
+            border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+            content=ft.Column(
+                spacing=8,
+                controls=[
+                    ft.Text("JUSTIFICACIÓN DEL REVERSO", size=10, weight=ft.FontWeight.W_700, color=COLOR_TEXT_MUTED),
+                    txt_motivo_rev,
+                ],
+            ),
+        )
+
+        btn_rev_ok = ft.FilledButton(
+            content=ft.Text("Reversar"),
+            style=ft.ButtonStyle(
+                bgcolor=COLOR_EXPENSE,
+                color=ft.Colors.WHITE,
+                shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(12)),
+            ),
         )
 
         async def confirmar_rev(_ev):
@@ -1006,40 +1072,67 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
             if len(motivo) < 4:
                 mostrar_snackbar(page, "Indica un motivo de al menos 4 caracteres.", es_exito=False)
                 return
-            res = await asyncio.to_thread(api_fact.reversar_pago, str(pago["id"]), motivo)
-            if res.get("ok"):
-                cerrar_dialogo(page, dlg_rev)
-                mostrar_snackbar(page, "✅ Pago reversado. Saldo del documento recalculado.", es_exito=True)
-                if on_reversado:
-                    on_reversado()
-            else:
-                mostrar_snackbar(page, f"⚠️ {res.get('error', 'No se pudo reversar el pago')}", es_exito=False)
+            btn_rev_ok.disabled = True
+            btn_rev_ok.content = ft.Text("Reversando...")
+            _safe_update(btn_rev_ok)
+            try:
+                res = await asyncio.to_thread(api_fact.reversar_pago, str(pago["id"]), motivo)
+                if res.get("ok"):
+                    cerrar_dialogo(page, dlg_rev)
+                    mostrar_snackbar(page, "✅ Pago reversado. Saldo del documento recalculado.", es_exito=True)
+                    if on_reversado:
+                        on_reversado()
+                else:
+                    mostrar_snackbar(page, f"⚠️ {res.get('error', 'No se pudo reversar el pago')}", es_exito=False)
+            finally:
+                btn_rev_ok.disabled = False
+                btn_rev_ok.content = ft.Text("Reversar")
+                _safe_update(btn_rev_ok)
+
+        btn_rev_ok.on_click = confirmar_rev
 
         dlg_rev = ft.AlertDialog(
-            title=ft.Text("Reversar Pago Conciliado", size=14, weight=ft.FontWeight.BOLD),
+            bgcolor=COLOR_BG,
+            shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(22)),
+            title_padding=ft.Padding.only(left=18, right=18, top=16, bottom=6),
+            content_padding=ft.Padding.only(left=16, right=12, top=4, bottom=8),
+            actions_padding=ft.Padding.only(left=16, right=16, bottom=14, top=4),
+            title=ft.Row(
+                spacing=10,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[
+                    ft.Container(
+                        width=34,
+                        height=34,
+                        border_radius=ft.BorderRadius.all(10),
+                        bgcolor=ft.Colors.with_opacity(0.14, COLOR_EXPENSE),
+                        border=ft.Border.all(1, ft.Colors.with_opacity(0.45, COLOR_EXPENSE)),
+                        alignment=ft.Alignment(0, 0),
+                        content=ft.Icon(ft.Icons.UNDO_ROUNDED, color=COLOR_EXPENSE, size=18),
+                    ),
+                    ft.Column(
+                        spacing=1,
+                        controls=[
+                            ft.Text("Reversar Pago", size=15, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
+                            ft.Text("Auditoría de conciliación", size=10, color=COLOR_TEXT_MUTED),
+                        ],
+                    ),
+                ],
+            ),
             content=ft.Container(
-                width=320,
+                width=330,
+                height=_altura_modal(255),
+                padding=ft.Padding.only(top=6, right=6),
                 content=ft.Column(
-                    tight=True,
-                    spacing=8,
-                    controls=[
-                        ft.Text(
-                            f"Se reversará el abono de Bs. {_fmt_num(pago.get('monto_aplicado_bs'))} (Ref: {pago.get('referencia_pago') or 'N/A'}). El registro quedará en auditoría.",
-                            size=11,
-                            color=COLOR_TEXT_MUTED,
-                        ),
-                        txt_motivo_rev,
-                    ],
+                    spacing=12,
+                    scroll=ft.ScrollMode.AUTO,
+                    controls=[card_resumen_rev, card_motivo_rev],
                 ),
             ),
             actions_overflow_button_spacing=8,
             actions=[
                 ft.TextButton("Cancelar", on_click=lambda _: cerrar_dialogo(page, dlg_rev)),
-                ft.FilledButton(
-                    "Reversar",
-                    style=ft.ButtonStyle(bgcolor=COLOR_EXPENSE, color=ft.Colors.WHITE),
-                    on_click=confirmar_rev,
-                ),
+                btn_rev_ok,
             ],
         )
         abrir_dialogo(page, dlg_rev)
@@ -1869,6 +1962,15 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                     dd_cliente.value = str(estado_ui["clientes_cache"][0]["id"])
                 _safe_update(dd_cliente)
 
+        btn_emitir_doc = ft.FilledButton(
+            content=ft.Text("Emitir"),
+            style=ft.ButtonStyle(
+                bgcolor=COLOR_ACCENT,
+                color=COLOR_ON_ACCENT,
+                shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(12)),
+            ),
+        )
+
         async def _emitir_click(_ev):
             if not dd_cliente.value:
                 mostrar_snackbar(page, "Selecciona o crea primero un cliente.", es_exito=False)
@@ -1881,62 +1983,72 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                 mostrar_snackbar(page, "Ingresa una tasa BCV válida mayor a 00,00.", es_exito=False)
                 return
 
-            await _asegurar_negocio_una_vez(notificar_error=True)
-            fuente = seg_ref_tasa.value or "BCV_USD"
-            tipo_sel = seg_tipo_doc.value or "FACTURA"
-            mon_sel = seg_moneda.value or "USD"
-            es_fac = tipo_sel == "FACTURA"
-            igtf_on = _igtf_condicional_activo()
+            btn_emitir_doc.disabled = True
+            btn_emitir_doc.content = ft.Text("Emitiendo...")
+            _safe_update(btn_emitir_doc)
+            try:
+                await _asegurar_negocio_una_vez(notificar_error=True)
+                fuente = seg_ref_tasa.value or "BCV_USD"
+                tipo_sel = seg_tipo_doc.value or "FACTURA"
+                mon_sel = seg_moneda.value or "USD"
+                es_fac = tipo_sel == "FACTURA"
+                igtf_on = _igtf_condicional_activo()
 
-            prev_emit = calcular_preview_fiscal(
-                items_agregados,
-                mon_sel,
-                tasa_dec,
-                config_fiscal=estado_ui["config_fiscal"],
-                es_fiscal=es_fac,
-                aplicar_igtf_auto=igtf_on,
-            )
-
-            # Si el usuario emite en USD con IGTF habilitado y el comercio aún no tiene SPE activo
-            # en el backend, lo habilitamos para que el cálculo legal del servidor coincida al centavo.
-            if igtf_on and not _es_spe_activo() and es_admin:
-                res_spe = await asyncio.to_thread(
-                    api_fact.actualizar_config_fiscal,
-                    {"es_sujeto_pasivo_especial": True},
+                prev_emit = calcular_preview_fiscal(
+                    items_agregados,
+                    mon_sel,
+                    tasa_dec,
+                    config_fiscal=estado_ui["config_fiscal"],
+                    es_fiscal=es_fac,
+                    aplicar_igtf_auto=igtf_on,
                 )
-                if res_spe.get("ok") and isinstance(res_spe.get("data"), dict):
-                    estado_ui["config_fiscal"] = res_spe["data"]
 
-            payload_doc: dict[str, Any] = {
-                "tipo_documento": tipo_sel,
-                "cliente_id": int(dd_cliente.value),
-                "moneda_base": mon_sel,
-                "tasa_cambio": f"{tasa_dec:.4f}",
-                "fuente_tasa": fuente,
-                "emitir_inmediatamente": True,
-                "observaciones": (txt_obs.value or "").strip(),
-                "items": items_agregados,
-            }
-            if igtf_on and prev_emit["subtotal_con_iva_bs"] > Decimal("0"):
-                payload_doc["monto_pagado_divisa_bs"] = f"{prev_emit['subtotal_con_iva_bs']:.2f}"
+                # Si el usuario emite en USD con IGTF habilitado y el comercio aún no tiene SPE activo
+                # en el backend, lo habilitamos para que el cálculo legal del servidor coincida al centavo.
+                if igtf_on and not _es_spe_activo() and es_admin:
+                    res_spe = await asyncio.to_thread(
+                        api_fact.actualizar_config_fiscal,
+                        {"es_sujeto_pasivo_especial": True},
+                    )
+                    if res_spe.get("ok") and isinstance(res_spe.get("data"), dict):
+                        estado_ui["config_fiscal"] = res_spe["data"]
 
-            res = await asyncio.to_thread(
-                api_fact.crear_o_emitir_documento,
-                payload_doc,
-                idempotency_key=ikey_doc["val"],
-            )
-            if res.get("ok"):
-                doc_out = res["data"]
-                cerrar_dialogo(page, dlg_new)
-                mostrar_snackbar(
-                    page,
-                    f"✅ {doc_out.get('numero_documento')} ({doc_out.get('estado_fiscal')}) · Total Bs. {_fmt_num(doc_out.get('total_bs'))}",
-                    es_exito=True,
+                payload_doc: dict[str, Any] = {
+                    "tipo_documento": tipo_sel,
+                    "cliente_id": int(dd_cliente.value),
+                    "moneda_base": mon_sel,
+                    "tasa_cambio": f"{tasa_dec:.4f}",
+                    "fuente_tasa": fuente,
+                    "emitir_inmediatamente": True,
+                    "observaciones": (txt_obs.value or "").strip(),
+                    "items": items_agregados,
+                }
+                if igtf_on and prev_emit["subtotal_con_iva_bs"] > Decimal("0"):
+                    payload_doc["monto_pagado_divisa_bs"] = f"{prev_emit['subtotal_con_iva_bs']:.2f}"
+
+                res = await asyncio.to_thread(
+                    api_fact.crear_o_emitir_documento,
+                    payload_doc,
+                    idempotency_key=ikey_doc["val"],
                 )
-                if on_emitido:
-                    on_emitido()
-            else:
-                mostrar_snackbar(page, f"⚠️ {res.get('error', 'No se pudo emitir')}", es_exito=False)
+                if res.get("ok"):
+                    doc_out = res["data"]
+                    cerrar_dialogo(page, dlg_new)
+                    mostrar_snackbar(
+                        page,
+                        f"✅ {doc_out.get('numero_documento')} ({doc_out.get('estado_fiscal')}) · Total Bs. {_fmt_num(doc_out.get('total_bs'))}",
+                        es_exito=True,
+                    )
+                    if on_emitido:
+                        on_emitido()
+                else:
+                    mostrar_snackbar(page, f"⚠️ {res.get('error', 'No se pudo emitir')}", es_exito=False)
+            finally:
+                btn_emitir_doc.disabled = False
+                btn_emitir_doc.content = ft.Text("Emitir")
+                _safe_update(btn_emitir_doc)
+
+        btn_emitir_doc.on_click = _emitir_click
 
         # Tarjeta Obsidian Glass: Moneda y Tasa BCV (+ aviso automático de IGTF en USD)
         card_moneda_tasa = ft.Container(
@@ -2123,15 +2235,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
             actions_overflow_button_spacing=8,
             actions=[
                 ft.TextButton("Cancelar", on_click=lambda _: cerrar_dialogo(page, dlg_new)),
-                ft.FilledButton(
-                    "Emitir",
-                    style=ft.ButtonStyle(
-                        bgcolor=COLOR_ACCENT,
-                        color=COLOR_ON_ACCENT,
-                        shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(12)),
-                    ),
-                    on_click=_emitir_click,
-                ),
+                btn_emitir_doc,
             ],
         )
         abrir_dialogo(page, dlg_new)
@@ -2315,7 +2419,9 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                     )
             _safe_update(lista_docs)
 
+        dd_filtro_tipo.on_select = lambda _: page.run_task(cargar_docs)
         dd_filtro_tipo.on_change = lambda _: page.run_task(cargar_docs)
+        dd_filtro_cobro.on_select = lambda _: page.run_task(cargar_docs)
         dd_filtro_cobro.on_change = lambda _: page.run_task(cargar_docs)
 
         vista = ft.ListView(
@@ -2397,34 +2503,99 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
             tasa_usd, tasa_eur = obtener_tasas_bcv_cache()
             tasa_def = tasa_usd if tasa_usd > 0 else 56.50
             ikey_conv = {"val": api_fact.generar_idempotency_key()}
+            padding_campo = ft.Padding.symmetric(horizontal=12, vertical=10)
 
-            dd_ref_conv = ft.Dropdown(
-                label="Tasa de Referencia BCV",
-                value="BCV_USD",
-                border=borde_campo,
-                text_size=13,
-                options=[
-                    ft.dropdown.Option("BCV_USD", "Tasa USD BCV"),
-                    ft.dropdown.Option("BCV_EUR", "Tasa EUR BCV (Ref. en $)"),
-                ],
-            )
             txt_tasa_conv = vincular_mascara_moneda(
-                ft.TextField(label="Tasa BCV para la Factura (00,00)", border=borde_campo, text_size=13),
+                ft.TextField(
+                    label="Tasa BCV",
+                    border=borde_campo,
+                    bgcolor=COLOR_SURFACE_HIGH,
+                    text_size=13,
+                    content_padding=padding_campo,
+                ),
                 valor_inicial=tasa_def,
             )
 
-            def _al_cambiar_ref_conv(_e):
-                if dd_ref_conv.value == "BCV_EUR" and tasa_eur > 0:
+            def _al_cambiar_ref_conv(_v=None):
+                if seg_ref_conv.value == "BCV_EUR" and tasa_eur > 0:
                     txt_tasa_conv.value = decimal_a_mascara_ve(tasa_eur)
                 elif tasa_usd > 0:
                     txt_tasa_conv.value = decimal_a_mascara_ve(tasa_usd)
                 _safe_update(txt_tasa_conv)
 
-            dd_ref_conv.on_change = _al_cambiar_ref_conv
+            seg_ref_conv = CyberSegmentedTabs(
+                items=[
+                    ("BCV_USD", "USD BCV", None),
+                    ("BCV_EUR", "EUR BCV", None),
+                ],
+                initial_value="BCV_USD",
+                on_change=_al_cambiar_ref_conv,
+            )
+
             sw_transferir = ft.Switch(
-                label="Heredar abonos previos a la Factura",
                 value=True,
                 active_color=COLOR_ACCENT,
+            )
+
+            card_conv_tasa = ft.Container(
+                gradient=gradiente_glass(),
+                bgcolor=COLOR_SURFACE,
+                padding=ft.Padding.all(12),
+                border_radius=ft.BorderRadius.all(16),
+                border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+                content=ft.Column(
+                    spacing=10,
+                    controls=[
+                        ft.Column(
+                            spacing=6,
+                            controls=[
+                                ft.Text("TASA DE REFERENCIA BCV", size=10, weight=ft.FontWeight.W_700, color=COLOR_TEXT_MUTED),
+                                seg_ref_conv,
+                            ],
+                        ),
+                        ft.Container(
+                            padding=ft.Padding.only(top=4),
+                            content=txt_tasa_conv,
+                        ),
+                    ],
+                ),
+            )
+
+            card_conv_abonos = ft.Container(
+                gradient=gradiente_glass(),
+                bgcolor=COLOR_SURFACE,
+                padding=ft.Padding.symmetric(horizontal=12, vertical=10),
+                border_radius=ft.BorderRadius.all(16),
+                border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+                content=ft.Row(
+                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    spacing=8,
+                    controls=[
+                        ft.Column(
+                            expand=True,
+                            spacing=2,
+                            controls=[
+                                ft.Text("Heredar abonos previos", size=12, weight=ft.FontWeight.W_600, color=COLOR_TEXT_PRIMARY),
+                                ft.Text(
+                                    "Transfiere los pagos ya conciliados a la Factura",
+                                    size=10,
+                                    color=COLOR_TEXT_MUTED,
+                                ),
+                            ],
+                        ),
+                        sw_transferir,
+                    ],
+                ),
+            )
+
+            btn_conv_ok = ft.FilledButton(
+                content=ft.Text("Emitir Factura"),
+                style=ft.ButtonStyle(
+                    bgcolor=COLOR_INCOME,
+                    color=COLOR_ON_ACCENT,
+                    shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(12)),
+                ),
             )
 
             async def _confirmar(_e):
@@ -2433,51 +2604,84 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                     mostrar_snackbar(page, "Tasa inválida (debe ser mayor a 00,00).", es_exito=False)
                     return
 
-                res = await asyncio.to_thread(
-                    api_fact.convertir_notas_entrega_a_factura,
-                    notas_entrega_ids=sel_ids,
-                    tasa_cambio=f"{t_dec:.4f}",
-                    fuente_tasa=dd_ref_conv.value or "BCV_USD",
-                    transferir_pagos_conciliados=bool(sw_transferir.value),
-                    idempotency_key=ikey_conv["val"],
-                )
-                if res.get("ok"):
-                    fac = res["data"]
-                    cerrar_dialogo(page, dlg_c)
-                    estado_ui["ne_seleccionadas"] = {}
-                    estado_ui["ne_cliente_fijado"] = None
-                    mostrar_snackbar(
-                        page,
-                        f"✅ Factura {fac.get('numero_documento')} emitida (Control: {fac.get('numero_control') or 'Contingencia'}).",
-                        es_exito=True,
+                btn_conv_ok.disabled = True
+                btn_conv_ok.content = ft.Text("Emitiendo...")
+                _safe_update(btn_conv_ok)
+                try:
+                    res = await asyncio.to_thread(
+                        api_fact.convertir_notas_entrega_a_factura,
+                        notas_entrega_ids=sel_ids,
+                        tasa_cambio=f"{t_dec:.4f}",
+                        fuente_tasa=seg_ref_conv.value or "BCV_USD",
+                        transferir_pagos_conciliados=bool(sw_transferir.value),
+                        idempotency_key=ikey_conv["val"],
                     )
-                    page.run_task(cargar_ne)
-                else:
-                    mostrar_snackbar(page, f"⚠️ {res.get('error', 'Error en conversión')}", es_exito=False)
+                    if res.get("ok"):
+                        fac = res["data"]
+                        cerrar_dialogo(page, dlg_c)
+                        estado_ui["ne_seleccionadas"] = {}
+                        estado_ui["ne_cliente_fijado"] = None
+                        mostrar_snackbar(
+                            page,
+                            f"✅ Factura {fac.get('numero_documento')} emitida (Control: {fac.get('numero_control') or 'Contingencia'}).",
+                            es_exito=True,
+                        )
+                        page.run_task(cargar_ne)
+                    else:
+                        mostrar_snackbar(page, f"⚠️ {res.get('error', 'Error en conversión')}", es_exito=False)
+                finally:
+                    btn_conv_ok.disabled = False
+                    btn_conv_ok.content = ft.Text("Emitir Factura")
+                    _safe_update(btn_conv_ok)
+
+            btn_conv_ok.on_click = _confirmar
 
             dlg_c = ft.AlertDialog(
-                title=ft.Text("Convertir NE a Factura Fiscal", size=14, weight=ft.FontWeight.BOLD),
+                bgcolor=COLOR_BG,
+                shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(22)),
+                title_padding=ft.Padding.only(left=18, right=18, top=16, bottom=6),
+                content_padding=ft.Padding.only(left=16, right=12, top=4, bottom=8),
+                actions_padding=ft.Padding.only(left=16, right=16, bottom=14, top=4),
+                title=ft.Row(
+                    spacing=10,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    controls=[
+                        ft.Container(
+                            width=34,
+                            height=34,
+                            border_radius=ft.BorderRadius.all(10),
+                            gradient=gradiente_holo(),
+                            border=ft.Border.all(1, ft.Colors.with_opacity(0.45, COLOR_ACCENT)),
+                            alignment=ft.Alignment(0, 0),
+                            content=ft.Icon(ft.Icons.SWAP_HORIZ_ROUNDED, color=COLOR_ACCENT, size=18),
+                        ),
+                        ft.Column(
+                            spacing=1,
+                            controls=[
+                                ft.Text("Convertir a Factura", size=15, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
+                                ft.Text(
+                                    f"Consolidar {len(sel_ids)} Nota(s) de Entrega · SENIAT",
+                                    size=10,
+                                    color=COLOR_TEXT_MUTED,
+                                ),
+                            ],
+                        ),
+                    ],
+                ),
                 content=ft.Container(
-                    width=320,
+                    width=330,
+                    height=_altura_modal(275),
+                    padding=ft.Padding.only(top=6, right=6),
                     content=ft.Column(
-                        tight=True,
-                        spacing=8,
-                        controls=[
-                            ft.Text(f"Se consolidarán {len(sel_ids)} Nota(s) de Entrega en 1 Factura.", size=12),
-                            dd_ref_conv,
-                            txt_tasa_conv,
-                            sw_transferir,
-                        ],
+                        spacing=12,
+                        scroll=ft.ScrollMode.AUTO,
+                        controls=[card_conv_tasa, card_conv_abonos],
                     ),
                 ),
                 actions_overflow_button_spacing=8,
                 actions=[
                     ft.TextButton("Cancelar", on_click=lambda _: cerrar_dialogo(page, dlg_c)),
-                    ft.FilledButton(
-                        "Emitir Factura",
-                        style=ft.ButtonStyle(bgcolor=COLOR_INCOME, color=COLOR_ON_ACCENT),
-                        on_click=_confirmar,
-                    ),
+                    btn_conv_ok,
                 ],
             )
             abrir_dialogo(page, dlg_c)
@@ -2519,7 +2723,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                     )
                 for n in notas:
                     doc_id_str = str(n["id"])
-                    cli_id = int(n["cliente_id"])
+                    cli_id = int(n.get("cliente_id") or 0)
 
                     def _on_chk(ev, d_id=doc_id_str, doc_obj=n, c_id=cli_id):
                         if ev.control.value:

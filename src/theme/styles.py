@@ -82,4 +82,12 @@ def construir_tema_adia() -> ft.Theme:
         card_bgcolor=COLOR_SURFACE,
         divider_color=COLOR_BORDER_SUBTLE,
         dialog_theme=ft.DialogTheme(bgcolor=COLOR_SURFACE),
+        scrollbar_theme=ft.ScrollbarTheme(
+            thumb_visibility=False,
+            track_visibility=False,
+            thickness=0,
+            thumb_color=ft.Colors.TRANSPARENT,
+            track_color=ft.Colors.TRANSPARENT,
+            interactive=False,
+        ),
     )

@@ -327,23 +327,55 @@ def crear_vista_negocio(
         abrir_dialogo(page, modal_empresa)
 
     def modal_cambio_clave(e):
+        borde_campo = ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10))
+        padding_campo = ft.Padding.symmetric(horizontal=12, vertical=10)
+
         txt_old = ft.TextField(
-            label="Contraseña maestra actual",
+            label="Contraseña actual",
             password=True,
             can_reveal_password=True,
-            border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
+            border=borde_campo,
+            bgcolor=COLOR_SURFACE_HIGH,
+            text_size=13,
+            prefix_icon=ft.Icons.LOCK_OUTLINE_ROUNDED,
+            content_padding=padding_campo,
         )
         txt_new = ft.TextField(
-            label="Nueva contraseña maestra (mín. 6 caracteres)",
+            label="Nueva contraseña (mín. 6 caracteres)",
             password=True,
             can_reveal_password=True,
-            border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
+            border=borde_campo,
+            bgcolor=COLOR_SURFACE_HIGH,
+            text_size=13,
+            prefix_icon=ft.Icons.VPN_KEY_OUTLINED,
+            content_padding=padding_campo,
         )
         txt_confirm = ft.TextField(
             label="Confirmar nueva contraseña",
             password=True,
             can_reveal_password=True,
-            border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
+            border=borde_campo,
+            bgcolor=COLOR_SURFACE_HIGH,
+            text_size=13,
+            prefix_icon=ft.Icons.VERIFIED_USER_OUTLINED,
+            content_padding=padding_campo,
+        )
+
+        card_credenciales = ft.Container(
+            gradient=gradiente_glass(),
+            bgcolor=COLOR_SURFACE,
+            padding=ft.Padding.all(12),
+            border_radius=ft.BorderRadius.all(16),
+            border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+            content=ft.Column(
+                spacing=10,
+                controls=[
+                    ft.Text("CREDENCIALES DE ADMINISTRADOR", size=10, weight=ft.FontWeight.W_700, color=COLOR_TEXT_MUTED),
+                    txt_old,
+                    txt_new,
+                    txt_confirm,
+                ],
+            ),
         )
 
         def guardar_clave(ev):
@@ -369,13 +401,53 @@ def crear_vista_negocio(
             mostrar_snackbar(page, msg, es_exito=True)
 
         modal_clave = ft.AlertDialog(
-            title=ft.Text("Cambiar Contraseña Maestra"),
-            content=ft.Column([txt_old, txt_new, txt_confirm], tight=True, spacing=10),
+            bgcolor=COLOR_BG,
+            shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(22)),
+            title_padding=ft.Padding.only(left=18, right=18, top=16, bottom=6),
+            content_padding=ft.Padding.only(left=16, right=12, top=4, bottom=8),
+            actions_padding=ft.Padding.only(left=16, right=16, bottom=14, top=4),
+            title=ft.Row(
+                spacing=10,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[
+                    ft.Container(
+                        width=34,
+                        height=34,
+                        border_radius=ft.BorderRadius.all(10),
+                        gradient=gradiente_holo(),
+                        border=ft.Border.all(1, ft.Colors.with_opacity(0.45, COLOR_ACCENT)),
+                        alignment=ft.Alignment(0, 0),
+                        content=ft.Icon(ft.Icons.PASSWORD_ROUNDED, color=COLOR_ACCENT, size=18),
+                    ),
+                    ft.Column(
+                        spacing=1,
+                        controls=[
+                            ft.Text("Contraseña Maestra", size=15, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
+                            ft.Text("Seguridad de la cuenta Admin", size=10, color=COLOR_TEXT_MUTED),
+                        ],
+                    ),
+                ],
+            ),
+            content=ft.Container(
+                width=330,
+                height=_altura_modal(255),
+                padding=ft.Padding.only(top=6, right=6),
+                content=ft.Column(
+                    spacing=10,
+                    scroll=ft.ScrollMode.AUTO,
+                    controls=[card_credenciales],
+                ),
+            ),
+            actions_overflow_button_spacing=8,
             actions=[
                 ft.TextButton("Cancelar", on_click=lambda _: cerrar_dialogo(page, modal_clave)),
                 ft.FilledButton(
                     "Guardar",
-                    style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color=COLOR_ON_ACCENT),
+                    style=ft.ButtonStyle(
+                        bgcolor=COLOR_ACCENT,
+                        color=COLOR_ON_ACCENT,
+                        shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(12)),
+                    ),
                     on_click=guardar_clave,
                 ),
             ],
@@ -1033,9 +1105,11 @@ def crear_vista_negocio(
                 for lg in logs:
                     col_logs.controls.append(
                         ft.Container(
-                            bgcolor=COLOR_SURFACE_HIGH,
-                            padding=ft.Padding.all(8),
-                            border_radius=ft.BorderRadius.all(8),
+                            gradient=gradiente_glass(),
+                            bgcolor=COLOR_SURFACE,
+                            padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+                            border_radius=ft.BorderRadius.all(12),
+                            border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
                             content=ft.Column(
                                 spacing=2,
                                 controls=[
@@ -1043,6 +1117,7 @@ def crear_vista_negocio(
                                         f"{lg.get('accion')} · {lg.get('entidad')}",
                                         size=11,
                                         weight=ft.FontWeight.BOLD,
+                                        color=COLOR_TEXT_PRIMARY,
                                     ),
                                     ft.Text(
                                         f"{lg.get('usuario_nombre')} ({lg.get('usuario_rol')}) · {str(lg.get('creado_en', ''))[:19]}",
@@ -1059,10 +1134,37 @@ def crear_vista_negocio(
                 pass
 
         dlg_aud = ft.AlertDialog(
-            title=ft.Row([ft.Icon(ft.Icons.POLICY_ROUNDED, color=COLOR_ACCENT), ft.Text("Auditoría Fiscal", size=15)], spacing=8),
+            bgcolor=COLOR_BG,
+            shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(22)),
+            title_padding=ft.Padding.only(left=18, right=18, top=16, bottom=6),
+            content_padding=ft.Padding.only(left=16, right=12, top=4, bottom=8),
+            actions_padding=ft.Padding.only(left=16, right=16, bottom=12, top=4),
+            title=ft.Row(
+                spacing=10,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[
+                    ft.Container(
+                        width=34,
+                        height=34,
+                        border_radius=ft.BorderRadius.all(10),
+                        gradient=gradiente_holo(),
+                        border=ft.Border.all(1, ft.Colors.with_opacity(0.45, COLOR_ACCENT)),
+                        alignment=ft.Alignment(0, 0),
+                        content=ft.Icon(ft.Icons.POLICY_ROUNDED, color=COLOR_ACCENT, size=18),
+                    ),
+                    ft.Column(
+                        spacing=1,
+                        controls=[
+                            ft.Text("Auditoría Fiscal", size=15, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
+                            ft.Text("Registro inmutable de eventos", size=10, color=COLOR_TEXT_MUTED),
+                        ],
+                    ),
+                ],
+            ),
             content=ft.Container(
-                width=340,
-                height=360,
+                width=330,
+                height=_altura_modal(360),
+                padding=ft.Padding.only(top=6, right=6),
                 content=ft.Column(scroll=ft.ScrollMode.AUTO, controls=[col_logs]),
             ),
             actions=[
@@ -1136,7 +1238,7 @@ def crear_vista_negocio(
                         content_padding=0,
                         leading=ft.Icon(ft.Icons.BADGE_ROUNDED, color=COLOR_ACCENT, size=22),
                         title=ft.Text("Código de Negocio y Operadores", size=13, weight=ft.FontWeight.W_600),
-                        subtitle=ft.Text("Gestionar código ADIA-XXXX y autorizaciones de caja", size=11, color=COLOR_TEXT_MUTED),
+                        subtitle=ft.Text("Gestionar código ADIA-XXXX y accesos del equipo", size=11, color=COLOR_TEXT_MUTED),
                         trailing=ft.Icon(ft.Icons.CHEVRON_RIGHT, color=COLOR_TEXT_MUTED, size=20),
                         on_click=lambda _: ir_a_pestana(5) if ir_a_pestana else None,
                     ),

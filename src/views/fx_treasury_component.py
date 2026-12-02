@@ -198,6 +198,7 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
     dropdown_usd_wallet = ft.Dropdown(
         label="Billetera USD Receptora (Entrada $)",
         value="cash_usd",
+        expand=True,
         border=borde_campo,
         text_size=13,
         bgcolor=COLOR_SURFACE_HIGH,
@@ -324,6 +325,7 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
 
     txt_monto_usd.on_change = validar_y_recalcular
     txt_tasa_cambio.on_change = validar_y_recalcular
+    dropdown_usd_wallet.on_select = validar_y_recalcular
     dropdown_usd_wallet.on_change = validar_y_recalcular
 
     # Botones de selección de operación (Compra vs Venta)
@@ -619,7 +621,7 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
     # ==========================================
     contenido = ft.ListView(
         expand=True,
-        spacing=14,
+        spacing=16,
         padding=ft.Padding.only(top=16, left=16, right=16, bottom=24),
         controls=[
             # A. Tarjetas de Saldos con espaciado seguro superior
@@ -640,8 +642,8 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
             txt_subtitulo_flujo,
 
             # C. Formulario
-            ft.ResponsiveRow([txt_monto_usd, txt_tasa_cambio], spacing=8, run_spacing=8),
-            dropdown_usd_wallet,
+            ft.ResponsiveRow([txt_monto_usd, txt_tasa_cambio], spacing=10, run_spacing=16),
+            ft.Row([dropdown_usd_wallet]),
 
             # D. Total Calculado en Bolívares
             ft.Container(
@@ -666,7 +668,7 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
             ),
 
             # E. Campos Opcionales y Validación (apilados verticalmente para evitar desbordes)
-            ft.ResponsiveRow([txt_referencia_fx, txt_notas_fx], spacing=8, run_spacing=8),
+            ft.ResponsiveRow([txt_referencia_fx, txt_notas_fx], spacing=10, run_spacing=16),
             banner_validacion,
 
             # F. Botón de Acción
