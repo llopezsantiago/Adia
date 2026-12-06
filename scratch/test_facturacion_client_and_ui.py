@@ -182,7 +182,8 @@ class TestFacturacionClientAndUI(unittest.TestCase):
 
         v_bus = crear_vista_negocio(page=None, subpestana_inicial=2)
         textos_bus = _extraer_textos(v_bus)
-        self.assertIn("Régimen Fiscal e IGTF", textos_bus)
+        self.assertIn("Imprenta Digital TFHKA (Nube)", textos_bus)
+        self.assertNotIn("Régimen Fiscal e IGTF", textos_bus)
         self.assertIn("Auditoría Fiscal Inmutable", textos_bus)
 
     def test_06_cursor_rtl_igtf_preview_y_filtro_ne_pendientes(self):

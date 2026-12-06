@@ -35,7 +35,7 @@ from src.theme.colors import (
     COLOR_ON_ACCENT,
     COLOR_BORDER_SUBTLE,
 )
-from src.theme.styles import construir_tema_adia, gradiente_holo, sombra_glow
+from src.theme.styles import construir_tema_adia, gradiente_glass, gradiente_holo, sombra_glow
 
 
 def main(page: ft.Page):
@@ -86,29 +86,100 @@ def main(page: ft.Page):
     # Instancia de FilePicker (Service control en Flet 1.0+)
     file_picker = ft.FilePicker()
 
-    # Diálogo de notificaciones del sistema
+    # Diálogo de notificaciones del sistema (Obsidian Glass)
     def mostrar_notificaciones(e):
         es_admin = SessionManager.es_admin()
         sesion = SessionManager.obtener_sesion() or {}
         rol_desc = "Administrador del Negocio" if es_admin else f"Operador: {sesion.get('nombre_usuario', '')}"
+        jwt_activo = bool(SessionManager.obtener_access_token())
+
+        items_estado = [
+            (ft.Icons.PERSON_ROUNDED, COLOR_ACCENT, "Perfil activo", rol_desc),
+            (
+                ft.Icons.VERIFIED_USER_ROUNDED,
+                COLOR_INCOME if jwt_activo else COLOR_EXPENSE,
+                "Sesión segura JWT",
+                "Token firmado activo" if jwt_activo else "Pendiente de inicio de sesión",
+            ),
+            (ft.Icons.CLOUD_DONE_ROUNDED, COLOR_ACCENT, "Enlace OCR y Fiscal", "Backend remoto + Supabase en línea"),
+            (ft.Icons.CURRENCY_EXCHANGE_ROUNDED, COLOR_INCOME, "Tasas oficiales BCV", "Sincronización automática activa"),
+            (ft.Icons.STORAGE_ROUNDED, COLOR_ACCENT_SECONDARY, "Almacenamiento local", "SQLite en modo WAL de alto rendimiento"),
+        ]
+
+        filas_info = []
+        for ico, col, tit, sub in items_estado:
+            filas_info.append(
+                ft.Row(
+                    spacing=10,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    controls=[
+                        ft.Container(
+                            width=28,
+                            height=28,
+                            border_radius=ft.BorderRadius.all(8),
+                            bgcolor=ft.Colors.with_opacity(0.14, col),
+                            border=ft.Border.all(1, ft.Colors.with_opacity(0.35, col)),
+                            alignment=ft.Alignment(0, 0),
+                            content=ft.Icon(ico, color=col, size=15),
+                        ),
+                        ft.Column(
+                            expand=True,
+                            spacing=1,
+                            controls=[
+                                ft.Text(tit, size=11, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
+                                ft.Text(sub, size=11, color=COLOR_TEXT_MUTED, max_lines=2, overflow=ft.TextOverflow.ELLIPSIS),
+                            ],
+                        ),
+                    ],
+                )
+            )
 
         dlg = ft.AlertDialog(
+            bgcolor=COLOR_BG,
+            shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(22)),
+            title_padding=ft.Padding.only(left=18, right=18, top=16, bottom=8),
+            content_padding=ft.Padding.only(left=18, right=18, top=4, bottom=10),
+            actions_padding=ft.Padding.only(left=18, right=18, bottom=16, top=6),
             title=ft.Row(
-                [ft.Icon(ft.Icons.NOTIFICATIONS_ROUNDED, color=COLOR_ACCENT), ft.Text("Notificaciones")],
-                spacing=8,
+                spacing=10,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[
+                    ft.Container(
+                        width=34,
+                        height=34,
+                        border_radius=ft.BorderRadius.all(10),
+                        gradient=gradiente_holo(),
+                        border=ft.Border.all(1, ft.Colors.with_opacity(0.45, COLOR_ACCENT)),
+                        alignment=ft.Alignment(0, 0),
+                        content=ft.Icon(ft.Icons.NOTIFICATIONS_ROUNDED, color=COLOR_ACCENT, size=18),
+                    ),
+                    ft.Column(
+                        expand=True,
+                        spacing=1,
+                        controls=[
+                            ft.Text("Estado del Sistema", size=15, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
+                            ft.Text("Centro de notificaciones Adia", size=10, color=COLOR_TEXT_MUTED),
+                        ],
+                    ),
+                ],
             ),
-            content=ft.Text(
-                f"• Perfil activo: {rol_desc}.\n"
-                "• Sistema OCR remoto enlazado vía Supabase y Cloudflare.\n"
-                "• Tasas oficiales BCV sincronizadas.\n"
-                "• Control de acceso basado en roles (RBAC) activo.\n"
-                "• Base de datos local SQLite en modo WAL.",
-                size=13,
+            content=ft.Container(
+                width=324,
+                gradient=gradiente_glass(),
+                bgcolor=COLOR_SURFACE,
+                border_radius=ft.BorderRadius.all(16),
+                border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+                padding=ft.Padding.all(12),
+                content=ft.Column(tight=True, spacing=10, controls=filas_info),
             ),
             actions=[
                 ft.FilledButton(
-                    "Entendido",
-                    style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color=COLOR_ON_ACCENT),
+                    content=ft.Text("Entendido", weight=ft.FontWeight.BOLD),
+                    style=ft.ButtonStyle(
+                        bgcolor=COLOR_ACCENT,
+                        color=COLOR_ON_ACCENT,
+                        shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(12)),
+                    ),
                     on_click=lambda _: cerrar_dialogo(page, dlg),
                 )
             ],
@@ -138,13 +209,56 @@ def main(page: ft.Page):
         sesion = SessionManager.obtener_sesion() or {}
         nombre_u = sesion.get("nombre_usuario", "Usuario")
         modal_logout = ft.AlertDialog(
-            title=ft.Row([ft.Icon(ft.Icons.LOGOUT_ROUNDED, color=COLOR_EXPENSE), ft.Text("Cerrar Sesión")], spacing=8),
-            content=ft.Text(f"¿Deseas cerrar la sesión activa de '{nombre_u}'?", size=13),
+            bgcolor=COLOR_BG,
+            shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(22)),
+            title_padding=ft.Padding.only(left=18, right=18, top=16, bottom=8),
+            content_padding=ft.Padding.only(left=18, right=18, top=4, bottom=10),
+            actions_padding=ft.Padding.only(left=18, right=18, bottom=16, top=6),
+            title=ft.Row(
+                spacing=10,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[
+                    ft.Container(
+                        width=34,
+                        height=34,
+                        border_radius=ft.BorderRadius.all(10),
+                        bgcolor=ft.Colors.with_opacity(0.14, COLOR_EXPENSE),
+                        border=ft.Border.all(1, ft.Colors.with_opacity(0.45, COLOR_EXPENSE)),
+                        alignment=ft.Alignment(0, 0),
+                        content=ft.Icon(ft.Icons.LOGOUT_ROUNDED, color=COLOR_EXPENSE, size=18),
+                    ),
+                    ft.Column(
+                        expand=True,
+                        spacing=1,
+                        controls=[
+                            ft.Text("Cerrar Sesión", size=15, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
+                            ft.Text("Finalizar turno actual", size=10, color=COLOR_TEXT_MUTED),
+                        ],
+                    ),
+                ],
+            ),
+            content=ft.Container(
+                width=310,
+                gradient=gradiente_glass(),
+                bgcolor=COLOR_SURFACE,
+                border_radius=ft.BorderRadius.all(14),
+                border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+                padding=ft.Padding.all(13),
+                content=ft.Text(
+                    f"¿Deseas cerrar la sesión activa de '{nombre_u}'?",
+                    size=13,
+                    color=COLOR_TEXT_PRIMARY,
+                ),
+            ),
             actions=[
                 ft.TextButton("Cancelar", on_click=lambda _: cerrar_dialogo(page, modal_logout)),
                 ft.FilledButton(
-                    "Cerrar Sesión",
-                    style=ft.ButtonStyle(bgcolor=COLOR_EXPENSE, color=ft.Colors.WHITE),
+                    content=ft.Text("Cerrar Sesión", weight=ft.FontWeight.BOLD),
+                    style=ft.ButtonStyle(
+                        bgcolor=COLOR_EXPENSE,
+                        color=ft.Colors.WHITE,
+                        shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(12)),
+                    ),
                     on_click=lambda _: (cerrar_dialogo(page, modal_logout), al_cerrar_sesion()),
                 ),
             ],

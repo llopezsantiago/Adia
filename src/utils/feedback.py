@@ -1,15 +1,75 @@
+import asyncio
+import re
+import threading
+import weakref
 import flet as ft
 from src.theme.colors import (
     COLOR_ACCENT,
-    COLOR_INCOME,
+    COLOR_BG,
+    COLOR_BORDER_SUBTLE,
     COLOR_EXPENSE,
+    COLOR_INCOME,
     COLOR_ON_ACCENT,
-    COLOR_SURFACE_HIGH,
+    COLOR_SURFACE,
+    COLOR_TEXT_MUTED,
+    COLOR_TEXT_PRIMARY,
+    COLOR_WARN,
+)
+from src.theme.styles import gradiente_glass, sombra_glow
+
+_TOAST_STATES: "weakref.WeakKeyDictionary[ft.Page, dict]" = weakref.WeakKeyDictionary()
+_TOAST_ANIM = ft.Animation(220, ft.AnimationCurve.EASE_OUT_CUBIC)
+_PREFIJO_EMOJI_RE = re.compile(r"^\s*(?:✅|✓|✔|⚠️|⚠|❌|🚫|ℹ️|ℹ)\s*")
+_PALABRAS_ERROR = (
+    "error",
+    "fallo",
+    "suspendid",
+    "rechaz",
+    "incorrect",
+    "bloquead",
+    "restringid",
+    "sin conexión",
+    "sin conexion",
+    "no se pudo",
+    "duplicad",
+    "inválid",
+    "invalid",
+    "expirad",
+    "revocad",
 )
 
 
+def _limpiar_texto_toast(mensaje: str) -> str:
+    txt = str(mensaje or "").strip()
+    limpio = _PREFIJO_EMOJI_RE.sub("", txt, count=1).strip()
+    return limpio or txt
+
+
+def _resolver_estilo_toast(mensaje: str, es_exito: bool, tipo: str = "auto") -> tuple[str, str, int]:
+    """Retorna `(color_acento, icono_nombre, duracion_ms)` según el tipo de notificación."""
+    t = str(tipo or "auto").strip().lower()
+    if t == "auto":
+        if es_exito:
+            t = "success"
+        else:
+            raw = str(mensaje or "")
+            raw_low = raw.lower()
+            if ("⚠" in raw) and not any(p in raw_low for p in _PALABRAS_ERROR):
+                t = "warn"
+            else:
+                t = "error"
+
+    if t == "success":
+        return COLOR_INCOME, ft.Icons.CHECK_CIRCLE_ROUNDED, 3200
+    if t == "warn":
+        return COLOR_WARN, ft.Icons.WARNING_AMBER_ROUNDED, 4000
+    if t == "info":
+        return COLOR_ACCENT, ft.Icons.INFO_OUTLINE_ROUNDED, 3400
+    return COLOR_EXPENSE, ft.Icons.ERROR_OUTLINE_ROUNDED, 4500
+
+
 def abrir_dialogo(page: ft.Page, dialogo: ft.Control):
-    """Abre un AlertDialog, DatePicker o SnackBar de forma compatible con Flet 1.0+."""
+    """Abre un AlertDialog, DatePicker o diálogo de forma compatible con Flet 1.0+."""
     if not page or dialogo is None:
         return
     if hasattr(page, "show_dialog"):
@@ -23,43 +83,324 @@ def abrir_dialogo(page: ft.Page, dialogo: ft.Control):
         page.update()
 
 
-def mostrar_snackbar(page: ft.Page, mensaje: str, es_exito: bool = True):
-    """Muestra un SnackBar flotante compatible con Flet 1.0+."""
+def _obtener_o_crear_toast(page: ft.Page) -> dict | None:
+    if not hasattr(page, "overlay"):
+        return None
+    try:
+        estado = _TOAST_STATES.get(page)
+    except TypeError:
+        estado = getattr(page, "_adia_toast_state", None)
+
+    if estado is not None:
+        return estado
+
+    ico_badge = ft.Icon(ft.Icons.CHECK_CIRCLE_ROUNDED, color=COLOR_INCOME, size=17)
+    box_badge = ft.Container(
+        width=30,
+        height=30,
+        border_radius=ft.BorderRadius.all(10),
+        bgcolor=ft.Colors.with_opacity(0.14, COLOR_INCOME),
+        border=ft.Border.all(1, ft.Colors.with_opacity(0.42, COLOR_INCOME)),
+        alignment=ft.Alignment(0, 0),
+        content=ico_badge,
+    )
+    lbl_msg = ft.Text(
+        "",
+        size=12,
+        weight=ft.FontWeight.W_600,
+        color=COLOR_TEXT_PRIMARY,
+        max_lines=3,
+        overflow=ft.TextOverflow.ELLIPSIS,
+    )
+
+    estado_nuevo: dict = {"seq": 0}
+
+    def _cerrar_manual(_ev=None):
+        estado_nuevo["seq"] += 1
+        _ocultar_inmediato(page, estado_nuevo)
+
+    btn_cerrar = ft.Container(
+        width=26,
+        height=26,
+        border_radius=ft.BorderRadius.all(8),
+        alignment=ft.Alignment(0, 0),
+        on_click=_cerrar_manual,
+        content=ft.Icon(ft.Icons.CLOSE_ROUNDED, size=15, color=COLOR_TEXT_MUTED),
+    )
+
+    pill = ft.Container(
+        width=356,
+        gradient=gradiente_glass(),
+        border_radius=ft.BorderRadius.all(16),
+        clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
+        border=ft.Border.all(1.2, ft.Colors.with_opacity(0.60, COLOR_INCOME)),
+        shadow=[
+            sombra_glow(COLOR_INCOME, blur=16, opacity=0.26),
+            ft.BoxShadow(
+                blur_radius=18,
+                spread_radius=0,
+                color=ft.Colors.with_opacity(0.65, COLOR_BG),
+                offset=ft.Offset(0, 6),
+            ),
+        ],
+        padding=ft.Padding.only(left=11, right=8, top=10, bottom=10),
+        on_click=_cerrar_manual,
+        opacity=0.0,
+        offset=ft.Offset(0, -0.35),
+        animate_opacity=_TOAST_ANIM,
+        animate_offset=_TOAST_ANIM,
+        content=ft.Row(
+            spacing=10,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            controls=[
+                box_badge,
+                ft.Container(expand=True, content=lbl_msg),
+                btn_cerrar,
+            ],
+        ),
+    )
+
+    try:
+        plat = getattr(page, "platform", None)
+        es_movil = bool(plat and hasattr(plat, "is_mobile") and plat.is_mobile())
+    except Exception:
+        es_movil = False
+
+    # Contenedor compacto anclado justo debajo del header (sin SafeArea expansivo ni BackdropFilter)
+    wrapper = ft.Container(
+        top=92 if es_movil else 64,
+        left=14,
+        right=14,
+        visible=False,
+        ignore_interactions=True,
+        content=ft.Row(
+            alignment=ft.MainAxisAlignment.CENTER,
+            controls=[pill],
+        ),
+    )
+
+    estado_nuevo.update(
+        {
+            "wrapper": wrapper,
+            "pill": pill,
+            "ico_badge": ico_badge,
+            "box_badge": box_badge,
+            "lbl_msg": lbl_msg,
+        }
+    )
+
+    try:
+        _TOAST_STATES[page] = estado_nuevo
+    except TypeError:
+        setattr(page, "_adia_toast_state", estado_nuevo)
+
+    return estado_nuevo
+
+
+def _safe_update_toast(page: ft.Page, wrapper: ft.Control):
+    try:
+        wrapper.update()
+    except Exception:
+        try:
+            page.update()
+        except Exception:
+            pass
+
+
+def _ocultar_inmediato(page: ft.Page, estado: dict):
+    pill = estado["pill"]
+    wrapper = estado["wrapper"]
+    pill.opacity = 0.0
+    pill.offset = ft.Offset(0, -0.35)
+    wrapper.visible = False
+    wrapper.ignore_interactions = True
+    try:
+        if hasattr(page, "overlay") and wrapper in page.overlay:
+            page.overlay.remove(wrapper)
+        page.update()
+    except Exception:
+        _safe_update_toast(page, wrapper)
+
+
+def mostrar_snackbar(
+    page: ft.Page,
+    mensaje: str,
+    es_exito: bool = True,
+    *,
+    tipo: str = "auto",
+    duracion_ms: int | None = None,
+):
+    """Muestra un Obsidian Glass Top Toast flotante arriba-centrado (sin tapar navegación ni modales)."""
     if not page:
         return
-    snack = ft.SnackBar(
-        content=ft.Text(
-            str(mensaje),
-            color=COLOR_ON_ACCENT if es_exito else ft.Colors.WHITE,
-            weight=ft.FontWeight.W_600,
+
+    color_sem, icono_sem, dur_default = _resolver_estilo_toast(mensaje, es_exito, tipo=tipo)
+    dur_final = int(duracion_ms) if duracion_ms and int(duracion_ms) > 0 else dur_default
+    texto_limpio = _limpiar_texto_toast(mensaje)
+
+    estado = _obtener_o_crear_toast(page)
+    if estado is None:
+        # Fallback defensivo solo para páginas mock sin `overlay`
+        snack = ft.SnackBar(
+            content=ft.Text(texto_limpio, color=COLOR_TEXT_PRIMARY, weight=ft.FontWeight.W_600),
+            bgcolor=COLOR_SURFACE,
+            behavior=ft.SnackBarBehavior.FLOATING,
+            shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(14)),
+            duration=dur_final,
+        )
+        abrir_dialogo(page, snack)
+        return
+
+    wrapper = estado["wrapper"]
+    pill = estado["pill"]
+    ico_badge = estado["ico_badge"]
+    box_badge = estado["box_badge"]
+    lbl_msg = estado["lbl_msg"]
+
+    # Ajustar ancho de la cápsula al viewport real sin desbordar pantallas angostas
+    try:
+        w_pag = getattr(page, "width", None) or 0
+        if w_pag and float(w_pag) > 220:
+            pill.width = min(364, max(240, int(float(w_pag) - 28)))
+        else:
+            pill.width = 344
+    except Exception:
+        pill.width = 344
+
+    # Aplicar tema semántico Obsidian Glass
+    ico_badge.name = icono_sem
+    ico_badge.color = color_sem
+    box_badge.bgcolor = ft.Colors.with_opacity(0.14, color_sem)
+    box_badge.border = ft.Border.all(1, ft.Colors.with_opacity(0.45, color_sem))
+    lbl_msg.value = texto_limpio
+    pill.border = ft.Border.all(1, ft.Colors.with_opacity(0.48, color_sem))
+    pill.shadow = [
+        sombra_glow(color_sem, blur=18, opacity=0.22),
+        ft.BoxShadow(
+            blur_radius=20,
+            spread_radius=0,
+            color=ft.Colors.with_opacity(0.55, COLOR_BG),
+            offset=ft.Offset(0, 8),
         ),
-        bgcolor=COLOR_INCOME if es_exito else COLOR_EXPENSE,
-        behavior=ft.SnackBarBehavior.FLOATING,
-        shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(14)),
-        duration=3500,
-    )
-    abrir_dialogo(page, snack)
+    ]
+
+    # Garantizar z-index superior moviéndolo al final del overlay
+    try:
+        if wrapper in page.overlay:
+            page.overlay.remove(wrapper)
+        page.overlay.append(wrapper)
+    except Exception:
+        pass
+
+    estado["seq"] += 1
+    mi_seq = estado["seq"]
+
+    wrapper.visible = True
+    wrapper.ignore_interactions = False
+    pill.opacity = 1.0
+    pill.offset = ft.Offset(0, 0)
+
+    try:
+        page.update()
+    except Exception:
+        _safe_update_toast(page, wrapper)
+
+    dur_seg = max(1.0, dur_final / 1000.0)
+
+    if hasattr(page, "run_task"):
+        async def _auto_ocultar():
+            await asyncio.sleep(dur_seg)
+            if estado["seq"] != mi_seq:
+                return
+            pill.opacity = 0.0
+            pill.offset = ft.Offset(0, -0.35)
+            _safe_update_toast(page, wrapper)
+            await asyncio.sleep(0.24)
+            if estado["seq"] != mi_seq:
+                return
+            _ocultar_inmediato(page, estado)
+
+        try:
+            page.run_task(_auto_ocultar)
+            return
+        except Exception:
+            pass
+
+    def _timer_ocultar():
+        if estado["seq"] != mi_seq:
+            return
+        _ocultar_inmediato(page, estado)
+
+    t = threading.Timer(dur_seg, _timer_ocultar)
+    t.daemon = True
+    t.start()
 
 
 def mostrar_alerta(page: ft.Page, titulo: str, mensaje: str):
-    """Muestra un modal de alerta AlertDialog compatible con Flet 1.0+."""
+    """Muestra un modal de alerta con diseño Obsidian Glass compatible con Flet 1.0+."""
+    if not page:
+        return
     dlg = ft.AlertDialog(
+        bgcolor=COLOR_BG,
+        shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(22)),
+        title_padding=ft.Padding.only(left=18, right=18, top=16, bottom=8),
+        content_padding=ft.Padding.only(left=18, right=18, top=4, bottom=10),
+        actions_padding=ft.Padding.only(left=18, right=18, bottom=16, top=6),
         title=ft.Row(
-            [
-                ft.Icon(
-                    ft.Icons.WARNING_AMBER_ROUNDED,
-                    color=COLOR_EXPENSE,
-                    size=24,
+            spacing=10,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            controls=[
+                ft.Container(
+                    width=34,
+                    height=34,
+                    border_radius=ft.BorderRadius.all(10),
+                    bgcolor=ft.Colors.with_opacity(0.14, COLOR_EXPENSE),
+                    border=ft.Border.all(1, ft.Colors.with_opacity(0.45, COLOR_EXPENSE)),
+                    alignment=ft.Alignment(0, 0),
+                    content=ft.Icon(
+                        ft.Icons.WARNING_AMBER_ROUNDED,
+                        color=COLOR_EXPENSE,
+                        size=19,
+                    ),
                 ),
-                ft.Text(str(titulo), weight=ft.FontWeight.BOLD, size=16),
+                ft.Column(
+                    expand=True,
+                    spacing=1,
+                    controls=[
+                        ft.Text(
+                            str(titulo),
+                            weight=ft.FontWeight.BOLD,
+                            size=15,
+                            color=COLOR_TEXT_PRIMARY,
+                            max_lines=2,
+                            overflow=ft.TextOverflow.ELLIPSIS,
+                        ),
+                        ft.Text("Aviso del sistema", size=10, color=COLOR_TEXT_MUTED),
+                    ],
+                ),
             ],
-            spacing=8,
         ),
-        content=ft.Text(str(mensaje), size=14),
+        content=ft.Container(
+            width=320,
+            gradient=gradiente_glass(),
+            bgcolor=COLOR_SURFACE,
+            border_radius=ft.BorderRadius.all(14),
+            border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+            padding=ft.Padding.all(13),
+            content=ft.Text(
+                _limpiar_texto_toast(str(mensaje)),
+                size=13,
+                color=COLOR_TEXT_PRIMARY,
+            ),
+        ),
         actions=[
             ft.FilledButton(
-                "Entendido",
-                style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color=COLOR_ON_ACCENT),
+                content=ft.Text("Entendido", weight=ft.FontWeight.BOLD),
+                style=ft.ButtonStyle(
+                    bgcolor=COLOR_ACCENT,
+                    color=COLOR_ON_ACCENT,
+                    shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(12)),
+                ),
                 on_click=lambda _: cerrar_dialogo(page, dlg),
             )
         ],
@@ -78,4 +419,3 @@ def cerrar_dialogo(page: ft.Page, dialogo: ft.Control = None):
         dialogo.update()
     else:
         page.update()
-

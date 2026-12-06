@@ -8,6 +8,7 @@ y las transacciones atómicas de compra y venta de divisas en arquitectura local
 from datetime import datetime
 import os
 import sqlite3
+import threading
 from typing import Any
 import uuid
 from src.database.database import (
@@ -76,6 +77,137 @@ class WalletsSummaryList(list):
 # ==========================================
 # MÉTODOS PÚBLICOS DEL SERVICIO
 # ==========================================
+
+def _tiene_jwt_activo() -> bool:
+  try:
+    from src.core.session import SessionManager
+    return bool(SessionManager.obtener_access_token())
+  except Exception:
+    return False
+
+
+def _sync_movimiento_remoto_bg(wallet_type: str, tipo_movimiento: str, monto: float, notas: str = "") -> None:
+  """Replica depósitos/retiros locales hacia `/api/v1/tesoreria/movimiento` en segundo plano."""
+  if not _tiene_jwt_activo():
+    return
+  ikey = str(uuid.uuid4())
+
+  def _run():
+    try:
+      from src.api import facturacion_client as api_fact
+      api_fact.registrar_movimiento_billetera_remoto(
+          wallet_type=wallet_type,
+          tipo_movimiento=tipo_movimiento,
+          monto=f"{float(monto):.2f}",
+          notas=notas or "",
+          permitir_negativo=(tipo_movimiento == "WITHDRAW"),
+          idempotency_key=ikey,
+      )
+    except Exception as exc:
+      print(f"⚠️ Aviso al sincronizar movimiento de billetera: {exc}")
+
+  threading.Thread(target=_run, daemon=True).start()
+
+
+def sincronizar_tesoreria_desde_nube(limit_fx: int = 50, negocio_id: int | None = None) -> bool:
+  """Descarga saldos de billeteras e historial FX desde `/api/v1/tesoreria/resumen` y los refleja en SQLite local."""
+  if not _tiene_jwt_activo():
+    return False
+  try:
+    from src.api import facturacion_client as api_fact
+    res = api_fact.obtener_resumen_tesoreria_remoto(limit_fx=limit_fx)
+    if not res.get("ok") or not isinstance(res.get("data"), dict):
+      return False
+    data = res["data"]
+    wallets_rem = data.get("wallets") or []
+    fx_rem = data.get("fx_transactions") or []
+
+    inicializar_bd()
+    conn = obtener_conexion_bd(row_factory=True)
+    conn.isolation_level = None
+    cursor = conn.cursor()
+    try:
+      cursor.execute("BEGIN IMMEDIATE;")
+      neg_activo = negocio_id if negocio_id is not None else _resolver_negocio_id_activo(cursor)
+      asegurar_billeteras_negocio(cursor, neg_activo)
+      cond_w, params_w = _condicion_negocio_sql(neg_activo)
+
+      # Mapear tipo -> id local de billetera y sincronizar saldos desde la nube
+      cursor.execute(f"SELECT id, type FROM wallets WHERE {cond_w}", params_w)
+      tipo_a_id = {str(r["type"]): str(r["id"]) for r in cursor.fetchall()}
+      ahora_iso = datetime.now().isoformat()
+
+      for w in wallets_rem:
+        w_tipo = str(w.get("type") or "").strip()
+        w_bal = round(float(w.get("balance") or 0.0), 2)
+        if w_tipo in tipo_a_id:
+          cursor.execute(
+              "UPDATE wallets SET balance = ?, updated_at = ? WHERE id = ?",
+              (w_bal, ahora_iso, tipo_a_id[w_tipo]),
+          )
+        elif w_tipo:
+          nuevo_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"adia:{neg_activo or 1}:{w_tipo}"))
+          cursor.execute(
+              """INSERT OR REPLACE INTO wallets (id, name, type, currency, balance, updated_at, negocio_id)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)""",
+              (
+                  nuevo_id,
+                  str(w.get("name") or w_tipo),
+                  w_tipo,
+                  str(w.get("currency") or "VES"),
+                  w_bal,
+                  ahora_iso,
+                  neg_activo or 1,
+              ),
+          )
+          tipo_a_id[w_tipo] = nuevo_id
+
+      # Upsert del historial FX remoto en SQLite local (evita duplicados gracias a id UUID)
+      for tx in fx_rem:
+        tx_id = str(tx.get("id") or "").strip()
+        if not tx_id:
+          continue
+        src_tipo = str(tx.get("source_wallet_type") or tx.get("source_wallet_id") or "")
+        tgt_tipo = str(tx.get("target_wallet_type") or tx.get("target_wallet_id") or "")
+        src_loc = tipo_a_id.get(src_tipo, src_tipo)
+        tgt_loc = tipo_a_id.get(tgt_tipo, tgt_tipo)
+        cursor.execute(
+            """
+            INSERT OR REPLACE INTO fx_transactions (
+                id, operation_type, usd_amount, exchange_rate, ves_amount,
+                source_wallet_id, target_wallet_id, reference_pago_movil,
+                notes, created_at, negocio_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                tx_id,
+                str(tx.get("operation_type") or "BUY_USD"),
+                round(float(tx.get("usd_amount") or 0.0), 2),
+                float(tx.get("exchange_rate") or 0.0),
+                round(float(tx.get("ves_amount") or 0.0), 2),
+                src_loc,
+                tgt_loc,
+                str(tx.get("reference_pago_movil") or "") or None,
+                str(tx.get("notes") or "") or None,
+                str(tx.get("created_at") or ahora_iso),
+                neg_activo or 1,
+            ),
+        )
+
+      cursor.execute("COMMIT;")
+      return True
+    except Exception:
+      try:
+        cursor.execute("ROLLBACK;")
+      except Exception:
+        pass
+      return False
+    finally:
+      conn.close()
+  except Exception as exc:
+    print(f"⚠️ Aviso al sincronizar tesorería desde la nube: {exc}")
+    return False
+
 
 def get_wallets_summary(negocio_id: int | None = None) -> WalletsSummaryList:
   """Retorna la lista de billeteras con sus balances y total consolidado por moneda.
@@ -214,6 +346,52 @@ def register_fx_transaction(
 
   if not src_id_raw or not tgt_id_raw:
     raise InvalidOperationError("Debe indicar tanto la billetera de origen como la de destino.")
+
+  # 1.5. Si hay sesión JWT activa, ejecutar primero en el servidor PostgreSQL (fuente multi-dispositivo)
+  if _tiene_jwt_activo():
+    try:
+      from src.api import facturacion_client as api_fact
+      _, src_tipo_api = _normalizar_wallet_key(src_id_raw)
+      _, tgt_tipo_api = _normalizar_wallet_key(tgt_id_raw)
+      res_rem = api_fact.registrar_fx_remoto(
+          operation_type=op_tipo,
+          usd_amount=f"{usd_val:.2f}",
+          exchange_rate=f"{tasa_val:.6f}",
+          source_wallet_type=src_tipo_api,
+          target_wallet_type=tgt_tipo_api,
+          notes=str(notes or "").strip(),
+          reference_pago_movil=str(reference_pago_movil or "").strip(),
+      )
+      if res_rem.get("ok") and isinstance(res_rem.get("data"), dict):
+        tx_srv = res_rem["data"]
+        sincronizar_tesoreria_desde_nube(negocio_id=negocio_id)
+        return {
+            "success": True,
+            "id": str(tx_srv.get("id") or ""),
+            "transaction_id": str(tx_srv.get("id") or ""),
+            "operation_type": op_tipo,
+            "usd_amount": round(float(tx_srv.get("usd_amount") or usd_val), 2),
+            "exchange_rate": float(tx_srv.get("exchange_rate") or tasa_val),
+            "ves_amount": round(float(tx_srv.get("ves_amount") or ves_val), 2),
+            "source_wallet_id": str(tx_srv.get("source_wallet_type") or src_tipo_api),
+            "source_wallet_name": str(tx_srv.get("source_wallet_name") or src_tipo_api),
+            "target_wallet_id": str(tx_srv.get("target_wallet_type") or tgt_tipo_api),
+            "target_wallet_name": str(tx_srv.get("target_wallet_name") or tgt_tipo_api),
+            "reference_pago_movil": tx_srv.get("reference_pago_movil") or reference_pago_movil,
+            "notes": tx_srv.get("notes") or notes,
+            "created_at": str(tx_srv.get("created_at") or datetime.now().isoformat()),
+            "negocio_id": negocio_id or 1,
+        }
+      status_rem = int(res_rem.get("status_code") or 0)
+      if status_rem in (400, 403, 409, 422):
+        err_rem = str(res_rem.get("error") or "Operación FX rechazada por el servidor.")
+        if "insuficient" in err_rem.lower() or "saldo" in err_rem.lower():
+          raise InsufficientFundsError(err_rem)
+        raise InvalidOperationError(err_rem)
+    except (InsufficientFundsError, InvalidOperationError):
+      raise
+    except Exception as exc_fx_rem:
+      print(f"⚠️ Fallback local en operación FX (sin enlace al servidor): {exc_fx_rem}")
 
   # 2. Conexión SQLite con control atómico explícito
   inicializar_bd()
@@ -444,6 +622,7 @@ def deposit_funds(
         (new_bal, ahora_iso, w_id),
     )
     cursor.execute("COMMIT;")
+    _sync_movimiento_remoto_bg(str(row["type"]), "DEPOSIT", monto_flt, str(notes or ""))
 
     return {
         "success": True,
@@ -520,6 +699,7 @@ def withdraw_funds(
         (new_bal, ahora_iso, w_id),
     )
     cursor.execute("COMMIT;")
+    _sync_movimiento_remoto_bg(str(row["type"]), "WITHDRAW", monto_flt, str(notes or ""))
 
     return {
         "success": True,
@@ -540,6 +720,91 @@ def withdraw_funds(
     raise
   finally:
     conn.close()
+
+
+def reversar_cobro_en_caja_local(
+    *,
+    payment_id: str,
+    payment_method: str,
+    currency: str,
+    amount_bs: float | str,
+    amount_currency: float | str,
+    reference: str = "",
+    bank_or_channel: str = "",
+    reason: str = "",
+    negocio_id: int | None = None,
+) -> tuple[bool, str]:
+  """Registra el egreso compensatorio y descuenta la billetera local SQLite al reversar un cobro remoto.
+
+  Nunca lanza excepción para no interrumpir un reverso ya confirmado en el servidor fiscal.
+  """
+  try:
+    from src.core.session import SessionManager
+    from src.database.database import guardar_transaccion
+
+    pm = str(payment_method or "pago_movil").strip().lower()
+    curr = str(currency or "VES").strip().upper()
+    m_bs = round(float(amount_bs or 0), 2)
+    m_curr = round(float(amount_currency or 0), 2)
+
+    if pm in ("cash_usd", "efectivo_usd", "efectivo_eur") or (curr != "VES" and "efectivo" in pm):
+      wallet_id = "cash_usd"
+      moneda_tx = "USD"
+      monto_retiro = m_curr if m_curr > 0 else m_bs
+      banco_tx = bank_or_channel.strip() or "Efectivo USD"
+    elif pm in ("digital_usd", "zelle", "binance", "paypal") or (curr != "VES"):
+      wallet_id = "digital_usd"
+      moneda_tx = "USD"
+      monto_retiro = m_curr if m_curr > 0 else m_bs
+      banco_tx = bank_or_channel.strip() or "Zelle / Digital USD"
+    elif pm in ("cash_ves", "efectivo_bs", "efectivo_ves"):
+      wallet_id = "cash_ves"
+      moneda_tx = "VES"
+      monto_retiro = m_bs
+      banco_tx = bank_or_channel.strip() or "Efectivo Bs."
+    else:
+      wallet_id = "bank_ves"
+      moneda_tx = "VES"
+      monto_retiro = m_bs
+      banco_tx = bank_or_channel.strip() or "Banco / Pago Móvil"
+
+    if monto_retiro <= 0:
+      return False, "monto en cero"
+
+    sesion = SessionManager.obtener_sesion() or {}
+    neg_id = negocio_id if negocio_id is not None else sesion.get("negocio_id")
+    ref_rev = f"REV-{str(payment_id or '').replace('-', '')[:10].upper()}"
+    desc_rev = f"Reverso de cobro ({reference or 'S/R'}) · {reason.strip()}".strip()
+
+    res_w = withdraw_funds(
+        wallet_id=wallet_id,
+        amount=monto_retiro,
+        notes=desc_rev[:120],
+        negocio_id=neg_id,
+    )
+    guardar_transaccion({
+        "fecha": datetime.now().strftime("%Y-%m-%d"),
+        "referencia": ref_rev,
+        "origen": "Reverso Facturación",
+        "monto_bs": m_bs,
+        "monto_usd": m_curr if moneda_tx == "USD" else 0.0,
+        "moneda": moneda_tx,
+        "banco": banco_tx,
+        "tipo": "Egreso",
+        "categoria": "Reverso de Cobro",
+        "descripcion": desc_rev[:180],
+        "negocio_id": neg_id,
+        "creado_por_id": sesion.get("usuario_id"),
+        "creado_por_rol": sesion.get("rol", "ADMIN"),
+        "wallet_id": wallet_id,
+        "tipo_cobro": pm,
+    })
+    simb = "$" if res_w.get("currency") == "USD" else "Bs."
+    return True, f"Caja {res_w.get('wallet_name', wallet_id)} ajustada ({simb} {res_w.get('new_balance', 0):,.2f})"
+  except InsufficientFundsError as exc_f:
+    return False, f"Caja local sin saldo suficiente para descontar automáticamente ({exc_f})"
+  except Exception as exc:
+    return False, f"Ajuste manual sugerido en caja local ({exc})"
 
 
 def list_fx_transactions(limit: int = 50, negocio_id: int | None = None) -> list[dict[str, Any]]:

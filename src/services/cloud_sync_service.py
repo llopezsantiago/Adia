@@ -1,348 +1,270 @@
 # src/services/cloud_sync_service.py
 """Servicio de sincronización en la nube (Multi-Dispositivo) para Adia Mobile.
 
-Permite que múltiples dispositivos (teléfono del Dueño y teléfonos de Empleados)
-compartan en tiempo real los negocios registrados, códigos de vinculación,
-operadores de caja y directivas de suspensión.
-
-Soporte dual:
-1. Supabase Cloud (24/7 en alta disponibilidad)
-2. Servidor Remoto PC (Túnel Cloudflare FastAPI)
-3. Cache local en SQLite para funcionamiento offline resiliente
+Todas las operaciones de negocio, operadores de caja y transacciones se ejecutan
+exclusivamente contra el backend FastAPI autenticado mediante JWT firmado
+(`/api/v1/equipo/*` y `/api/transaccion*`), sin accesos directos a tablas
+sensibles de Supabase vía ANON_KEY (RLS restrictivo default-deny).
 """
 
-import time
+from __future__ import annotations
+
+import os
 from typing import Any
 from urllib.parse import quote
 import requests
-from src.api.config_remoto import SUPABASE_URL, SUPABASE_ANON_KEY, obtener_url_servidor
 
-_HEADERS_SUPABASE = {
-    "apikey": SUPABASE_ANON_KEY,
-    "Authorization": f"Bearer {SUPABASE_ANON_KEY}",
-    "Content-Type": "application/json",
-    "Prefer": "resolution=merge-duplicates",
-}
+from src.api.config_remoto import obtener_url_servidor
 
-_TIMEOUT_SYNC = 4.0
+_TIMEOUT_SYNC = 6.0
 
 
-def esta_configurado() -> bool:
-    """Indica si las credenciales de sincronización en la nube están configuradas."""
-    return bool(SUPABASE_URL and SUPABASE_ANON_KEY)
+def _headers_tunel() -> dict[str, str]:
+    headers: dict[str, str] = {"Content-Type": "application/json"}
+    try:
+        from src.core.session import SessionManager
+
+        jwt_tok = SessionManager.obtener_access_token()
+        if jwt_tok:
+            headers["Authorization"] = f"Bearer {jwt_tok}"
+        cod_neg = SessionManager.obtener_codigo_negocio()
+        if cod_neg:
+            headers["X-Codigo-Negocio"] = cod_neg
+    except Exception:
+        pass
+    tok = os.getenv("ADIA_SYNC_TOKEN", os.getenv("SYNC_SECRET_TOKEN", "")).strip()
+    if tok:
+        headers["X-Sync-Token"] = tok
+    return headers
 
 
-def _sanitizar_param_postgrest(valor: str) -> str:
-    """Elimina caracteres de control de operadores PostgREST y aplica URL-encoding seguro."""
-    limpio = "".join(c for c in str(valor or "").strip() if c not in (",", "(", ")", "*", "%"))
-    return quote(limpio, safe="")
-
-
-def _obtener_base_url_tunel() -> str | None:
-    """Obtiene la URL raíz del servidor FastAPI a través de Cloudflare."""
-    url = obtener_url_servidor(forzar_refresco=False)
+def _obtener_base_url_tunel(forzar_refresco: bool = False) -> str | None:
+    """Obtiene la URL raíz del servidor FastAPI a través de Cloudflare (o ADIA_BACKEND_URL)."""
+    url = obtener_url_servidor(forzar_refresco=forzar_refresco)
     if url:
         return url.replace("/api/escanear", "").rstrip("/")
     return None
 
 
+def _request_backend_jwt(
+    method: str,
+    path: str,
+    json_body: dict[str, Any] | None = None,
+    timeout: float = _TIMEOUT_SYNC,
+) -> requests.Response | None:
+    """Ejecuta una petición HTTP autenticada contra el backend FastAPI con reintento
+    automático de URL de túnel (502/503/504/530) y renovación de JWT ante 401."""
+    refreshed_jwt = False
+    for intento in range(2):
+        base = _obtener_base_url_tunel(forzar_refresco=(intento == 1))
+        if not base:
+            return None
+        try:
+            r = requests.request(
+                method=method,
+                url=f"{base}{path}",
+                headers=_headers_tunel(),
+                json=json_body,
+                timeout=timeout,
+            )
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
+            if intento == 0:
+                continue
+            return None
+        except Exception:
+            return None
+
+        if r.status_code in (502, 503, 504, 530) and intento == 0:
+            continue
+
+        if r.status_code == 401 and not refreshed_jwt:
+            refreshed_jwt = True
+            try:
+                from src.api import auth_client
+
+                if auth_client.refrescar_token_remoto():
+                    r = requests.request(
+                        method=method,
+                        url=f"{base}{path}",
+                        headers=_headers_tunel(),
+                        json=json_body,
+                        timeout=timeout,
+                    )
+            except Exception:
+                pass
+        return r
+    return None
+
+
+def esta_configurado() -> bool:
+    """Indica si el enlace con el backend remoto está disponible."""
+    return bool(_obtener_base_url_tunel(forzar_refresco=False))
+
+
+def _sanitizar_param_url(valor: str) -> str:
+    """Limpia y codifica parámetros de ruta de forma segura."""
+    limpio = "".join(c for c in str(valor or "").strip() if c not in (",", "(", ")", "*", "%"))
+    return quote(limpio, safe="")
+
+
 # ==========================================
-# GESTIÓN DE NEGOCIOS EN LA NUBE
+# GESTIÓN DE NEGOCIOS EN LA NUBE (JWT)
 # ==========================================
 
 def sincronizar_negocio_cloud(negocio_data: dict[str, Any]) -> bool:
-    """Publica o actualiza los datos del negocio en la nube para que otros dispositivos lo reconozcan."""
-    codigo = str(negocio_data.get("codigo_vinculacion", "")).strip().upper()
+    """Actualiza el perfil del negocio autenticado en PostgreSQL/Supabase vía JWT ADMIN."""
     nombre = str(negocio_data.get("nombre_comercio", "")).strip()
-    rif = str(negocio_data.get("rif", "")).strip()
-
-    if not codigo or not nombre:
+    if not nombre:
         return False
 
     payload = {
-        "codigo_vinculacion": codigo,
         "nombre_comercio": nombre,
-        "rif": rif,
-        "direccion": negocio_data.get("direccion", ""),
-        "telefono": negocio_data.get("telefono", ""),
+        "rif": str(negocio_data.get("rif", "")).strip(),
+        "direccion": str(negocio_data.get("direccion", "")).strip(),
+        "telefono": str(negocio_data.get("telefono", "")).strip(),
     }
-
-    # 1. Intentar en Supabase
-    try:
-        r = requests.post(
-            f"{SUPABASE_URL}/rest/v1/negocios",
-            headers=_HEADERS_SUPABASE,
-            json=payload,
-            timeout=_TIMEOUT_SYNC,
-        )
-        if r.status_code in (200, 201, 204):
-            return True
-    except Exception:
-        pass
-
-    # 2. Fallback a servidor PC por túnel Cloudflare
-    tunel_url = _obtener_base_url_tunel()
-    if tunel_url:
-        try:
-            r = requests.post(
-                f"{tunel_url}/api/negocio/sincronizar",
-                json=payload,
-                timeout=_TIMEOUT_SYNC,
-            )
-            if r.status_code == 200:
-                return True
-        except Exception:
-            pass
-
-    return False
+    r = _request_backend_jwt("PUT", "/api/v1/equipo/negocio", json_body=payload)
+    return bool(r is not None and r.status_code == 200)
 
 
 def buscar_negocio_cloud(codigo: str) -> dict[str, Any] | None:
-    """Busca en la nube un negocio por su código único de vinculación (ej: ADIA-RLVW)."""
+    """Obtiene los datos del negocio propio cuando hay una sesión JWT activa."""
     cod = str(codigo).strip().upper()
     if not cod:
         return None
-    cod_q = _sanitizar_param_postgrest(cod)
 
-    # 1. Intentar en Supabase
-    try:
-        r = requests.get(
-            f"{SUPABASE_URL}/rest/v1/negocios?codigo_vinculacion=ilike.{cod_q}&select=*",
-            headers=_HEADERS_SUPABASE,
-            timeout=_TIMEOUT_SYNC,
-        )
-        if r.status_code == 200:
-            data = r.json()
-            if data and len(data) > 0:
-                return data[0]
-    except Exception:
-        pass
-
-    # 2. Fallback a servidor PC por túnel Cloudflare
-    tunel_url = _obtener_base_url_tunel()
-    if tunel_url:
+    r = _request_backend_jwt("GET", "/api/v1/equipo/negocio")
+    if r is not None and r.status_code == 200:
         try:
-            r = requests.get(
-                f"{tunel_url}/api/negocio/codigo/{cod_q}",
-                timeout=_TIMEOUT_SYNC,
-            )
-            if r.status_code == 200:
-                res = r.json()
-                if res.get("exito"):
-                    return res.get("negocio")
+            data = r.json()
+            neg = data.get("negocio") if isinstance(data, dict) else None
+            if isinstance(neg, dict):
+                cod_rem = str(neg.get("codigo_vinculacion") or "").strip().upper()
+                if not cod_rem or cod_rem == cod:
+                    return neg
         except Exception:
             pass
-
     return None
 
 
 # ==========================================
-# GESTIÓN DE OPERADORES EN LA NUBE
+# GESTIÓN DE OPERADORES EN LA NUBE (JWT)
 # ==========================================
 
 def sincronizar_empleado_cloud(codigo_negocio: str, emp_data: dict[str, Any]) -> bool:
-    """Publica o actualiza un operador en la nube con su PIN hasheado y estado activo."""
-    cod = str(codigo_negocio).strip().upper()
+    """Crea o actualiza un operador en PostgreSQL/Supabase vía JWT ADMIN."""
     nombre = str(emp_data.get("nombre", "")).strip()
-    pin_h = str(emp_data.get("pin_hash", "")).strip()
-    activo = bool(emp_data.get("activo", True))
-
-    if not cod or not nombre:
+    if not nombre:
         return False
 
     payload = {
-        "codigo_negocio": cod,
         "nombre": nombre,
-        "pin_hash": pin_h,
-        "rol": emp_data.get("rol", "EMPLEADO"),
-        "activo": activo,
+        "pin": str(emp_data.get("pin", "")).strip(),
+        "pin_hash": str(emp_data.get("pin_hash", "")).strip(),
+        "rol": str(emp_data.get("rol", "EMPLEADO")).strip() or "EMPLEADO",
+        "activo": bool(emp_data.get("activo", True)),
     }
-
-    # 1. Intentar en Supabase
-    try:
-        r = requests.post(
-            f"{SUPABASE_URL}/rest/v1/empleados",
-            headers=_HEADERS_SUPABASE,
-            json=payload,
-            timeout=_TIMEOUT_SYNC,
-        )
-        if r.status_code in (200, 201, 204):
-            return True
-    except Exception:
-        pass
-
-    # 2. Fallback a servidor PC
-    tunel_url = _obtener_base_url_tunel()
-    if tunel_url:
-        try:
-            r = requests.post(
-                f"{tunel_url}/api/empleado/sincronizar",
-                json=payload,
-                timeout=_TIMEOUT_SYNC,
-            )
-            if r.status_code == 200:
-                return True
-        except Exception:
-            pass
-
-    return False
+    r = _request_backend_jwt("POST", "/api/v1/equipo/empleados", json_body=payload)
+    return bool(r is not None and r.status_code in (200, 201))
 
 
 def obtener_empleados_cloud(codigo_negocio: str) -> list[dict[str, Any]]:
-    """Obtiene la lista de operadores registrados en la nube para el negocio dado."""
-    cod = str(codigo_negocio).strip().upper()
-    if not cod:
+    """Lista los operadores del negocio autenticado desde PostgreSQL/Supabase (JWT ADMIN)."""
+    if not str(codigo_negocio or "").strip():
         return []
-    cod_q = _sanitizar_param_postgrest(cod)
 
-    # 1. Intentar en Supabase
-    try:
-        r = requests.get(
-            f"{SUPABASE_URL}/rest/v1/empleados?codigo_negocio=ilike.{cod_q}&select=*",
-            headers=_HEADERS_SUPABASE,
-            timeout=_TIMEOUT_SYNC,
-        )
-        if r.status_code == 200:
-            return r.json() or []
-    except Exception:
-        pass
-
-    # 2. Fallback a servidor PC
-    tunel_url = _obtener_base_url_tunel()
-    if tunel_url:
+    r = _request_backend_jwt("GET", "/api/v1/equipo/empleados")
+    if r is not None and r.status_code == 200:
         try:
-            r = requests.get(
-                f"{tunel_url}/api/empleados/listar/{cod_q}",
-                timeout=_TIMEOUT_SYNC,
-            )
-            if r.status_code == 200:
-                res = r.json()
-                if res.get("exito"):
-                    return res.get("empleados", [])
+            res = r.json()
+            if isinstance(res, dict) and res.get("exito"):
+                return list(res.get("empleados") or [])
         except Exception:
             pass
-
     return []
 
 
 def cambiar_estado_empleado_cloud(codigo_negocio: str, nombre_empleado: str, activo: bool) -> bool:
-    """Suspende o reactiva un operador en la nube para replicar la acción en todos los teléfonos."""
-    cod = str(codigo_negocio).strip().upper()
+    """Suspende o reactiva un operador en PostgreSQL/Supabase y revoca sus JWT al instante."""
     nom = str(nombre_empleado).strip()
-    cod_q = _sanitizar_param_postgrest(cod)
-    nom_q = _sanitizar_param_postgrest(nom)
+    if not nom:
+        return False
 
-    # 1. Intentar en Supabase (case-insensitive con ilike)
-    try:
-        r = requests.patch(
-            f"{SUPABASE_URL}/rest/v1/empleados?codigo_negocio=ilike.{cod_q}&nombre=ilike.{nom_q}",
-            headers=_HEADERS_SUPABASE,
-            json={"activo": activo},
-            timeout=_TIMEOUT_SYNC,
-        )
-        if r.status_code in (200, 204):
-            return True
-    except Exception:
-        pass
-
-    # 2. Fallback a servidor PC
-    tunel_url = _obtener_base_url_tunel()
-    if tunel_url:
-        try:
-            r = requests.post(
-                f"{tunel_url}/api/empleado/estado",
-                json={"codigo_negocio": cod, "nombre": nom, "activo": activo},
-                timeout=_TIMEOUT_SYNC,
-            )
-            if r.status_code == 200:
-                return True
-        except Exception:
-            pass
-
-    return False
+    r = _request_backend_jwt(
+        "PATCH",
+        "/api/v1/equipo/empleados/estado",
+        json_body={"nombre": nom, "activo": bool(activo)},
+    )
+    return bool(r is not None and r.status_code == 200)
 
 
 def eliminar_empleado_cloud(codigo_negocio: str, nombre_empleado: str) -> bool:
-    """Elimina permanentemente un operador en la nube."""
-    cod = str(codigo_negocio).strip().upper()
+    """Elimina permanentemente un operador del negocio autenticado (JWT ADMIN)."""
     nom = str(nombre_empleado).strip()
-    cod_q = _sanitizar_param_postgrest(cod)
-    nom_q = _sanitizar_param_postgrest(nom)
-
-    # 1. Intentar en Supabase (case-insensitive con ilike)
-    try:
-        r = requests.delete(
-            f"{SUPABASE_URL}/rest/v1/empleados?codigo_negocio=ilike.{cod_q}&nombre=ilike.{nom_q}",
-            headers=_HEADERS_SUPABASE,
-            timeout=_TIMEOUT_SYNC,
-        )
-        if r.status_code in (200, 204):
-            return True
-    except Exception:
-        pass
-
-    # 2. Fallback a servidor PC
-    tunel_url = _obtener_base_url_tunel()
-    if tunel_url:
-        try:
-            r = requests.delete(
-                f"{tunel_url}/api/empleado/eliminar/{cod_q}/{nom_q}",
-                timeout=_TIMEOUT_SYNC,
-            )
-            if r.status_code == 200:
-                return True
-        except Exception:
-            pass
-
-    return False
+    if not nom:
+        return False
+    nom_q = _sanitizar_param_url(nom)
+    r = _request_backend_jwt("DELETE", f"/api/v1/equipo/empleados/{nom_q}")
+    return bool(r is not None and r.status_code == 200)
 
 
 def verificar_estado_empleado_cloud(codigo_negocio: str, nombre_empleado: str) -> bool | None:
-    """Consulta en tiempo real el estado activo/suspendido de un operador en la nube.
+    """Consulta en tiempo real si el operador autenticado sigue activo en PostgreSQL.
 
     Retorna:
     - True: Activo
-    - False: Suspendido
-    - None: Sin conexión / No determinado
+    - False: Suspendido o sesión revocada en el servidor
+    - None: Sin conexión / No determinado (modo offline resiliente)
     """
-    cod = str(codigo_negocio).strip().upper()
-    nom = str(nombre_empleado).strip()
-
-    if not cod or not nom:
+    if not str(codigo_negocio or "").strip() or not str(nombre_empleado or "").strip():
         return None
-    cod_q = _sanitizar_param_postgrest(cod)
-    nom_q = _sanitizar_param_postgrest(nom)
 
-    # 1. Intentar en Supabase (case-insensitive con ilike para evitar fallos por mayúsculas/minúsculas)
-    try:
-        r = requests.get(
-            f"{SUPABASE_URL}/rest/v1/empleados?codigo_negocio=ilike.{cod_q}&nombre=ilike.{nom_q}&select=activo",
-            headers=_HEADERS_SUPABASE,
-            timeout=2.5,
-        )
-        if r.status_code == 200:
-            data = r.json()
-            if data and len(data) > 0:
-                return bool(data[0].get("activo", True))
-    except Exception:
-        pass
-
-    # 2. Fallback a servidor PC
-    tunel_url = _obtener_base_url_tunel()
-    if tunel_url:
+    r = _request_backend_jwt("GET", "/api/v1/equipo/mi-estado", timeout=3.0)
+    if r is None:
+        return None
+    if r.status_code == 200:
         try:
-            r = requests.get(
-                f"{tunel_url}/api/empleado/verificar/{cod_q}/{nom_q}",
-                timeout=2.5,
-            )
-            if r.status_code == 200:
-                res = r.json()
-                if res.get("exito") and res.get("existe"):
-                    return bool(res.get("activo"))
+            res = r.json()
+            if isinstance(res, dict) and res.get("exito"):
+                if not res.get("existe", True):
+                    return False
+                return bool(res.get("activo", False))
+        except Exception:
+            return None
+    if r.status_code in (401, 403):
+        return False
+    return None
+
+
+def cambiar_pin_empleado_cloud(pin_actual: str, nuevo_pin: str) -> dict[str, Any]:
+    """Actualiza el PIN del operador autenticado en el servidor y rota su par de tokens JWT."""
+    r = _request_backend_jwt(
+        "POST",
+        "/api/v1/equipo/mi-pin",
+        json_body={"pin_actual": str(pin_actual).strip(), "nuevo_pin": str(nuevo_pin).strip()},
+    )
+    if r is None:
+        return {"ok": False, "status_code": 0, "error": "Sin conexión con el servidor."}
+    try:
+        data = r.json()
+    except Exception:
+        data = {}
+    if r.status_code == 200 and isinstance(data, dict) and data.get("exito"):
+        try:
+            from src.core.session import SessionManager
+
+            if data.get("access_token"):
+                SessionManager.actualizar_tokens(
+                    access_token=str(data.get("access_token") or ""),
+                    refresh_token=str(data.get("refresh_token") or ""),
+                )
         except Exception:
             pass
-
-    return None
+        return {"ok": True, "status_code": 200, "data": data}
+    err = data.get("detail") if isinstance(data, dict) else None
+    if isinstance(err, dict):
+        err = err.get("error") or err.get("detail")
+    return {"ok": False, "status_code": r.status_code, "error": str(err or f"Error HTTP {r.status_code}")}
 
 
 # ==========================================
@@ -350,7 +272,7 @@ def verificar_estado_empleado_cloud(codigo_negocio: str, nombre_empleado: str) -
 # ==========================================
 
 def sincronizar_transaccion_cloud(trans_data: dict[str, Any]) -> bool:
-    """Sincroniza una transacción o comprobante registrado a la nube para que el Dueño lo vea en su teléfono."""
+    """Sincroniza una transacción o comprobante con el servidor FastAPI autenticado."""
     cod = str(trans_data.get("codigo_negocio", "")).strip().upper()
     ref = str(trans_data.get("referencia", "")).strip()
     banco = str(trans_data.get("banco", "Banco de Venezuela")).strip()
@@ -358,7 +280,7 @@ def sincronizar_transaccion_cloud(trans_data: dict[str, Any]) -> bool:
     if not cod or not ref:
         return False
 
-    payload_base = {
+    payload = {
         "codigo_negocio": cod,
         "fecha": str(trans_data.get("fecha", "")),
         "referencia": ref,
@@ -375,84 +297,33 @@ def sincronizar_transaccion_cloud(trans_data: dict[str, Any]) -> bool:
         "creado_por_nombre": str(trans_data.get("creado_por_nombre", "")),
         "creado_por_rol": str(trans_data.get("creado_por_rol", "EMPLEADO")),
     }
-    payload_ext = dict(payload_base)
     if trans_data.get("wallet_id"):
-        payload_ext["wallet_id"] = str(trans_data.get("wallet_id"))
+        payload["wallet_id"] = str(trans_data.get("wallet_id"))
     if trans_data.get("tipo_cobro"):
-        payload_ext["tipo_cobro"] = str(trans_data.get("tipo_cobro"))
+        payload["tipo_cobro"] = str(trans_data.get("tipo_cobro"))
 
-    # 1. Intentar en Supabase (con fallback si el esquema remoto no tiene wallet_id/tipo_cobro)
-    try:
-        r = requests.post(
-            f"{SUPABASE_URL}/rest/v1/transacciones",
-            headers=_HEADERS_SUPABASE,
-            json=payload_ext,
-            timeout=_TIMEOUT_SYNC,
-        )
-        if r.status_code in (200, 201, 204):
-            return True
-        if r.status_code == 400 and payload_ext != payload_base:
-            r2 = requests.post(
-                f"{SUPABASE_URL}/rest/v1/transacciones",
-                headers=_HEADERS_SUPABASE,
-                json=payload_base,
-                timeout=_TIMEOUT_SYNC,
-            )
-            if r2.status_code in (200, 201, 204):
-                return True
-    except Exception:
-        pass
-
-    # 2. Fallback a servidor PC
-    tunel_url = _obtener_base_url_tunel()
-    if tunel_url:
-        try:
-            r = requests.post(
-                f"{tunel_url}/api/transaccion/sincronizar",
-                json=payload_ext,
-                timeout=_TIMEOUT_SYNC,
-            )
-            if r.status_code in (200, 201):
-                return True
-        except Exception:
-            pass
-
-    return False
+    r = _request_backend_jwt("POST", "/api/transaccion/sincronizar", json_body=payload)
+    return bool(r is not None and r.status_code in (200, 201))
 
 
 def obtener_transacciones_cloud(codigo_negocio: str, limite: int = 300) -> list[dict[str, Any]]:
-    """Descarga las transacciones registradas en la nube para el negocio (operadores + dueño)."""
+    """Descarga las transacciones sincronizadas del negocio desde el servidor FastAPI."""
     cod = str(codigo_negocio).strip().upper()
     if not cod:
         return []
-    cod_q = _sanitizar_param_postgrest(cod)
+    cod_q = _sanitizar_param_url(cod)
     lim_seguro = max(1, min(1000, int(limite)))
 
-    # 1. Intentar en Supabase
-    try:
-        r = requests.get(
-            f"{SUPABASE_URL}/rest/v1/transacciones?codigo_negocio=ilike.{cod_q}&order=id.desc&limit={lim_seguro}",
-            headers=_HEADERS_SUPABASE,
-            timeout=5.0,
-        )
-        if r.status_code == 200:
-            return r.json() or []
-    except Exception:
-        pass
-
-    # 2. Fallback a servidor PC
-    tunel_url = _obtener_base_url_tunel()
-    if tunel_url:
+    r = _request_backend_jwt(
+        "GET",
+        f"/api/transacciones/listar/{cod_q}?limit={lim_seguro}",
+        timeout=6.0,
+    )
+    if r is not None and r.status_code == 200:
         try:
-            r = requests.get(
-                f"{tunel_url}/api/transacciones/listar/{cod_q}?limit={lim_seguro}",
-                timeout=5.0,
-            )
-            if r.status_code == 200:
-                res = r.json()
-                if res.get("exito"):
-                    return res.get("transacciones", [])
+            res = r.json()
+            if isinstance(res, dict) and res.get("exito"):
+                return list(res.get("transacciones") or [])
         except Exception:
             pass
-
     return []

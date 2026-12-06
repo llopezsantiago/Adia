@@ -13,12 +13,15 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime
 from decimal import Decimal, ROUND_HALF_UP
+import time
 from typing import Any
 import flet as ft
 
 from src.api import facturacion_client as api_fact
 from src.components.segmented_tabs import CyberSegmentedTabs
 from src.core.session import SessionManager
+from src.services import fiscal_service
+from src.views.tfhka_digital_component import crear_modales_tfhka
 from src.database.database import obtener_negocio_por_id
 from src.theme.colors import (
     COLOR_ACCENT,
@@ -67,6 +70,52 @@ _MARCA_IVA_LINEA = {
     "REDUCIDA": "(R 8%)",
     "ADICIONAL": "(A 31%)",
 }
+
+# Caché ligero por sesión/negocio para evitar recargas redundantes y ahorrar cómputo en BD
+_TTL_CONFIG_SEG = 300.0  # 5 minutos para config fiscal / TFHKA
+_TTL_LISTAS_SEG = 30.0   # 30 segundos para listados al alternar pestañas
+_CACHE_FACTURACION: dict[str, Any] = {
+    "codigo_negocio": "",
+    "negocio_asegurado": False,
+    "config_fiscal": None,
+    "config_fiscal_ts": 0.0,
+    "config_tfhka": None,
+    "config_tfhka_ts": 0.0,
+    "docs_feed": None,
+    "docs_tfhka": None,
+    "docs_ts": 0.0,
+    "ne_pendientes": None,
+    "ne_ts": 0.0,
+    "clientes": None,
+    "clientes_ts": 0.0,
+}
+
+
+def invalidar_cache_facturacion(*, solo_datos: bool = False, solo_config: bool = False) -> None:
+    """Invalida la caché de facturación tras mutaciones (emitir, cobrar, editar) o cierre de sesión."""
+    if not solo_config:
+        _CACHE_FACTURACION["docs_feed"] = None
+        _CACHE_FACTURACION["docs_tfhka"] = None
+        _CACHE_FACTURACION["docs_ts"] = 0.0
+        _CACHE_FACTURACION["ne_pendientes"] = None
+        _CACHE_FACTURACION["ne_ts"] = 0.0
+        _CACHE_FACTURACION["clientes"] = None
+        _CACHE_FACTURACION["clientes_ts"] = 0.0
+    if not solo_datos:
+        _CACHE_FACTURACION["config_fiscal"] = None
+        _CACHE_FACTURACION["config_fiscal_ts"] = 0.0
+        _CACHE_FACTURACION["config_tfhka"] = None
+        _CACHE_FACTURACION["config_tfhka_ts"] = 0.0
+        if not solo_config:
+            _CACHE_FACTURACION["codigo_negocio"] = ""
+            _CACHE_FACTURACION["negocio_asegurado"] = False
+
+
+def _asegurar_clave_cache(codigo_negocio: str) -> None:
+    cod = str(codigo_negocio or "").strip().upper()
+    if _CACHE_FACTURACION["codigo_negocio"] != cod:
+        invalidar_cache_facturacion()
+        _CACHE_FACTURACION["codigo_negocio"] = cod
 
 
 def _badge(texto: str, color: str) -> ft.Container:
@@ -161,6 +210,7 @@ def calcular_preview_fiscal(
     monto_pagado_divisa_bs: Decimal = Decimal("0.00"),
     es_fiscal: bool = True,
     aplicar_igtf_auto: bool = False,
+    calcular_iva: bool = True,
 ) -> dict[str, Decimal]:
     """Calcula en vivo con Decimal exacto el desglose fiscal (Base, Exento, IVA, IGTF, Total)."""
     cfg = config_fiscal or {}
@@ -179,7 +229,11 @@ def calcular_preview_fiscal(
         cant = Decimal(str(it.get("cantidad") or "0"))
         prec_in = Decimal(str(it.get("precio_unitario") or "0"))
         tipo_iva = str(it.get("tipo_iva") or "GENERAL").upper()
-        alicuota = alicuotas.get(tipo_iva, alicuotas["GENERAL"])
+        alicuota = (
+            alicuotas.get(tipo_iva, alicuotas["GENERAL"])
+            if (es_fiscal or calcular_iva)
+            else Decimal("0.00")
+        )
 
         prec_bs = prec_in if moneda_base == "VES" else (prec_in * tasa)
         subtotal_neto = (cant * prec_bs).quantize(_Q2, rounding=ROUND_HALF_UP)
@@ -222,17 +276,19 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
     es_admin = SessionManager.es_admin()
     sesion = SessionManager.obtener_sesion() or {}
     negocio_id_local = sesion.get("negocio_id")
+    codigo_negocio_actual = str(sesion.get("codigo_negocio") or "").strip().upper()
+    _asegurar_clave_cache(codigo_negocio_actual)
 
     borde_campo = ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10))
 
     estado_ui: dict[str, Any] = {
         "subtab": 0,  # 0=Documentos, 1=NE->Factura, 2=Clientes
-        "clientes_cache": [],
+        "clientes_cache": list(_CACHE_FACTURACION["clientes"] or []),
         "docs_cache": [],
         "ne_seleccionadas": {},
         "ne_cliente_fijado": None,
-        "negocio_asegurado": False,
-        "config_fiscal": {},
+        "negocio_asegurado": bool(_CACHE_FACTURACION["negocio_asegurado"]) or bool(SessionManager.obtener_access_token()),
+        "config_fiscal": dict(_CACHE_FACTURACION["config_fiscal"] or {}),
         "ultimo_error_sync": "",
     }
 
@@ -257,10 +313,18 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
             pass
         return base
 
-    async def _asegurar_negocio_una_vez(notificar_error: bool = False):
+    async def _asegurar_negocio_una_vez(notificar_error: bool = False, cargar_config_v1: bool = False):
         if not negocio_id_local:
             return
-        if not estado_ui["negocio_asegurado"]:
+        _asegurar_clave_cache(SessionManager.obtener_codigo_negocio())
+        ahora = time.monotonic()
+
+        # Con sesión JWT activa el negocio ya existe y está autenticado en PostgreSQL:
+        # evitamos el round-trip redundante `POST /api/v1/negocios/asegurar` en cada carga.
+        if SessionManager.obtener_access_token():
+            estado_ui["negocio_asegurado"] = True
+            _CACHE_FACTURACION["negocio_asegurado"] = True
+        elif not estado_ui["negocio_asegurado"]:
             try:
                 neg = await asyncio.to_thread(obtener_negocio_por_id, negocio_id_local)
                 if neg and neg.get("nombre_comercio") and neg.get("rif"):
@@ -273,6 +337,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                     )
                     if res.get("ok"):
                         estado_ui["negocio_asegurado"] = True
+                        _CACHE_FACTURACION["negocio_asegurado"] = True
                         estado_ui["ultimo_error_sync"] = ""
                     else:
                         estado_ui["ultimo_error_sync"] = str(res.get("error") or "No se pudo sincronizar el comercio")
@@ -291,13 +356,19 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                         es_exito=False,
                     )
 
-        if estado_ui["negocio_asegurado"] and not estado_ui["config_fiscal"]:
-            try:
-                res_cfg = await asyncio.to_thread(api_fact.obtener_config_fiscal)
-                if res_cfg.get("ok") and isinstance(res_cfg.get("data"), dict):
-                    estado_ui["config_fiscal"] = res_cfg["data"]
-            except Exception:
-                pass
+        if cargar_config_v1 and estado_ui["negocio_asegurado"]:
+            cfg_cache = _CACHE_FACTURACION["config_fiscal"]
+            if cfg_cache and (ahora - _CACHE_FACTURACION["config_fiscal_ts"] < _TTL_CONFIG_SEG):
+                estado_ui["config_fiscal"] = dict(cfg_cache)
+            elif not estado_ui["config_fiscal"]:
+                try:
+                    res_cfg = await asyncio.to_thread(api_fact.obtener_config_fiscal)
+                    if res_cfg.get("ok") and isinstance(res_cfg.get("data"), dict):
+                        estado_ui["config_fiscal"] = res_cfg["data"]
+                        _CACHE_FACTURACION["config_fiscal"] = dict(res_cfg["data"])
+                        _CACHE_FACTURACION["config_fiscal_ts"] = time.monotonic()
+                except Exception:
+                    pass
 
     # =========================================================================
     # MODAL: REGISTRAR / EDITAR CLIENTE (OBSIDIAN GLASS DOCK)
@@ -349,6 +420,17 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
             text_size=13,
             prefix_icon=ft.Icons.PHONE_OUTLINED,
             keyboard_type=ft.KeyboardType.PHONE,
+            content_padding=padding_campo,
+        )
+        txt_email = ft.TextField(
+            label="Correo electrónico",
+            hint_text="Facturación digital · ej. cliente@correo.com",
+            value=cliente_edit.get("email", "") if es_edicion else "",
+            border=borde_campo,
+            bgcolor=COLOR_SURFACE_HIGH,
+            text_size=13,
+            prefix_icon=ft.Icons.EMAIL_OUTLINED,
+            keyboard_type=ft.KeyboardType.EMAIL,
             content_padding=padding_campo,
         )
 
@@ -470,6 +552,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                         padding=ft.Padding.only(top=4),
                         content=txt_tel,
                     ),
+                    txt_email,
                 ],
             ),
         )
@@ -503,6 +586,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                             "razon_social": txt_razon.value.strip(),
                             "direccion_fiscal": txt_dir.value.strip(),
                             "telefono": (txt_tel.value or "").strip(),
+                            "email": (txt_email.value or "").strip().lower(),
                             "tipo_contribuyente": tipo_contrib_sel["val"] or "ORDINARIO",
                         },
                     )
@@ -514,10 +598,12 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                             "razon_social": txt_razon.value.strip(),
                             "direccion_fiscal": txt_dir.value.strip(),
                             "telefono": (txt_tel.value or "").strip(),
+                            "email": (txt_email.value or "").strip().lower(),
                             "tipo_contribuyente": tipo_contrib_sel["val"] or "ORDINARIO",
                         },
                     )
                 if res.get("ok"):
+                    invalidar_cache_facturacion(solo_datos=True)
                     cerrar_dialogo(page, dlg)
                     mostrar_snackbar(
                         page,
@@ -620,372 +706,15 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
             )
 
     # =========================================================================
-    # MODAL: EMITIR NOTA DE CRÉDITO (SOLO ADMIN — OBSIDIAN GLASS DOCK)
+    # MODALES REALES DE IMPRENTA DIGITAL TFHKA (EMISIÓN, DETALLE, NC, PAGOS)
     # =========================================================================
-    def abrir_modal_nota_credito(doc: dict, on_emitida=None):
-        ikey_nc = {"val": api_fact.generar_idempotency_key()}
-        padding_campo = ft.Padding.symmetric(horizontal=12, vertical=10)
-
-        txt_motivo = ft.TextField(
-            label="Motivo fiscal",
-            hint_text="Ej. Devolución total / Error en facturación",
-            border=borde_campo,
-            bgcolor=COLOR_SURFACE_HIGH,
-            text_size=13,
-            prefix_icon=ft.Icons.DESCRIPTION_OUTLINED,
-            multiline=True,
-            min_lines=2,
-            max_lines=3,
-            content_padding=padding_campo,
-        )
-
-        card_resumen_nc = ft.Container(
-            bgcolor=ft.Colors.with_opacity(0.08, COLOR_EXPENSE),
-            border=ft.Border.all(1, ft.Colors.with_opacity(0.35, COLOR_EXPENSE)),
-            border_radius=ft.BorderRadius.all(14),
-            padding=ft.Padding.all(12),
-            content=ft.Column(
-                spacing=4,
-                controls=[
-                    ft.Row(
-                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                        spacing=8,
-                        controls=[
-                            ft.Text(
-                                str(doc.get("numero_documento") or "FACTURA"),
-                                size=11,
-                                weight=ft.FontWeight.BOLD,
-                                color=COLOR_TEXT_PRIMARY,
-                                expand=True,
-                                overflow=ft.TextOverflow.ELLIPSIS,
-                            ),
-                            ft.Text(
-                                f"Bs. {_fmt_num(doc.get('total_bs'))}",
-                                size=11,
-                                weight=ft.FontWeight.BOLD,
-                                color=COLOR_EXPENSE,
-                                no_wrap=True,
-                            ),
-                        ],
-                    ),
-                    ft.Text(
-                        "Las facturas emitidas son inmutables. Esta Nota de Crédito anula fiscalmente el 100% del documento.",
-                        size=10,
-                        color=COLOR_TEXT_MUTED,
-                    ),
-                ],
-            ),
-        )
-
-        card_motivo_nc = ft.Container(
-            gradient=gradiente_glass(),
-            bgcolor=COLOR_SURFACE,
-            padding=ft.Padding.all(12),
-            border_radius=ft.BorderRadius.all(16),
-            border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
-            content=ft.Column(
-                spacing=8,
-                controls=[
-                    ft.Text("JUSTIFICACIÓN FISCAL", size=10, weight=ft.FontWeight.W_700, color=COLOR_TEXT_MUTED),
-                    txt_motivo,
-                ],
-            ),
-        )
-
-        btn_emitir_nc = ft.FilledButton(
-            content=ft.Text("Emitir NC"),
-            style=ft.ButtonStyle(
-                bgcolor=COLOR_EXPENSE,
-                color=ft.Colors.WHITE,
-                shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(12)),
-            ),
-        )
-
-        async def confirmar_nc(_ev):
-            motivo = (txt_motivo.value or "").strip()
-            if len(motivo) < 4:
-                mostrar_snackbar(page, "Indica un motivo de al menos 4 caracteres.", es_exito=False)
-                return
-            btn_emitir_nc.disabled = True
-            btn_emitir_nc.content = ft.Text("Emitiendo...")
-            _safe_update(btn_emitir_nc)
-            try:
-                res = await asyncio.to_thread(
-                    api_fact.emitir_nota_ajuste,
-                    tipo_documento="NOTA_CREDITO",
-                    documento_origen_id=str(doc["id"]),
-                    motivo_ajuste=motivo,
-                    idempotency_key=ikey_nc["val"],
-                )
-                if res.get("ok"):
-                    nc = res["data"]
-                    cerrar_dialogo(page, dlg_nc)
-                    mostrar_snackbar(
-                        page,
-                        f"✅ Nota de Crédito {nc.get('numero_documento')} emitida (Control: {nc.get('numero_control') or 'Contingencia'}).",
-                        es_exito=True,
-                    )
-                    if on_emitida:
-                        on_emitida()
-                else:
-                    mostrar_snackbar(page, f"⚠️ {res.get('error', 'Error emitiendo NC')}", es_exito=False)
-            finally:
-                btn_emitir_nc.disabled = False
-                btn_emitir_nc.content = ft.Text("Emitir NC")
-                _safe_update(btn_emitir_nc)
-
-        btn_emitir_nc.on_click = confirmar_nc
-
-        dlg_nc = ft.AlertDialog(
-            bgcolor=COLOR_BG,
-            shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(22)),
-            title_padding=ft.Padding.only(left=18, right=18, top=16, bottom=6),
-            content_padding=ft.Padding.only(left=16, right=12, top=4, bottom=8),
-            actions_padding=ft.Padding.only(left=16, right=16, bottom=14, top=4),
-            title=ft.Row(
-                spacing=10,
-                vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                controls=[
-                    ft.Container(
-                        width=34,
-                        height=34,
-                        border_radius=ft.BorderRadius.all(10),
-                        bgcolor=ft.Colors.with_opacity(0.14, COLOR_EXPENSE),
-                        border=ft.Border.all(1, ft.Colors.with_opacity(0.45, COLOR_EXPENSE)),
-                        alignment=ft.Alignment(0, 0),
-                        content=ft.Icon(ft.Icons.ASSIGNMENT_RETURN_OUTLINED, color=COLOR_EXPENSE, size=18),
-                    ),
-                    ft.Column(
-                        spacing=1,
-                        controls=[
-                            ft.Text("Emitir Nota de Crédito", size=15, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
-                            ft.Text("Anulación fiscal 100% · SENIAT", size=10, color=COLOR_TEXT_MUTED),
-                        ],
-                    ),
-                ],
-            ),
-            content=ft.Container(
-                width=330,
-                height=_altura_modal(255),
-                padding=ft.Padding.only(top=6, right=6),
-                content=ft.Column(
-                    spacing=12,
-                    scroll=ft.ScrollMode.AUTO,
-                    controls=[card_resumen_nc, card_motivo_nc],
-                ),
-            ),
-            actions_overflow_button_spacing=8,
-            actions=[
-                ft.TextButton("Cancelar", on_click=lambda _: cerrar_dialogo(page, dlg_nc)),
-                btn_emitir_nc,
-            ],
-        )
-        abrir_dialogo(page, dlg_nc)
-
-    # =========================================================================
-    # MODAL: EMITIR NOTA DE DÉBITO (SOLO ADMIN — OBSIDIAN GLASS DOCK)
-    # =========================================================================
-    def abrir_modal_nota_debito(doc: dict, on_emitida=None):
-        ikey_nd = {"val": api_fact.generar_idempotency_key()}
-        moneda_orig = str(doc.get("moneda_base") or "USD").upper()
-        padding_campo = ft.Padding.symmetric(horizontal=12, vertical=10)
-
-        txt_desc_nd = ft.TextField(
-            label="Concepto del cargo",
-            hint_text="Ej. Diferencial cambiario / Intereses / Flete",
-            border=borde_campo,
-            bgcolor=COLOR_SURFACE_HIGH,
-            text_size=13,
-            prefix_icon=ft.Icons.EDIT_NOTE_ROUNDED,
-            content_padding=padding_campo,
-        )
-        txt_monto_nd = vincular_mascara_moneda(
-            ft.TextField(
-                label=f"Monto sin IVA ({moneda_orig})",
-                border=borde_campo,
-                bgcolor=COLOR_SURFACE_HIGH,
-                text_size=13,
-                prefix=ft.Text(
-                    "Bs. " if moneda_orig == "VES" else "$ ",
-                    size=13,
-                    weight=ft.FontWeight.W_600,
-                    color=COLOR_TEXT_MUTED,
-                ),
-                content_padding=padding_campo,
-            ),
-            valor_inicial=0,
-        )
-
-        cfg_f = estado_ui["config_fiscal"] or {}
-        seg_iva_nd = CyberSegmentedTabs(
-            items=[
-                ("GENERAL", f"{_fmt_cant(cfg_f.get('alicuota_iva_general') or '16')}%", None),
-                ("EXENTO", "0%", None),
-                ("REDUCIDA", f"{_fmt_cant(cfg_f.get('alicuota_iva_reducida') or '8')}%", None),
-                ("ADICIONAL", f"{_fmt_cant(cfg_f.get('alicuota_iva_adicional') or '31')}%", None),
-            ],
-            initial_value="GENERAL",
-        )
-
-        txt_motivo_nd = ft.TextField(
-            label="Motivo fiscal",
-            hint_text="Ej. Ajuste por diferencial o cargo acordado",
-            border=borde_campo,
-            bgcolor=COLOR_SURFACE_HIGH,
-            text_size=13,
-            prefix_icon=ft.Icons.DESCRIPTION_OUTLINED,
-            multiline=True,
-            min_lines=2,
-            max_lines=3,
-            content_padding=padding_campo,
-        )
-
-        card_cargo_nd = ft.Container(
-            gradient=gradiente_glass(),
-            bgcolor=COLOR_SURFACE,
-            padding=ft.Padding.all(12),
-            border_radius=ft.BorderRadius.all(16),
-            border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
-            content=ft.Column(
-                spacing=10,
-                controls=[
-                    ft.Text("DETALLE DEL CARGO ADICIONAL", size=10, weight=ft.FontWeight.W_700, color=COLOR_TEXT_MUTED),
-                    txt_desc_nd,
-                    txt_monto_nd,
-                    ft.Column(
-                        spacing=4,
-                        controls=[
-                            ft.Text("Alícuota IVA", size=10, color=COLOR_TEXT_MUTED),
-                            seg_iva_nd,
-                        ],
-                    ),
-                ],
-            ),
-        )
-
-        card_motivo_nd = ft.Container(
-            gradient=gradiente_glass(),
-            bgcolor=COLOR_SURFACE,
-            padding=ft.Padding.all(12),
-            border_radius=ft.BorderRadius.all(16),
-            border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
-            content=ft.Column(
-                spacing=8,
-                controls=[
-                    ft.Text("JUSTIFICACIÓN FISCAL", size=10, weight=ft.FontWeight.W_700, color=COLOR_TEXT_MUTED),
-                    txt_motivo_nd,
-                ],
-            ),
-        )
-
-        btn_emitir_nd = ft.FilledButton(
-            content=ft.Text("Emitir ND"),
-            style=ft.ButtonStyle(
-                bgcolor=COLOR_WARN,
-                color=COLOR_ON_ACCENT,
-                shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(12)),
-            ),
-        )
-
-        async def confirmar_nd(_ev):
-            desc = (txt_desc_nd.value or "").strip()
-            motivo = (txt_motivo_nd.value or "").strip()
-            monto_dec = parsear_monto_ve(txt_monto_nd.value)
-            if not desc or monto_dec <= Decimal("0") or len(motivo) < 4:
-                mostrar_snackbar(
-                    page,
-                    "Completa concepto, monto mayor a 00,00 y motivo (mín. 4 caracteres).",
-                    es_exito=False,
-                )
-                return
-
-            btn_emitir_nd.disabled = True
-            btn_emitir_nd.content = ft.Text("Emitiendo...")
-            _safe_update(btn_emitir_nd)
-            try:
-                res = await asyncio.to_thread(
-                    api_fact.emitir_nota_ajuste,
-                    tipo_documento="NOTA_DEBITO",
-                    documento_origen_id=str(doc["id"]),
-                    motivo_ajuste=motivo,
-                    items=[
-                        {
-                            "descripcion": desc,
-                            "cantidad": "1.0000",
-                            "precio_unitario": f"{monto_dec:.2f}",
-                            "tipo_iva": seg_iva_nd.value or "GENERAL",
-                        }
-                    ],
-                    idempotency_key=ikey_nd["val"],
-                )
-                if res.get("ok"):
-                    nd = res["data"]
-                    cerrar_dialogo(page, dlg_nd)
-                    mostrar_snackbar(
-                        page,
-                        f"✅ Nota de Débito {nd.get('numero_documento')} emitida (Control: {nd.get('numero_control') or 'Contingencia'}).",
-                        es_exito=True,
-                    )
-                    if on_emitida:
-                        on_emitida()
-                else:
-                    mostrar_snackbar(page, f"⚠️ {res.get('error', 'Error emitiendo ND')}", es_exito=False)
-            finally:
-                btn_emitir_nd.disabled = False
-                btn_emitir_nd.content = ft.Text("Emitir ND")
-                _safe_update(btn_emitir_nd)
-
-        btn_emitir_nd.on_click = confirmar_nd
-
-        dlg_nd = ft.AlertDialog(
-            bgcolor=COLOR_BG,
-            shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(22)),
-            title_padding=ft.Padding.only(left=18, right=18, top=16, bottom=6),
-            content_padding=ft.Padding.only(left=16, right=12, top=4, bottom=8),
-            actions_padding=ft.Padding.only(left=16, right=16, bottom=14, top=4),
-            title=ft.Row(
-                spacing=10,
-                vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                controls=[
-                    ft.Container(
-                        width=34,
-                        height=34,
-                        border_radius=ft.BorderRadius.all(10),
-                        bgcolor=ft.Colors.with_opacity(0.14, COLOR_WARN),
-                        border=ft.Border.all(1, ft.Colors.with_opacity(0.45, COLOR_WARN)),
-                        alignment=ft.Alignment(0, 0),
-                        content=ft.Icon(ft.Icons.POST_ADD_ROUNDED, color=COLOR_WARN, size=18),
-                    ),
-                    ft.Column(
-                        spacing=1,
-                        controls=[
-                            ft.Text("Emitir Nota de Débito", size=15, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
-                            ft.Text(
-                                f"Vinculada a {doc.get('numero_documento')} · {moneda_orig}",
-                                size=10,
-                                color=COLOR_TEXT_MUTED,
-                            ),
-                        ],
-                    ),
-                ],
-            ),
-            content=ft.Container(
-                width=330,
-                height=_altura_modal(415),
-                padding=ft.Padding.only(top=6, right=6),
-                content=ft.Column(
-                    spacing=12,
-                    scroll=ft.ScrollMode.AUTO,
-                    controls=[card_cargo_nd, card_motivo_nd],
-                ),
-            ),
-            actions_overflow_button_spacing=8,
-            actions=[
-                ft.TextButton("Cancelar", on_click=lambda _: cerrar_dialogo(page, dlg_nd)),
-                btn_emitir_nd,
-            ],
-        )
-        abrir_dialogo(page, dlg_nd)
+    modales_tfhka = crear_modales_tfhka(
+        page,
+        estado_ui=estado_ui,
+        asegurar_negocio_fn=_asegurar_negocio_una_vez,
+        abrir_modal_cliente_fn=abrir_modal_cliente,
+        ir_a_cobrar_fn=ir_a_cobrar_documento,
+    )
 
     # =========================================================================
     # MODAL: REVERSAR PAGO CONCILIADO (SOLO ADMIN — OBSIDIAN GLASS DOCK)
@@ -1078,8 +807,26 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
             try:
                 res = await asyncio.to_thread(api_fact.reversar_pago, str(pago["id"]), motivo)
                 if res.get("ok"):
+                    from src.services.treasury_service import reversar_cobro_en_caja_local
+                    ok_caja, det_caja = await asyncio.to_thread(
+                        reversar_cobro_en_caja_local,
+                        payment_id=str(pago["id"]),
+                        payment_method=str(pago.get("tipo_cobro") or "pago_movil"),
+                        currency=str(pago.get("moneda_pago") or "VES"),
+                        amount_bs=pago.get("monto_aplicado_bs") or 0,
+                        amount_currency=pago.get("monto_aplicado_divisa") or 0,
+                        reference=str(pago.get("referencia_pago") or ""),
+                        bank_or_channel=str(pago.get("banco_o_canal") or ""),
+                        reason=motivo,
+                    )
+                    invalidar_cache_facturacion(solo_datos=True)
                     cerrar_dialogo(page, dlg_rev)
-                    mostrar_snackbar(page, "✅ Pago reversado. Saldo del documento recalculado.", es_exito=True)
+                    msg_rev = (
+                        f"✅ Pago reversado · {det_caja}"
+                        if ok_caja
+                        else f"Pago reversado en documento. Aviso: {det_caja}"
+                    )
+                    mostrar_snackbar(page, msg_rev, es_exito=True)
                     if on_reversado:
                         on_reversado()
                 else:
@@ -1221,30 +968,61 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                     )
             _safe_update(lista_pagos_col)
 
-        async def _reintentar_cont(_ev):
-            res = await asyncio.to_thread(api_fact.reintentar_contingencia, str(doc["id"]))
-            if res.get("ok"):
-                d_new = res["data"]
-                cerrar_dialogo(page, dlg_det)
-                mostrar_snackbar(
-                    page,
-                    f"✅ Timbrado exitoso. N° Control: {d_new.get('numero_control')}",
-                    es_exito=True,
-                )
-                if on_refrescar:
-                    on_refrescar()
-            else:
-                mostrar_snackbar(page, f"⚠️ {res.get('error')}", es_exito=False)
-
         saldo_val = float(doc.get("saldo_pendiente_bs") or 0)
+        facturada_tfhka = bool(doc.get("facturada_tfhka"))
+        fac_tfhka_id = str(doc.get("factura_tfhka_id") or "").strip()
+        fac_tfhka_num = doc.get("factura_tfhka_numero")
+        fac_tfhka_ctrl = str(doc.get("factura_tfhka_control") or "").strip()
         btns_primarios: list[ft.Control] = []
-        btns_fiscales: list[ft.Control] = []
 
-        if (
-            saldo_val > 0
-            and tipo_doc != "NOTA_CREDITO"
-            and doc.get("estado_fiscal") in ("EMITIDO", "CONTINGENCIA")
-        ):
+        async def _abrir_factura_generada():
+            if not fac_tfhka_id:
+                return
+            fac_obj = next(
+                (x for x in (modales_tfhka["tfhka_state"].get("docs") or []) if str(x.get("id")) == fac_tfhka_id),
+                None,
+            )
+            if not fac_obj:
+                res_f = await asyncio.to_thread(fiscal_service.obtener_documento_tfhka, fac_tfhka_id)
+                if res_f.get("ok") and isinstance(res_f.get("data"), dict):
+                    fac_obj = res_f["data"]
+            if fac_obj:
+                modales_tfhka["abrir_detalle_tfhka"](fac_obj, on_refrescar=on_refrescar)
+            else:
+                mostrar_snackbar(page, "No se pudo cargar el detalle de la factura asociada.", es_exito=False)
+
+        if facturada_tfhka:
+            if fac_tfhka_id:
+                btns_primarios.append(
+                    ft.FilledButton(
+                        content=ft.Row(
+                            alignment=ft.MainAxisAlignment.CENTER,
+                            spacing=6,
+                            tight=True,
+                            controls=[
+                                ft.Icon(ft.Icons.RECEIPT_LONG_ROUNDED, size=16, color=COLOR_ON_ACCENT),
+                                ft.Text(
+                                    f"Ver / Abonar Factura #{fac_tfhka_num}" if fac_tfhka_num else "Ver / Abonar Factura",
+                                    size=12,
+                                    weight=ft.FontWeight.BOLD,
+                                    color=COLOR_ON_ACCENT,
+                                ),
+                            ],
+                        ),
+                        expand=True,
+                        height=40,
+                        style=ft.ButtonStyle(
+                            bgcolor=COLOR_ACCENT,
+                            color=COLOR_ON_ACCENT,
+                            shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(12)),
+                        ),
+                        on_click=lambda _: (
+                            cerrar_dialogo(page, dlg_det),
+                            page.run_task(_abrir_factura_generada),
+                        ),
+                    )
+                )
+        elif saldo_val > 0 and doc.get("estado_fiscal") in ("EMITIDO", "CONTINGENCIA"):
             btns_primarios.append(
                 ft.FilledButton(
                     content=ft.Row(
@@ -1269,61 +1047,10 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                     ),
                 )
             )
-        if es_admin and doc.get("estado_fiscal") == "CONTINGENCIA":
-            btns_primarios.append(
-                ft.FilledButton(
-                    content=ft.Text("Timbrar", size=13, weight=ft.FontWeight.BOLD, color=COLOR_ON_ACCENT),
-                    expand=True,
-                    height=40,
-                    style=ft.ButtonStyle(
-                        bgcolor=COLOR_WARN,
-                        color=COLOR_ON_ACCENT,
-                        shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(12)),
-                    ),
-                    on_click=_reintentar_cont,
-                )
-            )
-        if es_admin and tipo_doc == "FACTURA" and doc.get("estado_fiscal") == "EMITIDO":
-            btns_fiscales.append(
-                ft.OutlinedButton(
-                    content=ft.Text("Nota Débito", size=12, weight=ft.FontWeight.W_600, color=COLOR_WARN, no_wrap=True),
-                    expand=True,
-                    height=36,
-                    style=ft.ButtonStyle(
-                        color=COLOR_WARN,
-                        side=ft.BorderSide(1, ft.Colors.with_opacity(0.65, COLOR_WARN)),
-                        padding=ft.Padding.symmetric(horizontal=8),
-                        shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(12)),
-                    ),
-                    on_click=lambda _: (
-                        cerrar_dialogo(page, dlg_det),
-                        abrir_modal_nota_debito(doc, on_emitida=on_refrescar),
-                    ),
-                )
-            )
-            btns_fiscales.append(
-                ft.OutlinedButton(
-                    content=ft.Text("Nota Crédito", size=12, weight=ft.FontWeight.W_600, color=COLOR_EXPENSE, no_wrap=True),
-                    expand=True,
-                    height=36,
-                    style=ft.ButtonStyle(
-                        color=COLOR_EXPENSE,
-                        side=ft.BorderSide(1, ft.Colors.with_opacity(0.65, COLOR_EXPENSE)),
-                        padding=ft.Padding.symmetric(horizontal=8),
-                        shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(12)),
-                    ),
-                    on_click=lambda _: (
-                        cerrar_dialogo(page, dlg_det),
-                        abrir_modal_nota_credito(doc, on_emitida=on_refrescar),
-                    ),
-                )
-            )
 
         filas_footer: list[ft.Control] = []
         if btns_primarios:
             filas_footer.append(ft.Row(spacing=8, controls=btns_primarios))
-        if btns_fiscales:
-            filas_footer.append(ft.Row(spacing=8, controls=btns_fiscales))
         filas_footer.append(
             ft.Row(
                 alignment=ft.MainAxisAlignment.CENTER,
@@ -1494,6 +1221,38 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                     ],
                 ),
             )
+        elif facturada_tfhka:
+            ctrl_txt = f" · N° Control: {fac_tfhka_ctrl}" if fac_tfhka_ctrl else ""
+            pie_legal = ft.Container(
+                gradient=gradiente_holo(),
+                padding=ft.Padding.all(10),
+                border_radius=ft.BorderRadius.all(12),
+                border=ft.Border.all(1, ft.Colors.with_opacity(0.55, COLOR_ACCENT)),
+                content=ft.Row(
+                    spacing=8,
+                    vertical_alignment=ft.CrossAxisAlignment.START,
+                    controls=[
+                        ft.Icon(ft.Icons.RECEIPT_LONG_ROUNDED, size=18, color=COLOR_ACCENT),
+                        ft.Column(
+                            expand=True,
+                            spacing=2,
+                            controls=[
+                                ft.Text(
+                                    f"Nota de Entrega facturada → Factura TFHKA #{fac_tfhka_num or ''}{ctrl_txt}",
+                                    size=11,
+                                    weight=ft.FontWeight.BOLD,
+                                    color=COLOR_ACCENT,
+                                ),
+                                ft.Text(
+                                    "Los cobros o abonos pendientes deben aplicarse directamente sobre la Factura Fiscal generada.",
+                                    size=10,
+                                    color=COLOR_TEXT_PRIMARY,
+                                ),
+                            ],
+                        ),
+                    ],
+                ),
+            )
         else:
             pie_legal = ft.Container(
                 bgcolor=ft.Colors.with_opacity(0.10, COLOR_WARN),
@@ -1624,9 +1383,10 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
             page.run_task(_cargar_pagos)
 
     # =========================================================================
-    # MODAL: CREAR / EMITIR NUEVO DOCUMENTO (ESTILO OBSIDIAN GLASS DOCK)
+    # MODAL: CREAR / EMITIR NOTA DE ENTREGA OPERATIVA (OBSIDIAN GLASS DOCK)
     # =========================================================================
     def abrir_modal_nuevo_documento(on_emitido=None):
+        """Emite una Nota de Entrega operativa (sin crédito fiscal, convertible a Factura TFHKA en NE → Fac)."""
         tasa_usd, tasa_eur = obtener_tasas_bcv_cache()
         tasa_ini = tasa_usd if tasa_usd > 0 else 56.50
         ikey_doc = {"val": api_fact.generar_idempotency_key()}
@@ -1645,57 +1405,36 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
         if estado_ui["clientes_cache"]:
             dd_cliente.value = str(estado_ui["clientes_cache"][0]["id"])
 
-        # Controles de valores dinámicos del resumen fiscal (alineados izq/der a ancho completo)
         lbl_val_base = ft.Text("Bs. 0,00", size=11, weight=ft.FontWeight.W_600, color=COLOR_TEXT_PRIMARY)
         lbl_val_exento = ft.Text("Bs. 0,00", size=11, weight=ft.FontWeight.W_600, color=COLOR_TEXT_PRIMARY)
         lbl_val_iva = ft.Text("Bs. 0,00", size=11, weight=ft.FontWeight.W_600, color=COLOR_TEXT_PRIMARY)
-        aliq_igtf_ini = _fmt_cant(estado_ui["config_fiscal"].get("alicuota_igtf") or "3")
-        lbl_lbl_igtf = ft.Text(f"IGTF ({aliq_igtf_ini}% · Pago USD):", size=11, color=COLOR_WARN)
-        lbl_val_igtf = ft.Text("Bs. 0,00", size=11, weight=ft.FontWeight.BOLD, color=COLOR_WARN)
-        fila_prev_igtf = ft.Row(
-            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-            visible=True,  # USD + Factura es el estado inicial -> IGTF obligatorio junto al IVA
-            controls=[lbl_lbl_igtf, lbl_val_igtf],
-        )
         lbl_val_total_bs = ft.Text("Bs. 0,00", size=14, weight=ft.FontWeight.W_800, color=COLOR_ACCENT)
         lbl_val_total_usd = ft.Text("US$ 0,00", size=11, weight=ft.FontWeight.W_600, color=COLOR_TEXT_PRIMARY)
 
         items_agregados: list[dict[str, Any]] = []
         col_items = ft.Column(spacing=6)
 
-        def _es_spe_activo() -> bool:
-            return bool(estado_ui["config_fiscal"].get("es_sujeto_pasivo_especial"))
-
-        def _igtf_condicional_activo() -> bool:
-            es_fac = (seg_tipo_doc.value or "FACTURA") == "FACTURA"
-            es_usd = (seg_moneda.value or "USD") == "USD"
-            if not (es_fac and es_usd):
-                return False
-            # Si es empleado y la config fiscal ya cargó con SPE=False, el servidor no cobrará IGTF
-            if not es_admin and estado_ui["config_fiscal"] and not _es_spe_activo():
-                return False
-            return True
+        sw_iva_ne = ft.Switch(value=True, active_color=COLOR_ACCENT)
 
         def _actualizar_preview(_val=None):
             tasa_dec = parsear_monto_ve(txt_tasa.value)
             mon = seg_moneda.value or "USD"
-            es_fac = (seg_tipo_doc.value or "FACTURA") == "FACTURA"
-            igtf_on = _igtf_condicional_activo()
             prev = calcular_preview_fiscal(
                 items_agregados,
                 mon,
                 tasa_dec,
                 config_fiscal=estado_ui["config_fiscal"],
-                es_fiscal=es_fac,
-                aplicar_igtf_auto=igtf_on,
+                es_fiscal=False,
+                aplicar_igtf_auto=False,
+                calcular_iva=bool(sw_iva_ne.value),
             )
             lbl_val_base.value = f"Bs. {_fmt_num(prev['base_gravada_bs'])}"
             lbl_val_exento.value = f"Bs. {_fmt_num(prev['exento_bs'])}"
-            lbl_val_iva.value = f"Bs. {_fmt_num(prev['total_iva_bs'])}"
-            aliq_igtf = _fmt_cant(estado_ui["config_fiscal"].get("alicuota_igtf") or "3")
-            lbl_lbl_igtf.value = f"IGTF ({aliq_igtf}% · Pago USD):"
-            lbl_val_igtf.value = f"Bs. {_fmt_num(prev['monto_igtf_bs'])}"
-            fila_prev_igtf.visible = igtf_on
+            lbl_val_iva.value = (
+                f"Bs. {_fmt_num(prev['total_iva_bs'])}"
+                if sw_iva_ne.value
+                else "Bs. 0,00 (se aplica al facturar)"
+            )
             lbl_val_total_bs.value = f"Bs. {_fmt_num(prev['total_bs'])}"
             lbl_val_total_usd.value = f"US$ {_fmt_num(prev['total_divisa'])}"
 
@@ -1703,13 +1442,12 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                 lbl_val_base,
                 lbl_val_exento,
                 lbl_val_iva,
-                lbl_lbl_igtf,
-                lbl_val_igtf,
-                fila_prev_igtf,
                 lbl_val_total_bs,
                 lbl_val_total_usd,
             ):
                 _safe_update(c)
+
+        sw_iva_ne.on_change = _actualizar_preview
 
         txt_tasa = vincular_mascara_moneda(
             ft.TextField(
@@ -1722,58 +1460,33 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
             on_valor_cambiado=_actualizar_preview,
         )
 
-        lbl_aviso_igtf = ft.Text(
-            f"Incluye IGTF ({aliq_igtf_ini}%) por pago en USD",
-            size=11,
-            weight=ft.FontWeight.W_600,
-            color=COLOR_WARN,
-            expand=True,
-        )
-        banner_igtf_usd = ft.Container(
+        banner_ne_info = ft.Container(
             bgcolor=ft.Colors.with_opacity(0.08, COLOR_WARN),
             border=ft.Border.all(1, ft.Colors.with_opacity(0.32, COLOR_WARN)),
             border_radius=ft.BorderRadius.all(12),
             padding=ft.Padding.symmetric(horizontal=10, vertical=8),
-            visible=True,
             content=ft.Row(
                 spacing=8,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 controls=[
-                    ft.Icon(ft.Icons.INFO_OUTLINE_ROUNDED, color=COLOR_WARN, size=16),
-                    lbl_aviso_igtf,
+                    ft.Icon(ft.Icons.LOCAL_SHIPPING_ROUNDED, color=COLOR_WARN, size=16),
+                    ft.Text(
+                        "Documento operativo sin crédito fiscal. Puedes convertirlo a Factura Digital TFHKA en 'NE → Fac'.",
+                        size=10,
+                        color=COLOR_WARN,
+                        expand=True,
+                    ),
                 ],
             ),
         )
 
-        def _sincronizar_condicionales_moneda_y_tipo():
-            es_fac = (seg_tipo_doc.value or "FACTURA") == "FACTURA"
+        def _cambio_moneda(_v=None):
             mon = seg_moneda.value or "USD"
-            es_usd = mon == "USD"
-
-            # 1. Denominación dinámica en Precio sin IVA (USD / VES)
             txt_item_precio.label = f"Precio sin IVA ({mon})"
             lbl_items_titulo.value = f"ÍTEMS (PRECIO SIN IVA · {mon})"
-
-            # 2. IGTF condicional automático (sin interruptor): aplica al pagar en USD en Factura Fiscal
-            mostrar_igtf = es_fac and es_usd
-            banner_igtf_usd.visible = mostrar_igtf
-            aliq_igtf = _fmt_cant(estado_ui["config_fiscal"].get("alicuota_igtf") or "3")
-            if mostrar_igtf and not es_admin and estado_ui["config_fiscal"] and not _es_spe_activo():
-                lbl_aviso_igtf.value = "Pago en USD · IGTF pendiente de activar SPE por Admin"
-            else:
-                lbl_aviso_igtf.value = f"Incluye IGTF ({aliq_igtf}%) por pago en USD"
-
             _safe_update(txt_item_precio)
             _safe_update(lbl_items_titulo)
-            _safe_update(banner_igtf_usd)
-            _safe_update(lbl_aviso_igtf)
             _render_items()
-
-        def _cambio_tipo(_v=None):
-            _sincronizar_condicionales_moneda_y_tipo()
-
-        def _cambio_moneda(_v=None):
-            _sincronizar_condicionales_moneda_y_tipo()
 
         def _cambio_ref_tasa(_v=None):
             if seg_ref_tasa.value == "BCV_EUR" and tasa_eur > 0:
@@ -1783,15 +1496,6 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
             _safe_update(txt_tasa)
             _actualizar_preview()
 
-        # Selectores Obsidian Glass Dock (reemplazan dropdowns apilados)
-        seg_tipo_doc = CyberSegmentedTabs(
-            items=[
-                ("FACTURA", "Factura Fiscal", ft.Icons.RECEIPT_LONG_ROUNDED),
-                ("NOTA_ENTREGA", "Nota Entrega", ft.Icons.LOCAL_SHIPPING_ROUNDED),
-            ],
-            initial_value="FACTURA",
-            on_change=_cambio_tipo,
-        )
         seg_moneda = CyberSegmentedTabs(
             items=[
                 ("USD", "USD ($)", None),
@@ -1944,10 +1648,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
         )
 
         async def _cargar_clientes_si_vacio():
-            await _asegurar_negocio_una_vez()
-            aliq_igtf = _fmt_cant(estado_ui["config_fiscal"].get("alicuota_igtf") or "3")
-            lbl_aviso_igtf.value = f"Incluye IGTF ({aliq_igtf}%) por pago en USD"
-            _safe_update(lbl_aviso_igtf)
+            await _asegurar_negocio_una_vez(cargar_config_v1=True)
             _actualizar_preview()
             if estado_ui["clientes_cache"]:
                 return
@@ -1963,9 +1664,9 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                 _safe_update(dd_cliente)
 
         btn_emitir_doc = ft.FilledButton(
-            content=ft.Text("Emitir"),
+            content=ft.Text("Guardar NE"),
             style=ft.ButtonStyle(
-                bgcolor=COLOR_ACCENT,
+                bgcolor=COLOR_WARN,
                 color=COLOR_ON_ACCENT,
                 shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(12)),
             ),
@@ -1984,47 +1685,24 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                 return
 
             btn_emitir_doc.disabled = True
-            btn_emitir_doc.content = ft.Text("Emitiendo...")
+            btn_emitir_doc.content = ft.Text("Guardando...")
             _safe_update(btn_emitir_doc)
             try:
                 await _asegurar_negocio_una_vez(notificar_error=True)
                 fuente = seg_ref_tasa.value or "BCV_USD"
-                tipo_sel = seg_tipo_doc.value or "FACTURA"
                 mon_sel = seg_moneda.value or "USD"
-                es_fac = tipo_sel == "FACTURA"
-                igtf_on = _igtf_condicional_activo()
-
-                prev_emit = calcular_preview_fiscal(
-                    items_agregados,
-                    mon_sel,
-                    tasa_dec,
-                    config_fiscal=estado_ui["config_fiscal"],
-                    es_fiscal=es_fac,
-                    aplicar_igtf_auto=igtf_on,
-                )
-
-                # Si el usuario emite en USD con IGTF habilitado y el comercio aún no tiene SPE activo
-                # en el backend, lo habilitamos para que el cálculo legal del servidor coincida al centavo.
-                if igtf_on and not _es_spe_activo() and es_admin:
-                    res_spe = await asyncio.to_thread(
-                        api_fact.actualizar_config_fiscal,
-                        {"es_sujeto_pasivo_especial": True},
-                    )
-                    if res_spe.get("ok") and isinstance(res_spe.get("data"), dict):
-                        estado_ui["config_fiscal"] = res_spe["data"]
 
                 payload_doc: dict[str, Any] = {
-                    "tipo_documento": tipo_sel,
+                    "tipo_documento": "NOTA_ENTREGA",
                     "cliente_id": int(dd_cliente.value),
                     "moneda_base": mon_sel,
                     "tasa_cambio": f"{tasa_dec:.4f}",
                     "fuente_tasa": fuente,
                     "emitir_inmediatamente": True,
+                    "calcular_iva_en_ne": bool(sw_iva_ne.value),
                     "observaciones": (txt_obs.value or "").strip(),
                     "items": items_agregados,
                 }
-                if igtf_on and prev_emit["subtotal_con_iva_bs"] > Decimal("0"):
-                    payload_doc["monto_pagado_divisa_bs"] = f"{prev_emit['subtotal_con_iva_bs']:.2f}"
 
                 res = await asyncio.to_thread(
                     api_fact.crear_o_emitir_documento,
@@ -2036,21 +1714,20 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                     cerrar_dialogo(page, dlg_new)
                     mostrar_snackbar(
                         page,
-                        f"✅ {doc_out.get('numero_documento')} ({doc_out.get('estado_fiscal')}) · Total Bs. {_fmt_num(doc_out.get('total_bs'))}",
+                        f"✅ {doc_out.get('numero_documento')} emitida · Total Bs. {_fmt_num(doc_out.get('total_bs'))}",
                         es_exito=True,
                     )
                     if on_emitido:
                         on_emitido()
                 else:
-                    mostrar_snackbar(page, f"⚠️ {res.get('error', 'No se pudo emitir')}", es_exito=False)
+                    mostrar_snackbar(page, f"⚠️ {res.get('error', 'No se pudo emitir la Nota de Entrega')}", es_exito=False)
             finally:
                 btn_emitir_doc.disabled = False
-                btn_emitir_doc.content = ft.Text("Emitir")
+                btn_emitir_doc.content = ft.Text("Guardar NE")
                 _safe_update(btn_emitir_doc)
 
         btn_emitir_doc.on_click = _emitir_click
 
-        # Tarjeta Obsidian Glass: Moneda y Tasa BCV (+ aviso automático de IGTF en USD)
         card_moneda_tasa = ft.Container(
             gradient=gradiente_glass(),
             bgcolor=COLOR_SURFACE,
@@ -2063,7 +1740,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                     ft.Column(
                         spacing=6,
                         controls=[
-                            ft.Text("MONEDA DE PAGO", size=10, weight=ft.FontWeight.W_700, color=COLOR_TEXT_MUTED),
+                            ft.Text("MONEDA BASE", size=10, weight=ft.FontWeight.W_700, color=COLOR_TEXT_MUTED),
                             seg_moneda,
                         ],
                     ),
@@ -2078,12 +1755,10 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                         padding=ft.Padding.only(top=6),
                         content=txt_tasa,
                     ),
-                    banner_igtf_usd,
                 ],
             ),
         )
 
-        # Tarjeta Obsidian Glass: Ítems (Precio sin IVA · USD/VES)
         card_items_builder = ft.Container(
             gradient=gradiente_glass(),
             bgcolor=COLOR_SURFACE,
@@ -2124,7 +1799,34 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
             ),
         )
 
-        # Tarjeta Hero Resumen Fiscal a ancho completo
+        card_iva_ne = ft.Container(
+            gradient=gradiente_glass(),
+            bgcolor=COLOR_SURFACE,
+            padding=ft.Padding.symmetric(horizontal=12, vertical=10),
+            border_radius=ft.BorderRadius.all(14),
+            border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+            content=ft.Row(
+                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                spacing=8,
+                controls=[
+                    ft.Column(
+                        expand=True,
+                        spacing=2,
+                        controls=[
+                            ft.Text("Calcular IVA referencial en la NE", size=12, weight=ft.FontWeight.W_600, color=COLOR_TEXT_PRIMARY),
+                            ft.Text(
+                                "Apágalo para emitir NE neta sin IVA; la alícuota real de cada ítem se aplicará al facturar.",
+                                size=10,
+                                color=COLOR_TEXT_MUTED,
+                            ),
+                        ],
+                    ),
+                    sw_iva_ne,
+                ],
+            ),
+        )
+
         card_resumen_fiscal = ft.Container(
             gradient=gradiente_hero(),
             padding=ft.Padding.all(12),
@@ -2143,9 +1845,8 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                     ),
                     ft.Row(
                         alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                        controls=[ft.Text("Total IVA:", size=11, color=COLOR_TEXT_MUTED), lbl_val_iva],
+                        controls=[ft.Text("IVA Referencial:", size=11, color=COLOR_TEXT_MUTED), lbl_val_iva],
                     ),
-                    fila_prev_igtf,
                     ft.Divider(height=8, color=COLOR_BORDER_SUBTLE),
                     ft.Row(
                         alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
@@ -2161,11 +1862,15 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                             lbl_val_total_usd,
                         ],
                     ),
+                    ft.Text(
+                        "Documento operativo · El IGTF (3%) aplica solo al facturar en divisas (SPE).",
+                        size=9,
+                        color=COLOR_TEXT_MUTED,
+                    ),
                 ],
             ),
         )
 
-        # Observaciones plegables (mantiene el modal limpio y sin sobrecarga)
         panel_extra_doc = ft.Container(
             bgcolor=COLOR_SURFACE,
             border_radius=ft.BorderRadius.all(14),
@@ -2201,16 +1906,16 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                         width=34,
                         height=34,
                         border_radius=ft.BorderRadius.all(10),
-                        gradient=gradiente_holo(),
-                        border=ft.Border.all(1, ft.Colors.with_opacity(0.45, COLOR_ACCENT)),
+                        bgcolor=ft.Colors.with_opacity(0.14, COLOR_WARN),
+                        border=ft.Border.all(1, ft.Colors.with_opacity(0.45, COLOR_WARN)),
                         alignment=ft.Alignment(0, 0),
-                        content=ft.Icon(ft.Icons.RECEIPT_LONG_ROUNDED, color=COLOR_ACCENT, size=18),
+                        content=ft.Icon(ft.Icons.LOCAL_SHIPPING_ROUNDED, color=COLOR_WARN, size=18),
                     ),
                     ft.Column(
                         spacing=1,
                         controls=[
-                            ft.Text("Emitir Documento", size=15, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
-                            ft.Text("Facturación Digital SENIAT", size=10, color=COLOR_TEXT_MUTED),
+                            ft.Text("Nueva Nota de Entrega", size=15, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
+                            ft.Text("Despacho Operativo · Adia", size=10, color=COLOR_TEXT_MUTED),
                         ],
                     ),
                 ],
@@ -2223,9 +1928,10 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                     spacing=12,
                     scroll=ft.ScrollMode.AUTO,
                     controls=[
-                        seg_tipo_doc,
+                        banner_ne_info,
                         ft.Row([dd_cliente]),
                         card_moneda_tasa,
+                        card_iva_ne,
                         card_items_builder,
                         card_resumen_fiscal,
                         panel_extra_doc,
@@ -2243,7 +1949,121 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
             page.run_task(_cargar_clientes_si_vacio)
 
     # =========================================================================
-    # SUB-PESTAÑA 0: DOCUMENTOS (FACTURAS, NE, NC, ND)
+    # MODAL: ELEGIR TIPO DE NUEVO DOCUMENTO (FACTURA TFHKA vs NOTA DE ENTREGA)
+    # =========================================================================
+    def abrir_modal_elegir_nuevo_doc(on_emitido=None):
+        def _ir_tfhka(_e):
+            cerrar_dialogo(page, dlg_pick)
+            modales_tfhka["abrir_modal_emitir_tfhka"](on_emitido=on_emitido)
+
+        def _ir_ne(_e):
+            cerrar_dialogo(page, dlg_pick)
+            abrir_modal_nuevo_documento(on_emitido=on_emitido)
+
+        card_op_tfhka = ft.Container(
+            gradient=gradiente_hero(),
+            padding=ft.Padding.all(14),
+            border_radius=ft.BorderRadius.all(16),
+            border=ft.Border.all(1, ft.Colors.with_opacity(0.45, COLOR_ACCENT)),
+            ink=True,
+            on_click=_ir_tfhka,
+            content=ft.Row(
+                spacing=12,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[
+                    ft.Container(
+                        width=40,
+                        height=40,
+                        border_radius=ft.BorderRadius.all(12),
+                        bgcolor=ft.Colors.with_opacity(0.16, COLOR_ACCENT),
+                        border=ft.Border.all(1, ft.Colors.with_opacity(0.45, COLOR_ACCENT)),
+                        alignment=ft.Alignment(0, 0),
+                        content=ft.Icon(ft.Icons.CLOUD_DONE_ROUNDED, color=COLOR_ACCENT, size=20),
+                    ),
+                    ft.Column(
+                        expand=True,
+                        spacing=2,
+                        controls=[
+                            ft.Text("Factura Digital (TFHKA)", size=13, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
+                            ft.Text(
+                                "Emisión fiscal SENIAT con N° de Control, QR, PDF y XML.",
+                                size=10,
+                                color=COLOR_TEXT_MUTED,
+                            ),
+                        ],
+                    ),
+                    ft.Icon(ft.Icons.CHEVRON_RIGHT_ROUNDED, color=COLOR_ACCENT, size=20),
+                ],
+            ),
+        )
+
+        card_op_ne = ft.Container(
+            gradient=gradiente_glass(),
+            bgcolor=COLOR_SURFACE,
+            padding=ft.Padding.all(14),
+            border_radius=ft.BorderRadius.all(16),
+            border=ft.Border.all(1, ft.Colors.with_opacity(0.32, COLOR_WARN)),
+            ink=True,
+            on_click=_ir_ne,
+            content=ft.Row(
+                spacing=12,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[
+                    ft.Container(
+                        width=40,
+                        height=40,
+                        border_radius=ft.BorderRadius.all(12),
+                        bgcolor=ft.Colors.with_opacity(0.14, COLOR_WARN),
+                        border=ft.Border.all(1, ft.Colors.with_opacity(0.40, COLOR_WARN)),
+                        alignment=ft.Alignment(0, 0),
+                        content=ft.Icon(ft.Icons.LOCAL_SHIPPING_ROUNDED, color=COLOR_WARN, size=20),
+                    ),
+                    ft.Column(
+                        expand=True,
+                        spacing=2,
+                        controls=[
+                            ft.Text("Nota de Entrega (Operativa)", size=13, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
+                            ft.Text(
+                                "Despacho o preventa sin crédito fiscal. Convertible en NE → Fac.",
+                                size=10,
+                                color=COLOR_TEXT_MUTED,
+                            ),
+                        ],
+                    ),
+                    ft.Icon(ft.Icons.CHEVRON_RIGHT_ROUNDED, color=COLOR_WARN, size=20),
+                ],
+            ),
+        )
+
+        dlg_pick = ft.AlertDialog(
+            bgcolor=COLOR_BG,
+            shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(22)),
+            title_padding=ft.Padding.only(left=18, right=18, top=16, bottom=6),
+            content_padding=ft.Padding.only(left=16, right=16, top=6, bottom=8),
+            actions_padding=ft.Padding.only(left=16, right=16, bottom=12, top=2),
+            title=ft.Column(
+                spacing=2,
+                controls=[
+                    ft.Text("¿Qué deseas emitir?", size=15, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
+                    ft.Text("Facturación Digital TFHKA y despachos operativos", size=10, color=COLOR_TEXT_MUTED),
+                ],
+            ),
+            content=ft.Container(
+                width=330,
+                content=ft.Column(
+                    tight=True,
+                    spacing=10,
+                    controls=[card_op_tfhka, card_op_ne],
+                ),
+            ),
+            actions=[
+                ft.TextButton("Cancelar", on_click=lambda _: cerrar_dialogo(page, dlg_pick)),
+            ],
+        )
+        abrir_dialogo(page, dlg_pick)
+
+    # =========================================================================
+    # SUB-PESTAÑA 0: DOCUMENTOS UNIFICADOS (FACTURAS TFHKA + NOTAS DE ENTREGA)
     # =========================================================================
     def construir_subvista_documentos():
         dd_filtro_tipo = ft.Dropdown(
@@ -2254,10 +2074,10 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
             expand=True,
             options=[
                 ft.dropdown.Option("TODOS", "Todos"),
-                ft.dropdown.Option("FACTURA", "Facturas"),
+                ft.dropdown.Option("FACTURA", "Facturas TFHKA"),
                 ft.dropdown.Option("NOTA_ENTREGA", "Notas Entrega"),
                 ft.dropdown.Option("NOTA_CREDITO", "Notas Crédito"),
-                ft.dropdown.Option("NOTA_DEBITO", "Notas Débito"),
+                ft.dropdown.Option("DUDOSA", "Dudosas TFHKA"),
             ],
         )
         dd_filtro_cobro = ft.Dropdown(
@@ -2273,9 +2093,396 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                 ft.dropdown.Option("CONCILIADO", "Conciliado"),
             ],
         )
-        lista_docs = ft.Column(spacing=8)
+        lista_docs = ft.Column(spacing=10)
 
-        async def cargar_docs(_e=None):
+        _TFHKA_ESTADO_BADGE = {
+            "issued": ("EMITIDA", COLOR_INCOME),
+            "rejected": ("RECHAZADA", COLOR_EXPENSE),
+            "doubtful": ("DUDOSA", COLOR_WARN),
+            "sending": ("ENVIANDO", COLOR_ACCENT),
+            "draft": ("BORRADOR", COLOR_TEXT_MUTED),
+        }
+        _TFHKA_TIPO_LABEL = {
+            "01": "FACTURA DIGITAL",
+            "02": "NOTA DE CRÉDITO",
+            "03": "NOTA DE DÉBITO",
+            "04": "GUÍA DE DESPACHO",
+        }
+        _TFHKA_STATUS_ICON = {
+            "issued": ft.Icons.VERIFIED_ROUNDED,
+            "doubtful": ft.Icons.HOURGLASS_TOP_ROUNDED,
+            "rejected": ft.Icons.ERROR_OUTLINE_ROUNDED,
+            "sending": ft.Icons.CLOUD_SYNC_ROUNDED,
+        }
+
+        def _render_card_tfhka(d: dict[str, Any]) -> ft.Control:
+            st = str(d.get("status") or "draft").lower()
+            b_txt, b_col = _TFHKA_ESTADO_BADGE.get(st, (st.upper(), COLOR_TEXT_MUTED))
+            st_ico = _TFHKA_STATUS_ICON.get(st, ft.Icons.DESCRIPTION_OUTLINED)
+            dt_code = str(d.get("doc_type") or "01")
+            dt_lbl = _TFHKA_TIPO_LABEL.get(dt_code, "DOC TFHKA")
+            igtf_val = Decimal(str(d.get("igtf_total") or "0"))
+            pay_st = str(d.get("payment_status") or "PENDIENTE").upper()
+            bal_val = Decimal(str(d.get("balance_due_bs") if d.get("balance_due_bs") is not None else d.get("grand_total") or "0"))
+            mostrar_cobro = (st == "issued" and dt_code != "02")
+
+            badges_row: list[ft.Control] = [_badge(b_txt, b_col)]
+            if mostrar_cobro:
+                badges_row.append(_badge(pay_st, _color_estado_cobro(pay_st)))
+
+            extra_controls: list[ft.Control] = []
+            if mostrar_cobro:
+                extra_controls.append(
+                    ft.Row(
+                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        spacing=8,
+                        controls=[
+                            ft.Text(
+                                "Saldo pendiente:" if bal_val > Decimal("0") else "Saldo:",
+                                size=10,
+                                color=COLOR_TEXT_MUTED,
+                            ),
+                            ft.Text(
+                                f"Bs. {_fmt_num(bal_val)}",
+                                size=11,
+                                weight=ft.FontWeight.W_600,
+                                color=COLOR_WARN if bal_val > Decimal("0") else COLOR_INCOME,
+                            ),
+                        ],
+                    )
+                )
+            if st == "doubtful":
+                extra_controls.append(
+                    ft.Container(
+                        margin=ft.Margin.only(top=4),
+                        content=ft.FilledButton(
+                            content=ft.Row(
+                                alignment=ft.MainAxisAlignment.CENTER,
+                                spacing=6,
+                                controls=[
+                                    ft.Icon(ft.Icons.FACT_CHECK_ROUNDED, size=14, color=COLOR_ON_ACCENT),
+                                    ft.Text("Verificar estado en TFHKA", size=11, weight=ft.FontWeight.BOLD, color=COLOR_ON_ACCENT),
+                                ],
+                            ),
+                            height=34,
+                            style=ft.ButtonStyle(
+                                bgcolor=COLOR_WARN,
+                                color=COLOR_ON_ACCENT,
+                                shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(10)),
+                            ),
+                            on_click=lambda _ev, item=d: modales_tfhka["abrir_detalle_tfhka"](
+                                item, on_refrescar=lambda: (invalidar_cache_facturacion(solo_datos=True), page.run_task(cargar_docs, forzar=True))
+                            ),
+                        ),
+                    )
+                )
+
+            return ft.Container(
+                gradient=gradiente_glass(),
+                bgcolor=COLOR_SURFACE,
+                padding=ft.Padding.all(13),
+                border_radius=ft.BorderRadius.all(16),
+                border=ft.Border.all(
+                    1,
+                    COLOR_WARN if st == "doubtful" else ft.Colors.with_opacity(0.24, b_col),
+                ),
+                ink=True,
+                on_click=lambda _ev, item=d: modales_tfhka["abrir_detalle_tfhka"](
+                    item, on_refrescar=lambda: (invalidar_cache_facturacion(solo_datos=True), page.run_task(cargar_docs, forzar=True))
+                ),
+                content=ft.Column(
+                    spacing=6,
+                    controls=[
+                        ft.Row(
+                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            spacing=8,
+                            controls=[
+                                ft.Container(
+                                    width=30,
+                                    height=30,
+                                    border_radius=ft.BorderRadius.all(9),
+                                    bgcolor=ft.Colors.with_opacity(0.14, b_col),
+                                    alignment=ft.Alignment(0, 0),
+                                    content=ft.Icon(st_ico, size=16, color=b_col),
+                                ),
+                                ft.Column(
+                                    expand=True,
+                                    spacing=1,
+                                    controls=[
+                                        ft.Text(
+                                            f"{dt_lbl} #{d.get('internal_number')}",
+                                            size=12,
+                                            weight=ft.FontWeight.BOLD,
+                                            color=ft.Colors.WHITE,
+                                            max_lines=1,
+                                            overflow=ft.TextOverflow.ELLIPSIS,
+                                        ),
+                                        ft.Text(
+                                            f"Control TFHKA: {d.get('control_number') or 'Pendiente'}",
+                                            size=10,
+                                            color=COLOR_INCOME if d.get("control_number") else COLOR_TEXT_MUTED,
+                                            max_lines=1,
+                                            overflow=ft.TextOverflow.ELLIPSIS,
+                                        ),
+                                    ],
+                                ),
+                                ft.Column(
+                                    horizontal_alignment=ft.CrossAxisAlignment.END,
+                                    spacing=3,
+                                    controls=badges_row,
+                                ),
+                            ],
+                        ),
+                        ft.Text(
+                            f"{d.get('customer_name')} · {d.get('customer_rif')}",
+                            size=11,
+                            color=COLOR_TEXT_MUTED,
+                            max_lines=1,
+                            overflow=ft.TextOverflow.ELLIPSIS,
+                        ),
+                        ft.Divider(height=4, color=COLOR_BORDER_SUBTLE),
+                        ft.Row(
+                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            controls=[
+                                ft.Text(
+                                    f"Total: Bs. {_fmt_num(d.get('grand_total'))}",
+                                    size=12,
+                                    weight=ft.FontWeight.BOLD,
+                                    color=COLOR_ACCENT,
+                                ),
+                                ft.Row(
+                                    spacing=6,
+                                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                    controls=[
+                                        _badge(f"IGTF Bs. {_fmt_num(igtf_val)}", COLOR_WARN)
+                                        if igtf_val > Decimal("0")
+                                        else ft.Container(),
+                                        ft.Text(
+                                            _fmt_fecha_emision(d.get("issued_at") or d.get("created_at")),
+                                            size=10,
+                                            color=COLOR_TEXT_MUTED,
+                                        ),
+                                    ],
+                                ),
+                            ],
+                        ),
+                        *extra_controls,
+                    ],
+                ),
+            )
+
+        def _render_card_ne(d: dict[str, Any]) -> ft.Control:
+            mon_doc = str(d.get("moneda_base") or "USD").upper()
+            simb_doc = "€" if mon_doc == "EUR" else "$"
+            saldo_doc = float(d.get("saldo_pendiente_bs") or 0)
+            es_facturada = bool(d.get("facturada_tfhka"))
+            fac_num = d.get("factura_tfhka_numero")
+            fac_ctrl = str(d.get("factura_tfhka_control") or "").strip()
+            col_ne = COLOR_ACCENT if es_facturada else COLOR_WARN
+            subtitulo_ne = (
+                f"Facturada → TFHKA #{fac_num}" if (es_facturada and fac_num) else (
+                    "Facturada en TFHKA" if es_facturada else "Nota de Entrega · Operativa"
+                )
+            )
+            badge_estado_ne = (
+                _badge("FACTURADA", COLOR_ACCENT)
+                if es_facturada
+                else _badge(str(d.get("estado_cobro", "")), _color_estado_cobro(d.get("estado_cobro", "")))
+            )
+            fila_inferior_ne = (
+                ft.Row(
+                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    spacing=8,
+                    controls=[
+                        ft.Text(
+                            "Factura generada:",
+                            size=10,
+                            color=COLOR_TEXT_MUTED,
+                        ),
+                        ft.Text(
+                            f"FAC #{fac_num or ''} · Ctrl {fac_ctrl or 'OK'}",
+                            size=11,
+                            weight=ft.FontWeight.W_600,
+                            color=COLOR_ACCENT,
+                            max_lines=1,
+                            overflow=ft.TextOverflow.ELLIPSIS,
+                        ),
+                    ],
+                )
+                if es_facturada
+                else ft.Row(
+                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    spacing=8,
+                    controls=[
+                        ft.Text(
+                            "Saldo pendiente:" if saldo_doc > 0 else "Saldo:",
+                            size=10,
+                            color=COLOR_TEXT_MUTED,
+                        ),
+                        ft.Text(
+                            f"Bs. {_fmt_num(d.get('saldo_pendiente_bs'))}",
+                            size=11,
+                            weight=ft.FontWeight.W_600,
+                            color=COLOR_WARN if saldo_doc > 0 else COLOR_INCOME,
+                            max_lines=1,
+                            overflow=ft.TextOverflow.ELLIPSIS,
+                        ),
+                    ],
+                )
+            )
+            return ft.Container(
+                gradient=gradiente_glass(),
+                bgcolor=COLOR_SURFACE,
+                padding=ft.Padding.all(13),
+                border_radius=ft.BorderRadius.all(16),
+                border=ft.Border.all(
+                    1,
+                    ft.Colors.with_opacity(0.45, COLOR_ACCENT) if es_facturada else COLOR_BORDER_SUBTLE,
+                ),
+                ink=True,
+                on_click=lambda _e, doc_item=d: abrir_detalle_documento(
+                    doc_item, on_refrescar=lambda: (invalidar_cache_facturacion(solo_datos=True), page.run_task(cargar_docs, forzar=True))
+                ),
+                content=ft.Column(
+                    spacing=6,
+                    controls=[
+                        ft.Row(
+                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            spacing=8,
+                            controls=[
+                                ft.Container(
+                                    width=30,
+                                    height=30,
+                                    border_radius=ft.BorderRadius.all(9),
+                                    bgcolor=ft.Colors.with_opacity(0.14, col_ne),
+                                    alignment=ft.Alignment(0, 0),
+                                    content=ft.Icon(
+                                        ft.Icons.TASK_ALT_ROUNDED if es_facturada else ft.Icons.LOCAL_SHIPPING_ROUNDED,
+                                        size=16,
+                                        color=col_ne,
+                                    ),
+                                ),
+                                ft.Column(
+                                    expand=True,
+                                    spacing=1,
+                                    controls=[
+                                        ft.Text(
+                                            d.get("numero_documento") or "NOTA DE ENTREGA",
+                                            size=12,
+                                            weight=ft.FontWeight.BOLD,
+                                            color=ft.Colors.WHITE,
+                                            max_lines=1,
+                                            overflow=ft.TextOverflow.ELLIPSIS,
+                                        ),
+                                        ft.Text(
+                                            subtitulo_ne,
+                                            size=10,
+                                            color=col_ne,
+                                            max_lines=1,
+                                            overflow=ft.TextOverflow.ELLIPSIS,
+                                        ),
+                                    ],
+                                ),
+                                badge_estado_ne,
+                            ],
+                        ),
+                        ft.Text(
+                            f"{d.get('cliente_razon_social_snapshot', '')} · {d.get('cliente_rif_snapshot', '')}",
+                            size=11,
+                            color=COLOR_TEXT_MUTED,
+                            max_lines=1,
+                            overflow=ft.TextOverflow.ELLIPSIS,
+                        ),
+                        ft.Divider(height=4, color=COLOR_BORDER_SUBTLE),
+                        ft.Row(
+                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            spacing=8,
+                            controls=[
+                                ft.Text(
+                                    f"Total: Bs. {_fmt_num(d.get('total_bs'))}",
+                                    size=12,
+                                    weight=ft.FontWeight.BOLD,
+                                    color=COLOR_ACCENT,
+                                    expand=True,
+                                    max_lines=1,
+                                    overflow=ft.TextOverflow.ELLIPSIS,
+                                ),
+                                ft.Text(
+                                    f"{simb_doc}{_fmt_num(d.get('total_divisa'))}",
+                                    size=11,
+                                    weight=ft.FontWeight.W_600,
+                                    color=COLOR_TEXT_MUTED,
+                                ),
+                            ],
+                        ),
+                        fila_inferior_ne,
+                    ],
+                ),
+            )
+
+        def _renderizar_feed_docs(feed: list[tuple[str, str, dict[str, Any]]]):
+            lista_docs.controls.clear()
+            estado_ui["docs_cache"] = [item[2] for item in feed]
+            if not feed:
+                lista_docs.controls.append(
+                    ft.Container(
+                        bgcolor=COLOR_SURFACE,
+                        border_radius=ft.BorderRadius.all(14),
+                        border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+                        padding=ft.Padding.symmetric(vertical=28, horizontal=16),
+                        alignment=ft.Alignment(0, 0),
+                        content=ft.Column(
+                            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                            spacing=6,
+                            controls=[
+                                ft.Icon(ft.Icons.RECEIPT_LONG_OUTLINED, size=28, color=COLOR_TEXT_MUTED),
+                                ft.Text("No hay documentos para los filtros seleccionados.", size=12, color=COLOR_TEXT_MUTED),
+                            ],
+                        ),
+                    )
+                )
+            else:
+                for _ts, origen, item in feed:
+                    if origen == "tfhka":
+                        lista_docs.controls.append(_render_card_tfhka(item))
+                    else:
+                        lista_docs.controls.append(_render_card_ne(item))
+            _safe_update(lista_docs)
+
+        async def cargar_docs(_e=None, *, forzar: bool = False):
+            _asegurar_clave_cache(SessionManager.obtener_codigo_negocio())
+            tipo_q = dd_filtro_tipo.value or "TODOS"
+            cobro_q = None if dd_filtro_cobro.value == "TODOS" else dd_filtro_cobro.value
+            es_filtro_default = (tipo_q == "TODOS" and cobro_q is None)
+            ahora = time.monotonic()
+
+            # Aplicar config TFHKA cacheada en memoria (evita 1 consulta por visita)
+            cfg_tf_cache = _CACHE_FACTURACION["config_tfhka"]
+            cfg_tf_vigente = bool(
+                cfg_tf_cache is not None and (ahora - _CACHE_FACTURACION["config_tfhka_ts"] < _TTL_CONFIG_SEG)
+            )
+            if cfg_tf_vigente:
+                modales_tfhka["tfhka_state"]["config"] = dict(cfg_tf_cache)
+
+            # Si tenemos listado reciente en caché (<30s) y no se pidió refresco manual, render instantáneo (0 consultas BD)
+            if (
+                not forzar
+                and es_filtro_default
+                and _CACHE_FACTURACION["docs_feed"] is not None
+                and (ahora - _CACHE_FACTURACION["docs_ts"] < _TTL_LISTAS_SEG)
+            ):
+                if _CACHE_FACTURACION["docs_tfhka"] is not None:
+                    modales_tfhka["tfhka_state"]["docs"] = list(_CACHE_FACTURACION["docs_tfhka"])
+                _renderizar_feed_docs(list(_CACHE_FACTURACION["docs_feed"]))
+                return
+
             lista_docs.controls = [
                 ft.Container(
                     padding=ft.Padding.symmetric(vertical=24),
@@ -2286,16 +2493,83 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
             _safe_update(lista_docs)
             await _asegurar_negocio_una_vez()
 
-            tipo_q = None if dd_filtro_tipo.value == "TODOS" else dd_filtro_tipo.value
-            cobro_q = None if dd_filtro_cobro.value == "TODOS" else dd_filtro_cobro.value
-            res = await asyncio.to_thread(
-                api_fact.listar_documentos,
-                tipo_documento=tipo_q,
-                estado_cobro=cobro_q,
-                limit=40,
-            )
+            pedir_tfhka = tipo_q in ("TODOS", "FACTURA", "NOTA_CREDITO", "DUDOSA")
+            pedir_ne = tipo_q in ("TODOS", "NOTA_ENTREGA")
+            pedir_cfg_tfhka = (not cfg_tf_vigente) or forzar
+
+            res_tfhka: dict[str, Any] = {"ok": True, "data": []}
+            res_ne: dict[str, Any] = {"ok": True, "data": []}
+            res_cfg: dict[str, Any] | None = None
+
+            # Ejecutar TODAS las consultas necesarias en UNA sola ronda paralela
+            tareas: list[Any] = []
+            etiquetas: list[str] = []
+            if pedir_cfg_tfhka:
+                tareas.append(asyncio.to_thread(fiscal_service.obtener_config_tfhka))
+                etiquetas.append("cfg")
+            if pedir_tfhka:
+                st_q = "doubtful" if tipo_q == "DUDOSA" else None
+                dt_q = "01" if tipo_q == "FACTURA" else ("02" if tipo_q == "NOTA_CREDITO" else None)
+                pay_q = None if tipo_q in ("DUDOSA", "NOTA_CREDITO") else cobro_q
+                tareas.append(
+                    asyncio.to_thread(
+                        fiscal_service.listar_documentos_tfhka,
+                        status=st_q,
+                        doc_type=dt_q,
+                        payment_status=pay_q,
+                        limit=40,
+                    )
+                )
+                etiquetas.append("tfhka")
+            if pedir_ne:
+                tareas.append(
+                    asyncio.to_thread(
+                        api_fact.listar_documentos,
+                        tipo_documento="NOTA_ENTREGA",
+                        estado_cobro=cobro_q,
+                        limit=40,
+                    )
+                )
+                etiquetas.append("ne")
+
+            resultados = await asyncio.gather(*tareas) if tareas else []
+            for tag, res_item in zip(etiquetas, resultados):
+                if tag == "cfg":
+                    res_cfg = res_item
+                elif tag == "tfhka":
+                    res_tfhka = res_item
+                elif tag == "ne":
+                    res_ne = res_item
+
+            if res_cfg and res_cfg.get("ok") and isinstance(res_cfg.get("data"), dict):
+                modales_tfhka["tfhka_state"]["config"] = res_cfg["data"]
+                _CACHE_FACTURACION["config_tfhka"] = dict(res_cfg["data"])
+                _CACHE_FACTURACION["config_tfhka_ts"] = time.monotonic()
+
             lista_docs.controls.clear()
-            if not res.get("ok"):
+
+            ninguno_ok = (pedir_tfhka and not res_tfhka.get("ok")) and (not pedir_ne or not res_ne.get("ok"))
+            solo_ne_err = (not pedir_tfhka) and pedir_ne and not res_ne.get("ok")
+            if ninguno_ok or solo_ne_err:
+                res_err = res_tfhka if (pedir_tfhka and not res_tfhka.get("ok")) else res_ne
+                err_code = str(res_err.get("error_code") or "")
+                err_status = int(res_err.get("status_code") or 0)
+                es_err_auth = err_status == 401 or err_code in (
+                    "JWT_REQUIRED",
+                    "TOKEN_INVALID",
+                    "TOKEN_EXPIRED",
+                    "SESSION_REVOKED",
+                    "ACCOUNT_SUSPENDED",
+                )
+                if es_err_auth:
+                    titulo_err = "Sesión sin autenticar (JWT requerido)"
+                    err_txt = (
+                        "Esta sesión fue abierta antes de activar JWT. "
+                        "Cierra sesión (icono arriba a la derecha) y vuelve a entrar para obtener tu token seguro."
+                    )
+                else:
+                    titulo_err = "Servidor de facturación no disponible"
+                    err_txt = res_tfhka.get("error") or res_ne.get("error") or "Error consultando documentos"
                 lista_docs.controls.append(
                     ft.Container(
                         bgcolor=COLOR_SURFACE,
@@ -2305,124 +2579,43 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                         content=ft.Column(
                             spacing=6,
                             controls=[
-                                ft.Text("Servidor de facturación no disponible", size=13, weight=ft.FontWeight.BOLD, color=COLOR_EXPENSE),
-                                ft.Text(str(res.get("error", "")), size=11, color=COLOR_TEXT_MUTED),
-                                ft.OutlinedButton("Reintentar", icon=ft.Icons.REFRESH, on_click=lambda _: page.run_task(cargar_docs)),
+                                ft.Text(titulo_err, size=13, weight=ft.FontWeight.BOLD, color=COLOR_EXPENSE),
+                                ft.Text(str(err_txt), size=11, color=COLOR_TEXT_MUTED),
+                                ft.OutlinedButton("Reintentar", icon=ft.Icons.REFRESH, on_click=lambda _: page.run_task(cargar_docs, forzar=True)),
                             ],
                         ),
                     )
                 )
-            else:
-                docs = res.get("data") or []
-                estado_ui["docs_cache"] = docs
-                if not docs:
-                    lista_docs.controls.append(
-                        ft.Container(
-                            padding=ft.Padding.symmetric(vertical=28),
-                            alignment=ft.Alignment(0, 0),
-                            content=ft.Text("No hay documentos para los filtros seleccionados.", size=12, color=COLOR_TEXT_MUTED),
-                        )
-                    )
-                for d in docs:
-                    mon_doc = str(d.get("moneda_base") or "USD").upper()
-                    simb_doc = "€" if mon_doc == "EUR" else "$"
-                    saldo_doc = float(d.get("saldo_pendiente_bs") or 0)
-                    lista_docs.controls.append(
-                        ft.Container(
-                            gradient=gradiente_glass(),
-                            bgcolor=COLOR_SURFACE,
-                            padding=ft.Padding.all(14),
-                            border_radius=ft.BorderRadius.all(16),
-                            border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
-                            ink=True,
-                            on_click=lambda _e, doc_item=d: abrir_detalle_documento(
-                                doc_item, on_refrescar=lambda: page.run_task(cargar_docs)
-                            ),
-                            content=ft.Column(
-                                spacing=6,
-                                controls=[
-                                    ft.Row(
-                                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                                        controls=[
-                                            ft.Text(
-                                                d.get("numero_documento") or "BORRADOR",
-                                                size=13,
-                                                weight=ft.FontWeight.BOLD,
-                                                color=ft.Colors.WHITE,
-                                                expand=True,
-                                                max_lines=1,
-                                                overflow=ft.TextOverflow.ELLIPSIS,
-                                            ),
-                                            ft.Row(
-                                                spacing=4,
-                                                controls=[
-                                                    _badge(str(d.get("estado_fiscal", "")), _color_estado_fiscal(d.get("estado_fiscal", ""))),
-                                                    _badge(str(d.get("estado_cobro", "")), _color_estado_cobro(d.get("estado_cobro", ""))),
-                                                ],
-                                            ),
-                                        ],
-                                    ),
-                                    ft.Text(
-                                        f"{d.get('cliente_razon_social_snapshot', '')} · {d.get('cliente_rif_snapshot', '')}",
-                                        size=11,
-                                        color=COLOR_TEXT_MUTED,
-                                        max_lines=1,
-                                        overflow=ft.TextOverflow.ELLIPSIS,
-                                    ),
-                                    ft.Divider(height=4, color=COLOR_BORDER_SUBTLE),
-                                    ft.Row(
-                                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                                        spacing=8,
-                                        controls=[
-                                            ft.Text(
-                                                f"Total: Bs. {_fmt_num(d.get('total_bs'))}",
-                                                size=12,
-                                                weight=ft.FontWeight.BOLD,
-                                                color=COLOR_ACCENT,
-                                                expand=True,
-                                                max_lines=1,
-                                                overflow=ft.TextOverflow.ELLIPSIS,
-                                            ),
-                                            ft.Text(
-                                                f"{simb_doc}{_fmt_num(d.get('total_divisa'))}",
-                                                size=11,
-                                                weight=ft.FontWeight.W_600,
-                                                color=COLOR_TEXT_MUTED,
-                                            ),
-                                        ],
-                                    ),
-                                    ft.Row(
-                                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                                        spacing=8,
-                                        controls=[
-                                            ft.Text(
-                                                "Saldo pendiente:" if saldo_doc > 0 else "Saldo:",
-                                                size=10,
-                                                color=COLOR_TEXT_MUTED,
-                                            ),
-                                            ft.Text(
-                                                f"Bs. {_fmt_num(d.get('saldo_pendiente_bs'))}",
-                                                size=11,
-                                                weight=ft.FontWeight.W_600,
-                                                color=COLOR_WARN if saldo_doc > 0 else COLOR_INCOME,
-                                                max_lines=1,
-                                                overflow=ft.TextOverflow.ELLIPSIS,
-                                            ),
-                                        ],
-                                    ),
-                                ],
-                            ),
-                        )
-                    )
-            _safe_update(lista_docs)
+                _safe_update(lista_docs)
+                return
 
-        dd_filtro_tipo.on_select = lambda _: page.run_task(cargar_docs)
-        dd_filtro_tipo.on_change = lambda _: page.run_task(cargar_docs)
-        dd_filtro_cobro.on_select = lambda _: page.run_task(cargar_docs)
-        dd_filtro_cobro.on_change = lambda _: page.run_task(cargar_docs)
+            feed: list[tuple[str, str, dict[str, Any]]] = []
+            tfhka_docs: list[dict[str, Any]] = []
+            if pedir_tfhka and res_tfhka.get("ok"):
+                tfhka_docs = res_tfhka.get("data") or []
+                modales_tfhka["tfhka_state"]["docs"] = tfhka_docs
+                for d in tfhka_docs:
+                    ts = str(d.get("issued_at") or d.get("created_at") or "")
+                    feed.append((ts, "tfhka", d))
+            if pedir_ne and res_ne.get("ok"):
+                for d in (res_ne.get("data") or []):
+                    ts = str(d.get("emitido_en") or d.get("creado_en") or "")
+                    feed.append((ts, "ne", d))
+
+            feed.sort(key=lambda x: x[0], reverse=True)
+            if es_filtro_default:
+                _CACHE_FACTURACION["docs_feed"] = list(feed)
+                _CACHE_FACTURACION["docs_tfhka"] = list(tfhka_docs)
+                _CACHE_FACTURACION["docs_ts"] = time.monotonic()
+
+            _renderizar_feed_docs(feed)
+
+        dd_filtro_tipo.on_select = lambda _: page.run_task(cargar_docs, forzar=True)
+        dd_filtro_cobro.on_select = lambda _: page.run_task(cargar_docs, forzar=True)
+
+        def _recargar_docs_forzado():
+            invalidar_cache_facturacion(solo_datos=True)
+            page.run_task(cargar_docs, forzar=True)
 
         vista = ft.ListView(
             expand=True,
@@ -2432,7 +2625,13 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                 ft.Row(
                     alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                     controls=[
-                        ft.Text("Documentos Emitidos", size=14, weight=ft.FontWeight.BOLD),
+                        ft.Column(
+                            spacing=1,
+                            controls=[
+                                ft.Text("Documentos Emitidos", size=14, weight=ft.FontWeight.BOLD),
+                                ft.Text("TFHKA Digital + Notas de Entrega", size=10, color=COLOR_TEXT_MUTED),
+                            ],
+                        ),
                         ft.Row(
                             spacing=4,
                             controls=[
@@ -2440,14 +2639,14 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                                     ft.Icons.REFRESH,
                                     icon_size=20,
                                     icon_color=COLOR_TEXT_MUTED,
-                                    on_click=lambda _: page.run_task(cargar_docs),
+                                    on_click=lambda _: page.run_task(cargar_docs, forzar=True),
                                 ),
                                 ft.FilledButton(
                                     "Nuevo",
                                     icon=ft.Icons.ADD,
                                     style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color=COLOR_ON_ACCENT),
-                                    on_click=lambda _: abrir_modal_nuevo_documento(
-                                        on_emitido=lambda: page.run_task(cargar_docs)
+                                    on_click=lambda _: abrir_modal_elegir_nuevo_doc(
+                                        on_emitido=_recargar_docs_forzado
                                     ),
                                 ),
                             ],
@@ -2500,10 +2699,181 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
             sel_ids = list(estado_ui["ne_seleccionadas"].keys())
             if not sel_ids:
                 return
+            notas_sel = list(estado_ui["ne_seleccionadas"].values())
             tasa_usd, tasa_eur = obtener_tasas_bcv_cache()
             tasa_def = tasa_usd if tasa_usd > 0 else 56.50
-            ikey_conv = {"val": api_fact.generar_idempotency_key()}
             padding_campo = ft.Padding.symmetric(horizontal=12, vertical=10)
+            sending_lock_conv = {"active": False}
+
+            # Detectar estado SPE, abonos previos (y si hubo divisas) e ítems EXENTO en las NE seleccionadas
+            cfg_tfhka_act = modales_tfhka["tfhka_state"].get("config") or {}
+            es_spe_act = bool(cfg_tfhka_act.get("is_spe", False))
+            total_abonos_prev_bs = sum(
+                (Decimal(str(n.get("monto_pagado_bs") or "0.00")) for n in notas_sel),
+                Decimal("0.00"),
+            ).quantize(_Q2, rounding=ROUND_HALF_UP)
+            total_divisa_prev_usd = sum(
+                (Decimal(str(n.get("pagado_divisa_usd") or "0.00")) for n in notas_sel),
+                Decimal("0.00"),
+            ).quantize(_Q2, rounding=ROUND_HALF_UP)
+            total_ves_prev_bs = sum(
+                (Decimal(str(n.get("pagado_ves_bs") or "0.00")) for n in notas_sel),
+                Decimal("0.00"),
+            ).quantize(_Q2, rounding=ROUND_HALF_UP)
+
+            tiene_items_exentos = False
+            for n in notas_sel:
+                for it in (n.get("items") or []):
+                    if str(it.get("tipo_iva") or "GENERAL").upper() == "EXENTO":
+                        tiene_items_exentos = True
+                        break
+
+            # Forma de pago inicial inteligente según abonos previos en divisas
+            if total_divisa_prev_usd > Decimal("0.00") and total_ves_prev_bs > Decimal("0.00"):
+                pago_inicial_modo = "MIXTO"
+            elif total_divisa_prev_usd > Decimal("0.00"):
+                pago_inicial_modo = "USD"
+            else:
+                pago_inicial_modo = "VES"
+
+            lbl_conv_base = ft.Text("Bs. 0,00", size=11, weight=ft.FontWeight.W_600, color=COLOR_TEXT_PRIMARY)
+            lbl_conv_iva = ft.Text("Bs. 0,00", size=11, weight=ft.FontWeight.W_600, color=COLOR_TEXT_PRIMARY)
+            lbl_conv_igtf = ft.Text("Bs. 0,00", size=11, weight=ft.FontWeight.W_600, color=COLOR_WARN)
+            lbl_conv_total = ft.Text("Bs. 0,00", size=14, weight=ft.FontWeight.W_800, color=COLOR_ACCENT)
+            lbl_conv_usd = ft.Text("US$ 0,00", size=10, color=COLOR_TEXT_MUTED)
+            lbl_conv_saldo = ft.Text("Bs. 0,00", size=11, weight=ft.FontWeight.BOLD, color=COLOR_INCOME)
+
+            sw_transferir = ft.Switch(value=True, active_color=COLOR_ACCENT)
+            sw_forzar_iva_16 = ft.Switch(value=False, active_color=COLOR_WARN)
+
+            def _construir_items_preview_conv(tasa_dec: Decimal) -> list[dict[str, Any]]:
+                iva_map_p = {"GENERAL": "G", "REDUCIDA": "R", "ADICIONAL": "A", "EXENTO": "E"}
+                out: list[dict[str, Any]] = []
+                for n in notas_sel:
+                    mon_ne = str(n.get("moneda_base") or "USD").upper()
+                    for it in (n.get("items") or []):
+                        qty = Decimal(str(it.get("cantidad") or "1"))
+                        if mon_ne in ("USD", "EUR"):
+                            pu_bs = (
+                                Decimal(str(it.get("precio_unitario_divisa") or "0")) * tasa_dec
+                            ).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+                            desc_pct = Decimal(str(it.get("descuento_pct") or "0"))
+                            desc_bs = (
+                                (qty * pu_bs).quantize(_Q2, rounding=ROUND_HALF_UP) * desc_pct / _CIEN
+                            ).quantize(_Q2, rounding=ROUND_HALF_UP)
+                        else:
+                            pu_bs = Decimal(str(it.get("precio_unitario_bs") or "0"))
+                            desc_bs = Decimal(str(it.get("descuento_bs") or "0")).quantize(_Q2, rounding=ROUND_HALF_UP)
+                        raw_iva = str(it.get("tipo_iva") or "GENERAL").upper()
+                        t_code = "G" if (sw_forzar_iva_16.value and raw_iva == "EXENTO") else iva_map_p.get(raw_iva, "G")
+                        out.append({
+                            "quantity": str(qty),
+                            "unit_price": str(pu_bs),
+                            "discount": str(desc_bs),
+                            "tax_code": t_code,
+                        })
+                return out
+
+            def _construir_pagos_conv(tasa_dec: Decimal, total_con_iva: Decimal) -> list[dict[str, Any]]:
+                modo_p = seg_pago_conv.value or "VES"
+                if total_con_iva <= Decimal("0") or tasa_dec <= Decimal("0"):
+                    return []
+                if modo_p == "VES":
+                    return [{
+                        "method_code": "02",
+                        "description": "Pago Movil",
+                        "currency": "VES",
+                        "amount": f"{total_con_iva:.2f}",
+                    }]
+                if modo_p == "USD":
+                    igtf_est = (
+                        (total_con_iva * Decimal("0.03")).quantize(_Q2, rounding=ROUND_HALF_UP)
+                        if es_spe_act
+                        else Decimal("0.00")
+                    )
+                    total_pagar = (total_con_iva + igtf_est).quantize(_Q2, rounding=ROUND_HALF_UP)
+                    usd_amt = (total_pagar / tasa_dec).quantize(_Q2, rounding=ROUND_HALF_UP)
+                    return [{
+                        "method_code": "09",
+                        "description": "Efectivo Divisa",
+                        "currency": "USD",
+                        "amount": f"{usd_amt:.2f}",
+                        "exchange_rate": f"{tasa_dec:.4f}",
+                    }]
+                # MIXTO: porción en USD + remanente en VES (incluyendo IGTF 3% sobre la porción USD si SPE)
+                usd_mix = parsear_monto_ve(txt_usd_mixto.value)
+                if usd_mix <= Decimal("0.00"):
+                    return [{
+                        "method_code": "02",
+                        "description": "Pago Movil",
+                        "currency": "VES",
+                        "amount": f"{total_con_iva:.2f}",
+                    }]
+                usd_bs = (usd_mix * tasa_dec).quantize(_Q2, rounding=ROUND_HALF_UP)
+                base_igtf = min(usd_bs, total_con_iva)
+                igtf_est = (
+                    (base_igtf * Decimal("0.03")).quantize(_Q2, rounding=ROUND_HALF_UP)
+                    if es_spe_act
+                    else Decimal("0.00")
+                )
+                total_pagar = (total_con_iva + igtf_est).quantize(_Q2, rounding=ROUND_HALF_UP)
+                usd_max = (total_pagar / tasa_dec).quantize(_Q2, rounding=ROUND_HALF_UP)
+                usd_efectivo = min(usd_mix, usd_max)
+                usd_bs_ef = (usd_efectivo * tasa_dec).quantize(_Q2, rounding=ROUND_HALF_UP)
+                pagos_m: list[dict[str, Any]] = [{
+                    "method_code": "09",
+                    "description": "Efectivo Divisa",
+                    "currency": "USD",
+                    "amount": f"{usd_efectivo:.2f}",
+                    "exchange_rate": f"{tasa_dec:.4f}",
+                }]
+                bs_rest = max(Decimal("0.00"), (total_pagar - usd_bs_ef).quantize(_Q2, rounding=ROUND_HALF_UP))
+                if bs_rest > Decimal("0.00"):
+                    pagos_m.append({
+                        "method_code": "02",
+                        "description": "Pago Movil",
+                        "currency": "VES",
+                        "amount": f"{bs_rest:.2f}",
+                    })
+                return pagos_m
+
+            def _refrescar_preview_conv(_v=None):
+                box_usd_mixto.visible = (seg_pago_conv.value == "MIXTO")
+                t_dec = parsear_monto_ve(txt_tasa_conv.value)
+                if t_dec <= Decimal("0"):
+                    return
+                items_p = _construir_items_preview_conv(t_dec)
+                prev_base = fiscal_service.calcular_preview_tfhka(
+                    items_p, bcv_rate=t_dec, currency="VES", is_spe=es_spe_act, doc_type="01", payments=[]
+                )
+                pagos_p = _construir_pagos_conv(t_dec, prev_base["total_con_iva"])
+                prev = fiscal_service.calcular_preview_tfhka(
+                    items_p, bcv_rate=t_dec, currency="VES", is_spe=es_spe_act, doc_type="01", payments=pagos_p
+                )
+                lbl_conv_base.value = f"Bs. {_fmt_num(prev['subtotal'])}"
+                lbl_conv_iva.value = f"Bs. {_fmt_num(prev['iva_total'])}"
+                if es_spe_act:
+                    lbl_conv_igtf.value = f"Bs. {_fmt_num(prev['igtf_total'])}"
+                else:
+                    lbl_conv_igtf.value = "Bs. 0,00 (Ordinario)"
+                lbl_conv_total.value = f"Bs. {_fmt_num(prev['grand_total'])}"
+                lbl_conv_usd.value = f"≈ US$ {_fmt_num(prev['grand_total_usd'])}"
+
+                abono_heredado = total_abonos_prev_bs if sw_transferir.value else Decimal("0.00")
+                saldo_res = max(Decimal("0.00"), (prev["grand_total"] - abono_heredado).quantize(_Q2, rounding=ROUND_HALF_UP))
+                lbl_conv_saldo.value = f"Bs. {_fmt_num(saldo_res)}"
+                lbl_conv_saldo.color = COLOR_INCOME if saldo_res <= Decimal("0.00") else COLOR_WARN
+
+                for ctrl in (
+                    box_usd_mixto,
+                    lbl_conv_base,
+                    lbl_conv_iva,
+                    lbl_conv_igtf,
+                    lbl_conv_total,
+                    lbl_conv_usd,
+                    lbl_conv_saldo,
+                ):
+                    _safe_update(ctrl)
 
             txt_tasa_conv = vincular_mascara_moneda(
                 ft.TextField(
@@ -2514,6 +2884,24 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                     content_padding=padding_campo,
                 ),
                 valor_inicial=tasa_def,
+                on_valor_cambiado=_refrescar_preview_conv,
+            )
+
+            txt_usd_mixto = vincular_mascara_moneda(
+                ft.TextField(
+                    label="Monto pagado en Divisas (USD)",
+                    border=borde_campo,
+                    bgcolor=COLOR_SURFACE_HIGH,
+                    text_size=12,
+                    content_padding=padding_campo,
+                ),
+                valor_inicial=float(total_divisa_prev_usd),
+                on_valor_cambiado=_refrescar_preview_conv,
+            )
+            box_usd_mixto = ft.Container(
+                visible=(pago_inicial_modo == "MIXTO"),
+                padding=ft.Padding.only(top=4),
+                content=txt_usd_mixto,
             )
 
             def _al_cambiar_ref_conv(_v=None):
@@ -2522,6 +2910,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                 elif tasa_usd > 0:
                     txt_tasa_conv.value = decimal_a_mascara_ve(tasa_usd)
                 _safe_update(txt_tasa_conv)
+                _refrescar_preview_conv()
 
             seg_ref_conv = CyberSegmentedTabs(
                 items=[
@@ -2532,10 +2921,18 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                 on_change=_al_cambiar_ref_conv,
             )
 
-            sw_transferir = ft.Switch(
-                value=True,
-                active_color=COLOR_ACCENT,
+            seg_pago_conv = CyberSegmentedTabs(
+                items=[
+                    ("VES", "Bolívares", None),
+                    ("USD", "Divisas", None),
+                    ("MIXTO", "Mixto", None),
+                ],
+                initial_value=pago_inicial_modo,
+                on_change=_refrescar_preview_conv,
             )
+
+            sw_transferir.on_change = _refrescar_preview_conv
+            sw_forzar_iva_16.on_change = _refrescar_preview_conv
 
             card_conv_tasa = ft.Container(
                 gradient=gradiente_glass(),
@@ -2554,12 +2951,69 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                             ],
                         ),
                         ft.Container(
-                            padding=ft.Padding.only(top=4),
+                            padding=ft.Padding.only(top=2),
                             content=txt_tasa_conv,
                         ),
                     ],
                 ),
             )
+
+            sub_pago_spe = (
+                "SPE activo: pago en divisas calcula IGTF 3% en TFHKA."
+                if es_spe_act
+                else "Contribuyente Ordinario: IGTF 0% (no aplica)."
+            )
+            if total_divisa_prev_usd > Decimal("0.00"):
+                sub_pago_spe = f"Detectados US$ {_fmt_num(total_divisa_prev_usd)} abonados en divisas. {sub_pago_spe}"
+
+            card_conv_pago = ft.Container(
+                gradient=gradiente_glass(),
+                bgcolor=COLOR_SURFACE,
+                padding=ft.Padding.all(12),
+                border_radius=ft.BorderRadius.all(16),
+                border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+                content=ft.Column(
+                    spacing=8,
+                    controls=[
+                        ft.Text("FORMA DE PAGO (IGTF 3% SPE)", size=10, weight=ft.FontWeight.W_700, color=COLOR_TEXT_MUTED),
+                        seg_pago_conv,
+                        box_usd_mixto,
+                        ft.Text(sub_pago_spe, size=10, color=COLOR_WARN if es_spe_act else COLOR_TEXT_MUTED),
+                    ],
+                ),
+            )
+
+            controles_modal_conv: list[ft.Control] = [card_conv_tasa, card_conv_pago]
+
+            if tiene_items_exentos:
+                controles_modal_conv.append(
+                    ft.Container(
+                        bgcolor=ft.Colors.with_opacity(0.10, COLOR_WARN),
+                        padding=ft.Padding.symmetric(horizontal=12, vertical=10),
+                        border_radius=ft.BorderRadius.all(14),
+                        border=ft.Border.all(1, ft.Colors.with_opacity(0.55, COLOR_WARN)),
+                        content=ft.Row(
+                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            spacing=8,
+                            controls=[
+                                ft.Column(
+                                    expand=True,
+                                    spacing=2,
+                                    controls=[
+                                        ft.Text("Aplicar IVA 16% a ítems Exento", size=12, weight=ft.FontWeight.BOLD, color=COLOR_WARN),
+                                        ft.Text(
+                                            "Hay ítems marcados EXENTO (0%) en la NE. Activa esto si son gravados.",
+                                            size=10,
+                                            color=COLOR_TEXT_PRIMARY,
+                                        ),
+                                    ],
+                                ),
+                                sw_forzar_iva_16,
+                            ],
+                        ),
+                    )
+                )
 
             card_conv_abonos = ft.Container(
                 gradient=gradiente_glass(),
@@ -2578,7 +3032,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                             controls=[
                                 ft.Text("Heredar abonos previos", size=12, weight=ft.FontWeight.W_600, color=COLOR_TEXT_PRIMARY),
                                 ft.Text(
-                                    "Transfiere los pagos ya conciliados a la Factura",
+                                    f"Abonos previos detectados: Bs. {_fmt_num(total_abonos_prev_bs)}",
                                     size=10,
                                     color=COLOR_TEXT_MUTED,
                                 ),
@@ -2589,8 +3043,50 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                 ),
             )
 
+            card_conv_preview = ft.Container(
+                gradient=gradiente_hero(),
+                padding=ft.Padding.all(12),
+                border_radius=ft.BorderRadius.all(16),
+                border=ft.Border.all(1, ft.Colors.with_opacity(0.35, COLOR_ACCENT)),
+                content=ft.Column(
+                    spacing=4,
+                    controls=[
+                        ft.Row(
+                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                            controls=[ft.Text("Subtotal Neto:", size=11, color=COLOR_TEXT_MUTED), lbl_conv_base],
+                        ),
+                        ft.Row(
+                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                            controls=[ft.Text("IVA Fiscal:", size=11, color=COLOR_TEXT_MUTED), lbl_conv_iva],
+                        ),
+                        ft.Row(
+                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                            controls=[ft.Text("IGTF (3%):", size=11, color=COLOR_TEXT_MUTED), lbl_conv_igtf],
+                        ),
+                        ft.Divider(height=6, color=COLOR_BORDER_SUBTLE),
+                        ft.Row(
+                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                            controls=[
+                                ft.Text("TOTAL FACTURA:", size=12, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
+                                lbl_conv_total,
+                            ],
+                        ),
+                        ft.Row(
+                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                            controls=[ft.Text("Referencia USD:", size=10, color=COLOR_TEXT_MUTED), lbl_conv_usd],
+                        ),
+                        ft.Row(
+                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                            controls=[ft.Text("Saldo pendiente final:", size=11, color=COLOR_TEXT_MUTED), lbl_conv_saldo],
+                        ),
+                    ],
+                ),
+            )
+
+            controles_modal_conv.extend([card_conv_abonos, card_conv_preview])
+
             btn_conv_ok = ft.FilledButton(
-                content=ft.Text("Emitir Factura"),
+                content=ft.Text("Emitir TFHKA"),
                 style=ft.ButtonStyle(
                     bgcolor=COLOR_INCOME,
                     color=COLOR_ON_ACCENT,
@@ -2599,39 +3095,83 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
             )
 
             async def _confirmar(_e):
+                if sending_lock_conv["active"]:
+                    return
                 t_dec = parsear_monto_ve(txt_tasa_conv.value)
                 if t_dec <= Decimal("0"):
                     mostrar_snackbar(page, "Tasa inválida (debe ser mayor a 00,00).", es_exito=False)
                     return
 
+                primera_ne = next(iter(estado_ui["ne_seleccionadas"].values()), {})
+                correo_cli = str(primera_ne.get("cliente_email") or "").strip()
+                if not correo_cli or "@" not in correo_cli:
+                    mostrar_snackbar(
+                        page,
+                        "⚠️ Este cliente no tiene correo electrónico registrado. Edítalo en la pestaña 'Clientes' antes de emitir en TFHKA.",
+                        es_exito=False,
+                    )
+                    return
+
+                items_p = _construir_items_preview_conv(t_dec)
+                prev_base = fiscal_service.calcular_preview_tfhka(
+                    items_p, bcv_rate=t_dec, currency="VES", is_spe=es_spe_act, doc_type="01", payments=[]
+                )
+                pagos_env = _construir_pagos_conv(t_dec, prev_base["total_con_iva"])
+
+                sending_lock_conv["active"] = True
                 btn_conv_ok.disabled = True
-                btn_conv_ok.content = ft.Text("Emitiendo...")
+                btn_conv_ok.content = ft.Text("Enviando...")
                 _safe_update(btn_conv_ok)
                 try:
                     res = await asyncio.to_thread(
-                        api_fact.convertir_notas_entrega_a_factura,
-                        notas_entrega_ids=sel_ids,
-                        tasa_cambio=f"{t_dec:.4f}",
-                        fuente_tasa=seg_ref_conv.value or "BCV_USD",
-                        transferir_pagos_conciliados=bool(sw_transferir.value),
-                        idempotency_key=ikey_conv["val"],
+                        fiscal_service.convertir_ne_a_factura_tfhka,
+                        delivery_note_ids=sel_ids,
+                        bcv_rate=f"{t_dec:.4f}",
+                        payments=pagos_env,
+                        transfer_conciliated_payments=bool(sw_transferir.value),
+                        force_general_iva_on_exempt=bool(sw_forzar_iva_16.value),
                     )
                     if res.get("ok"):
-                        fac = res["data"]
+                        fac = res.get("data") or {}
                         cerrar_dialogo(page, dlg_c)
                         estado_ui["ne_seleccionadas"] = {}
                         estado_ui["ne_cliente_fijado"] = None
+                        st_fac = str(fac.get("status") or "").lower()
+                        if st_fac == "issued":
+                            mostrar_snackbar(
+                                page,
+                                f"✅ Factura TFHKA #{fac.get('internal_number')} emitida · Control: {fac.get('control_number')}",
+                                es_exito=True,
+                            )
+                        elif st_fac == "doubtful":
+                            mostrar_snackbar(
+                                page,
+                                "⚠️ Envío en estado DUDOSO. Ve a 'Documentos' y pulsa 'Verificar estado en TFHKA'. No reintentes.",
+                                es_exito=False,
+                            )
+                        else:
+                            mostrar_snackbar(
+                                page,
+                                f"⚠️ Factura #{fac.get('internal_number')} en estado {st_fac.upper()}: {fac.get('error_message') or ''}",
+                                es_exito=False,
+                            )
+                        invalidar_cache_facturacion(solo_datos=True)
+                        page.run_task(cargar_ne, forzar=True)
+                    elif res.get("doubtful"):
+                        cerrar_dialogo(page, dlg_c)
                         mostrar_snackbar(
                             page,
-                            f"✅ Factura {fac.get('numero_documento')} emitida (Control: {fac.get('numero_control') or 'Contingencia'}).",
-                            es_exito=True,
+                            f"⚠️ {res.get('error', 'Estado dudoso en TFHKA. Verifica en Documentos.')}",
+                            es_exito=False,
                         )
-                        page.run_task(cargar_ne)
+                        invalidar_cache_facturacion(solo_datos=True)
+                        page.run_task(cargar_ne, forzar=True)
                     else:
-                        mostrar_snackbar(page, f"⚠️ {res.get('error', 'Error en conversión')}", es_exito=False)
+                        mostrar_snackbar(page, f"⚠️ {res.get('error', 'Error en conversión TFHKA')}", es_exito=False)
                 finally:
+                    sending_lock_conv["active"] = False
                     btn_conv_ok.disabled = False
-                    btn_conv_ok.content = ft.Text("Emitir Factura")
+                    btn_conv_ok.content = ft.Text("Emitir TFHKA")
                     _safe_update(btn_conv_ok)
 
             btn_conv_ok.on_click = _confirmar
@@ -2653,14 +3193,14 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                             gradient=gradiente_holo(),
                             border=ft.Border.all(1, ft.Colors.with_opacity(0.45, COLOR_ACCENT)),
                             alignment=ft.Alignment(0, 0),
-                            content=ft.Icon(ft.Icons.SWAP_HORIZ_ROUNDED, color=COLOR_ACCENT, size=18),
+                            content=ft.Icon(ft.Icons.CLOUD_DONE_ROUNDED, color=COLOR_ACCENT, size=18),
                         ),
                         ft.Column(
                             spacing=1,
                             controls=[
-                                ft.Text("Convertir a Factura", size=15, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
+                                ft.Text("Convertir a Factura TFHKA", size=15, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
                                 ft.Text(
-                                    f"Consolidar {len(sel_ids)} Nota(s) de Entrega · SENIAT",
+                                    f"Consolidar {len(sel_ids)} Nota(s) · Imprenta Digital",
                                     size=10,
                                     color=COLOR_TEXT_MUTED,
                                 ),
@@ -2669,13 +3209,13 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                     ],
                 ),
                 content=ft.Container(
-                    width=330,
-                    height=_altura_modal(275),
+                    width=335,
+                    height=_altura_modal(460),
                     padding=ft.Padding.only(top=6, right=6),
                     content=ft.Column(
-                        spacing=12,
+                        spacing=10,
                         scroll=ft.ScrollMode.AUTO,
-                        controls=[card_conv_tasa, card_conv_abonos],
+                        controls=controles_modal_conv,
                     ),
                 ),
                 actions_overflow_button_spacing=8,
@@ -2685,10 +3225,109 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                 ],
             )
             abrir_dialogo(page, dlg_c)
+            _refrescar_preview_conv()
 
         btn_convertir.on_click = _abrir_confirmacion_conversion
 
-        async def cargar_ne(_e=None):
+        def _renderizar_lista_ne(notas: list[dict[str, Any]]):
+            lista_ne.controls.clear()
+            estado_ui["ne_seleccionadas"] = {}
+            estado_ui["ne_cliente_fijado"] = None
+            _actualizar_estado_boton()
+            if not notas:
+                lista_ne.controls.append(
+                    ft.Text("No hay Notas de Entrega pendientes por facturar en TFHKA.", size=12, color=COLOR_TEXT_MUTED)
+                )
+            for n in notas:
+                doc_id_str = str(n["id"])
+                cli_id = int(n.get("cliente_id") or 0)
+                tiene_correo = bool(str(n.get("cliente_email") or "").strip() and "@" in str(n.get("cliente_email") or ""))
+
+                def _on_chk(ev, d_id=doc_id_str, doc_obj=n, c_id=cli_id):
+                    if ev.control.value:
+                        fijado = estado_ui["ne_cliente_fijado"]
+                        if fijado is not None and fijado != c_id:
+                            ev.control.value = False
+                            _safe_update(ev.control)
+                            mostrar_snackbar(
+                                page,
+                                "⚠️ Solo puedes consolidar (N:1) Notas de Entrega del mismo cliente.",
+                                es_exito=False,
+                            )
+                            return
+                        estado_ui["ne_cliente_fijado"] = c_id
+                        estado_ui["ne_seleccionadas"][d_id] = doc_obj
+                    else:
+                        estado_ui["ne_seleccionadas"].pop(d_id, None)
+                    _actualizar_estado_boton()
+
+                badges_ne = [
+                    _badge(str(n.get("estado_cobro", "")), _color_estado_cobro(n.get("estado_cobro", ""))),
+                ]
+                if not tiene_correo:
+                    badges_ne.append(_badge("Sin correo", COLOR_EXPENSE))
+
+                lista_ne.controls.append(
+                    ft.Container(
+                        gradient=gradiente_glass(),
+                        bgcolor=COLOR_SURFACE,
+                        padding=ft.Padding.all(12),
+                        border_radius=ft.BorderRadius.all(16),
+                        border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+                        content=ft.Row(
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            controls=[
+                                ft.Checkbox(value=False, active_color=COLOR_INCOME, on_change=_on_chk),
+                                ft.Column(
+                                    expand=True,
+                                    spacing=2,
+                                    controls=[
+                                        ft.Text(
+                                            str(n.get("numero_documento") or "NE"),
+                                            size=12,
+                                            weight=ft.FontWeight.BOLD,
+                                            max_lines=1,
+                                            overflow=ft.TextOverflow.ELLIPSIS,
+                                        ),
+                                        ft.Text(
+                                            f"Bs. {_fmt_num(n.get('total_bs'))}",
+                                            size=12,
+                                            weight=ft.FontWeight.W_600,
+                                            color=COLOR_ACCENT,
+                                            max_lines=1,
+                                            overflow=ft.TextOverflow.ELLIPSIS,
+                                        ),
+                                        ft.Text(
+                                            f"{n.get('cliente_razon_social_snapshot')} ({n.get('cliente_rif_snapshot')})",
+                                            size=10,
+                                            color=COLOR_TEXT_MUTED,
+                                            max_lines=1,
+                                            overflow=ft.TextOverflow.ELLIPSIS,
+                                        ),
+                                    ],
+                                ),
+                                ft.Column(
+                                    horizontal_alignment=ft.CrossAxisAlignment.END,
+                                    spacing=3,
+                                    controls=badges_ne,
+                                ),
+                            ],
+                        ),
+                    )
+                )
+            _safe_update(lista_ne)
+
+        async def cargar_ne(_e=None, *, forzar: bool = False):
+            _asegurar_clave_cache(SessionManager.obtener_codigo_negocio())
+            ahora = time.monotonic()
+            if (
+                not forzar
+                and _CACHE_FACTURACION["ne_pendientes"] is not None
+                and (ahora - _CACHE_FACTURACION["ne_ts"] < _TTL_LISTAS_SEG)
+            ):
+                _renderizar_lista_ne(list(_CACHE_FACTURACION["ne_pendientes"]))
+                return
+
             lista_ne.controls = [
                 ft.Container(
                     padding=ft.Padding.symmetric(vertical=24),
@@ -2700,94 +3339,24 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
             await _asegurar_negocio_una_vez()
 
             res = await asyncio.to_thread(
-                api_fact.listar_documentos,
-                tipo_documento="NOTA_ENTREGA",
-                estado_fiscal="EMITIDO",
-                solo_pendientes_facturar=True,
+                fiscal_service.listar_notas_entrega_pendientes_tfhka,
                 limit=50,
             )
-            lista_ne.controls.clear()
-            estado_ui["ne_seleccionadas"] = {}
-            estado_ui["ne_cliente_fijado"] = None
-            _actualizar_estado_boton()
-
             if not res.get("ok"):
+                lista_ne.controls.clear()
+                estado_ui["ne_seleccionadas"] = {}
+                estado_ui["ne_cliente_fijado"] = None
+                _actualizar_estado_boton()
                 lista_ne.controls.append(
                     ft.Text(f"⚠️ {res.get('error', 'Error cargando Notas de Entrega')}", size=12, color=COLOR_EXPENSE)
                 )
-            else:
-                notas = res.get("data") or []
-                if not notas:
-                    lista_ne.controls.append(
-                        ft.Text("No hay Notas de Entrega pendientes por facturar.", size=12, color=COLOR_TEXT_MUTED)
-                    )
-                for n in notas:
-                    doc_id_str = str(n["id"])
-                    cli_id = int(n.get("cliente_id") or 0)
+                _safe_update(lista_ne)
+                return
 
-                    def _on_chk(ev, d_id=doc_id_str, doc_obj=n, c_id=cli_id):
-                        if ev.control.value:
-                            fijado = estado_ui["ne_cliente_fijado"]
-                            if fijado is not None and fijado != c_id:
-                                ev.control.value = False
-                                _safe_update(ev.control)
-                                mostrar_snackbar(
-                                    page,
-                                    "⚠️ Solo puedes consolidar (N:1) Notas de Entrega del mismo cliente.",
-                                    es_exito=False,
-                                )
-                                return
-                            estado_ui["ne_cliente_fijado"] = c_id
-                            estado_ui["ne_seleccionadas"][d_id] = doc_obj
-                        else:
-                            estado_ui["ne_seleccionadas"].pop(d_id, None)
-                        _actualizar_estado_boton()
-
-                    lista_ne.controls.append(
-                        ft.Container(
-                            gradient=gradiente_glass(),
-                            bgcolor=COLOR_SURFACE,
-                            padding=ft.Padding.all(12),
-                            border_radius=ft.BorderRadius.all(16),
-                            border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
-                            content=ft.Row(
-                                vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                                controls=[
-                                    ft.Checkbox(value=False, active_color=COLOR_INCOME, on_change=_on_chk),
-                                    ft.Column(
-                                        expand=True,
-                                        spacing=2,
-                                        controls=[
-                                            ft.Text(
-                                                str(n.get("numero_documento") or "NE"),
-                                                size=12,
-                                                weight=ft.FontWeight.BOLD,
-                                                max_lines=1,
-                                                overflow=ft.TextOverflow.ELLIPSIS,
-                                            ),
-                                            ft.Text(
-                                                f"Bs. {_fmt_num(n.get('total_bs'))}",
-                                                size=12,
-                                                weight=ft.FontWeight.W_600,
-                                                color=COLOR_ACCENT,
-                                                max_lines=1,
-                                                overflow=ft.TextOverflow.ELLIPSIS,
-                                            ),
-                                            ft.Text(
-                                                f"{n.get('cliente_razon_social_snapshot')} ({n.get('cliente_rif_snapshot')})",
-                                                size=10,
-                                                color=COLOR_TEXT_MUTED,
-                                                max_lines=1,
-                                                overflow=ft.TextOverflow.ELLIPSIS,
-                                            ),
-                                        ],
-                                    ),
-                                    _badge(str(n.get("estado_cobro", "")), _color_estado_cobro(n.get("estado_cobro", ""))),
-                                ],
-                            ),
-                        )
-                    )
-            _safe_update(lista_ne)
+            notas = res.get("data") or []
+            _CACHE_FACTURACION["ne_pendientes"] = list(notas)
+            _CACHE_FACTURACION["ne_ts"] = time.monotonic()
+            _renderizar_lista_ne(notas)
 
         vista = ft.ListView(
             expand=True,
@@ -2802,7 +3371,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                             ft.Icons.REFRESH,
                             icon_size=20,
                             icon_color=COLOR_TEXT_MUTED,
-                            on_click=lambda _: page.run_task(cargar_ne),
+                            on_click=lambda _: page.run_task(cargar_ne, forzar=True),
                         ),
                     ],
                 ),
@@ -2828,7 +3397,61 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
         )
         lista_cli = ft.Column(spacing=8)
 
-        async def cargar_clientes(_e=None):
+        def _renderizar_lista_clientes(clientes: list[dict[str, Any]]):
+            lista_cli.controls.clear()
+            estado_ui["clientes_cache"] = clientes
+            if not clientes:
+                lista_cli.controls.append(
+                    ft.Text("No hay clientes registrados.", size=12, color=COLOR_TEXT_MUTED)
+                )
+            for c in clientes:
+                lista_cli.controls.append(
+                    ft.Container(
+                        bgcolor=COLOR_SURFACE,
+                        padding=ft.Padding.all(12),
+                        border_radius=ft.BorderRadius.all(12),
+                        border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+                        ink=True,
+                        on_click=lambda _e, cli=c: abrir_modal_cliente(
+                            cliente_edit=cli, on_guardado=lambda: page.run_task(cargar_clientes, forzar=True)
+                        ),
+                        content=ft.Row(
+                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                            controls=[
+                                ft.Column(
+                                    expand=True,
+                                    spacing=2,
+                                    controls=[
+                                        ft.Text(c.get("razon_social", ""), size=13, weight=ft.FontWeight.BOLD),
+                                        ft.Text(
+                                            f"{c.get('rif', '')} · {c.get('direccion_fiscal', '')}",
+                                            size=11,
+                                            color=COLOR_TEXT_MUTED,
+                                            max_lines=1,
+                                            overflow=ft.TextOverflow.ELLIPSIS,
+                                        ),
+                                    ],
+                                ),
+                                _badge(str(c.get("tipo_contribuyente", "ORDINARIO")), COLOR_ACCENT),
+                            ],
+                        ),
+                    )
+                )
+            _safe_update(lista_cli)
+
+        async def cargar_clientes(_e=None, *, forzar: bool = False):
+            _asegurar_clave_cache(SessionManager.obtener_codigo_negocio())
+            busqueda = (txt_buscar.value or "").strip()
+            ahora = time.monotonic()
+            if (
+                not forzar
+                and not busqueda
+                and _CACHE_FACTURACION["clientes"] is not None
+                and (ahora - _CACHE_FACTURACION["clientes_ts"] < _TTL_LISTAS_SEG)
+            ):
+                _renderizar_lista_clientes(list(_CACHE_FACTURACION["clientes"]))
+                return
+
             lista_cli.controls = [
                 ft.Container(
                     padding=ft.Padding.symmetric(vertical=24),
@@ -2839,57 +3462,22 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
             _safe_update(lista_cli)
             await _asegurar_negocio_una_vez()
 
-            res = await asyncio.to_thread(
-                api_fact.listar_clientes, buscar=(txt_buscar.value or "").strip()
-            )
-            lista_cli.controls.clear()
+            res = await asyncio.to_thread(api_fact.listar_clientes, buscar=busqueda)
             if not res.get("ok"):
+                lista_cli.controls.clear()
                 lista_cli.controls.append(
                     ft.Text(f"⚠️ {res.get('error', 'Sin conexión con backend')}", size=12, color=COLOR_EXPENSE)
                 )
-            else:
-                clientes = res.get("data") or []
-                estado_ui["clientes_cache"] = clientes
-                if not clientes:
-                    lista_cli.controls.append(
-                        ft.Text("No hay clientes registrados.", size=12, color=COLOR_TEXT_MUTED)
-                    )
-                for c in clientes:
-                    lista_cli.controls.append(
-                        ft.Container(
-                            bgcolor=COLOR_SURFACE,
-                            padding=ft.Padding.all(12),
-                            border_radius=ft.BorderRadius.all(12),
-                            border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
-                            ink=True,
-                            on_click=lambda _e, cli=c: abrir_modal_cliente(
-                                cliente_edit=cli, on_guardado=lambda: page.run_task(cargar_clientes)
-                            ),
-                            content=ft.Row(
-                                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                                controls=[
-                                    ft.Column(
-                                        expand=True,
-                                        spacing=2,
-                                        controls=[
-                                            ft.Text(c.get("razon_social", ""), size=13, weight=ft.FontWeight.BOLD),
-                                            ft.Text(
-                                                f"{c.get('rif', '')} · {c.get('direccion_fiscal', '')}",
-                                                size=11,
-                                                color=COLOR_TEXT_MUTED,
-                                                max_lines=1,
-                                                overflow=ft.TextOverflow.ELLIPSIS,
-                                            ),
-                                        ],
-                                    ),
-                                    _badge(str(c.get("tipo_contribuyente", "ORDINARIO")), COLOR_ACCENT),
-                                ],
-                            ),
-                        )
-                    )
-            _safe_update(lista_cli)
+                _safe_update(lista_cli)
+                return
 
-        txt_buscar.on_submit = lambda _: page.run_task(cargar_clientes)
+            clientes = res.get("data") or []
+            if not busqueda:
+                _CACHE_FACTURACION["clientes"] = list(clientes)
+                _CACHE_FACTURACION["clientes_ts"] = time.monotonic()
+            _renderizar_lista_clientes(clientes)
+
+        txt_buscar.on_submit = lambda _: page.run_task(cargar_clientes, forzar=True)
 
         vista = ft.ListView(
             expand=True,
@@ -2905,7 +3493,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                             icon=ft.Icons.PERSON_ADD_ALT_1_ROUNDED,
                             style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color=COLOR_ON_ACCENT),
                             on_click=lambda _: abrir_modal_cliente(
-                                on_guardado=lambda: page.run_task(cargar_clientes)
+                                on_guardado=lambda: page.run_task(cargar_clientes, forzar=True)
                             ),
                         ),
                     ],
@@ -2917,7 +3505,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                         ft.IconButton(
                             ft.Icons.SEARCH,
                             icon_color=COLOR_ACCENT,
-                            on_click=lambda _: page.run_task(cargar_clientes),
+                            on_click=lambda _: page.run_task(cargar_clientes, forzar=True),
                         ),
                     ],
                 ),

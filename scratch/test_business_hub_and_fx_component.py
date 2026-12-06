@@ -9,6 +9,7 @@
 
 import os
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -29,6 +30,20 @@ from src.views.fx_treasury_component import crear_componente_tesoreria_fx
 
 
 class TestBusinessHubAndFxTreasury(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmpdir = tempfile.TemporaryDirectory()
+        cls._prev_storage = os.environ.get("FLET_APP_STORAGE_DATA")
+        os.environ["FLET_APP_STORAGE_DATA"] = cls._tmpdir.name
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls._prev_storage is None:
+            os.environ.pop("FLET_APP_STORAGE_DATA", None)
+        else:
+            os.environ["FLET_APP_STORAGE_DATA"] = cls._prev_storage
+        cls._tmpdir.cleanup()
 
     def setUp(self):
         inicializar_bd(forzar=True)

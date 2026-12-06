@@ -402,9 +402,16 @@ def inicializar_bd(forzar: bool = False):
             rol TEXT NOT NULL,
             fecha_inicio TEXT NOT NULL,
             fecha_expiracion TEXT,
+            access_token TEXT DEFAULT '',
+            refresh_token TEXT DEFAULT '',
             FOREIGN KEY (negocio_id) REFERENCES negocios(id) ON DELETE CASCADE
         )
     """)
+    for _col_ses in ("access_token", "refresh_token"):
+      try:
+        cursor.execute(f"ALTER TABLE sesion_activa ADD COLUMN {_col_ses} TEXT DEFAULT ''")
+      except sqlite3.OperationalError:
+        pass
 
     # 8. Tabla de billeteras / cuentas de tesorería
     cursor.execute("""
@@ -560,6 +567,69 @@ def guardar_configuracion(clave: str, valor: str) -> bool:
     conn.rollback()
     print(f"⚠️ Error al guardar configuración: {e}")
     return False
+  finally:
+    conn.close()
+
+
+def verificar_duplicado_transaccion(datos: dict) -> tuple[bool, str]:
+  """Pre-valida en solo lectura si una transacción sería rechazada por duplicado en SQLite.
+
+  Permite abortar ANTES de conciliar en el servidor fiscal y evitar descuadres caja vs. factura.
+  Retorna `(es_duplicada, mensaje_error)`.
+  """
+  inicializar_bd()
+  ref_ingresada = str(datos.get("referencia", "")).strip()
+  if not ref_ingresada:
+    return False, ""
+  monto_bs = limpiar_monto(datos.get("monto_bs", 0))
+  monto_usd = limpiar_monto(datos.get("monto_usd", 0))
+  banco = str(datos.get("banco", "Banco de Venezuela")).strip()
+  fecha = str(datos.get("fecha") or "").strip() or datetime.now().strftime("%Y-%m-%d")
+  tipo = str(datos.get("tipo", "Ingreso")).strip()
+  descripcion = str(datos.get("descripcion", "")).strip()
+
+  ref_digits = re.sub(r"\D", "", ref_ingresada)
+  es_prefijo_auto = ref_ingresada.upper().startswith(("EFEC-", "DIG-"))
+  es_ref_significativa = bool(
+      ref_digits
+      and not es_prefijo_auto
+      and set(ref_digits) != {"0"}
+      and ref_ingresada not in ["0", "-", "N/A", "S/R", "000000000000000"]
+  )
+  negocio_id = datos.get("negocio_id")
+  conn = obtener_conexion_bd()
+  cursor = conn.cursor()
+  try:
+    if negocio_id is None:
+      negocio_id = _resolver_negocio_id_activo(cursor)
+    cond_neg, params_neg = _condicion_negocio_sql(negocio_id)
+    if es_ref_significativa:
+      cursor.execute(
+          f"""SELECT id FROM transacciones
+             WHERE referencia = ? AND (banco = ? OR (abs(monto_bs - ?) < 0.001 AND abs(monto_usd - ?) < 0.001 AND fecha = ?))
+             AND {cond_neg}""",
+          [ref_ingresada, banco, monto_bs, monto_usd, fecha, *params_neg],
+      )
+      if cursor.fetchone():
+        return (
+            True,
+            f"⚠️ ¡Rechazado! La referencia '{ref_ingresada}' de {banco} ya fue registrada"
+            " previamente para este comprobante.",
+        )
+    elif not es_prefijo_auto:
+      cursor.execute(
+          f"""SELECT id FROM transacciones
+             WHERE abs(monto_bs - ?) < 0.001 AND abs(monto_usd - ?) < 0.001 AND fecha = ? AND descripcion = ? AND tipo = ?
+             AND {cond_neg}""",
+          [monto_bs, monto_usd, fecha, descripcion, tipo, *params_neg],
+      )
+      if cursor.fetchone():
+        monto_txt = f"Bs. {monto_bs:,.2f}" if monto_bs > 0 else f"${monto_usd:,.2f}"
+        return (
+            True,
+            f"⚠️ ¡Rechazado! Ya existe un registro de {tipo} por {monto_txt} en fecha {fecha} con la misma descripción.",
+        )
+    return False, ""
   finally:
     conn.close()
 
@@ -1247,8 +1317,8 @@ def guardar_sesion_activa_db(sesion_datos: dict) -> bool:
         INSERT INTO sesion_activa (
             token_sesion, tipo_usuario, usuario_id, negocio_id,
             nombre_usuario, email_o_alias, codigo_negocio, nombre_negocio,
-            rol, fecha_inicio, fecha_expiracion
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            rol, fecha_inicio, fecha_expiracion, access_token, refresh_token
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             sesion_datos.get("token_sesion", ""),
@@ -1262,12 +1332,39 @@ def guardar_sesion_activa_db(sesion_datos: dict) -> bool:
             sesion_datos.get("rol", "ADMIN"),
             sesion_datos.get("fecha_inicio", datetime.now().isoformat()),
             sesion_datos.get("fecha_expiracion"),
+            sesion_datos.get("access_token", "") or "",
+            sesion_datos.get("refresh_token", "") or "",
         ),
     )
     conn.commit()
     return True
   except Exception as e:
     print(f"⚠️ Error al guardar sesión activa en BD: {e}")
+    return False
+  finally:
+    conn.close()
+
+
+def actualizar_tokens_sesion_db(access_token: str, refresh_token: str = "") -> bool:
+  """Actualiza los JWT (access/refresh) de la sesión activa sin alterar el resto de campos."""
+  inicializar_bd()
+  conn = obtener_conexion_bd()
+  cursor = conn.cursor()
+  try:
+    if refresh_token:
+      cursor.execute(
+          "UPDATE sesion_activa SET access_token = ?, refresh_token = ?",
+          (access_token or "", refresh_token),
+      )
+    else:
+      cursor.execute(
+          "UPDATE sesion_activa SET access_token = ?",
+          (access_token or "",),
+      )
+    conn.commit()
+    return True
+  except Exception as e:
+    print(f"⚠️ Error actualizando tokens JWT locales: {e}")
     return False
   finally:
     conn.close()

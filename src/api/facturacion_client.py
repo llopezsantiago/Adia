@@ -41,6 +41,9 @@ def _construir_headers(idempotency_key: str | None = None) -> dict[str, str]:
         "X-Usuario-Nombre": usuario_nombre,
         "X-Usuario-Rol": usuario_rol,
     }
+    jwt_tok = SessionManager.obtener_access_token()
+    if jwt_tok:
+        headers["Authorization"] = f"Bearer {jwt_tok}"
     token = os.getenv("ADIA_SYNC_TOKEN", os.getenv("SYNC_SECRET_TOKEN", SYNC_TOKEN)).strip()
     if token:
         headers["X-Sync-Token"] = token
@@ -58,6 +61,8 @@ def _extraer_error_respuesta(resp: requests.Response) -> tuple[str, str]:
                 return str(body["error"]), str(body.get("error_code", f"HTTP_{resp.status_code}"))
             if "detail" in body:
                 det = body["detail"]
+                if isinstance(det, dict):
+                    return str(det.get("error") or det), str(det.get("error_code") or f"HTTP_{resp.status_code}")
                 if isinstance(det, list) and det:
                     primer = det[0]
                     campo = ".".join(str(x) for x in primer.get("loc", []) if x != "body")
@@ -120,6 +125,13 @@ def _request_v1(
                     continue
 
             msg, code = _extraer_error_respuesta(resp)
+            if code == "TOKEN_EXPIRED" and intento == 0:
+                from src.api import auth_client
+                if auth_client.refrescar_tokens_remoto():
+                    headers = _construir_headers(idempotency_key=idempotency_key)
+                    continue
+            if code in ("ACCOUNT_SUSPENDED", "SESSION_REVOKED"):
+                SessionManager.cerrar_sesion()
             return {
                 "ok": False,
                 "error": msg,
@@ -371,4 +383,66 @@ def listar_auditoria(
         "GET",
         "/auditoria",
         params={"entidad": entidad, "limit": limit, "offset": offset},
+    )
+
+
+# =============================================================================
+# TESORERÍA MULTI-DISPOSITIVO (/api/v1/tesoreria/*)
+# =============================================================================
+
+def obtener_resumen_tesoreria_remoto(limit_fx: int = 50) -> dict[str, Any]:
+    return _request_v1("GET", "/tesoreria/resumen", params={"limit_fx": int(limit_fx)})
+
+
+def registrar_fx_remoto(
+    *,
+    operation_type: str,
+    usd_amount: float | str,
+    exchange_rate: float | str,
+    source_wallet_type: str,
+    target_wallet_type: str,
+    notes: str = "",
+    reference_pago_movil: str = "",
+    idempotency_key: str | None = None,
+) -> dict[str, Any]:
+    ikey = idempotency_key or generar_idempotency_key()
+    return _request_v1(
+        "POST",
+        "/tesoreria/fx",
+        json_body={
+            "idempotency_key": ikey,
+            "operation_type": operation_type,
+            "usd_amount": str(usd_amount),
+            "exchange_rate": str(exchange_rate),
+            "source_wallet_type": source_wallet_type,
+            "target_wallet_type": target_wallet_type,
+            "notes": (notes or "").strip(),
+            "reference_pago_movil": (reference_pago_movil or "").strip(),
+        },
+        idempotency_key=ikey,
+    )
+
+
+def registrar_movimiento_billetera_remoto(
+    *,
+    wallet_type: str,
+    tipo_movimiento: str,
+    monto: float | str,
+    notas: str = "",
+    permitir_negativo: bool = False,
+    idempotency_key: str | None = None,
+) -> dict[str, Any]:
+    ikey = idempotency_key or generar_idempotency_key()
+    return _request_v1(
+        "POST",
+        "/tesoreria/movimiento",
+        json_body={
+            "idempotency_key": ikey,
+            "wallet_type": wallet_type,
+            "tipo_movimiento": tipo_movimiento,
+            "monto": str(monto),
+            "notas": (notas or "").strip(),
+            "permitir_negativo": bool(permitir_negativo),
+        },
+        idempotency_key=ikey,
     )

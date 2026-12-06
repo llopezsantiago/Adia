@@ -15,6 +15,7 @@ from src.services.treasury_service import (
     validate_funds,
     register_fx_transaction,
     list_fx_transactions,
+    sincronizar_tesoreria_desde_nube,
     InsufficientFundsError,
     InvalidOperationError,
 )
@@ -412,7 +413,7 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
     def refrescar_historial_fx(inicial: bool = False):
         lista_historial_fx.controls.clear()
         try:
-            transacciones = list_fx_transactions(limit=5)
+            transacciones = list_fx_transactions(limit=10)
             if not transacciones:
                 lista_historial_fx.controls.append(
                     ft.Container(
@@ -616,6 +617,16 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
     refrescar_tarjetas_saldos(inicial=True)
     refrescar_historial_fx(inicial=True)
 
+    async def _sincronizar_nube_y_refrescar():
+        ok_sync = await asyncio.to_thread(sincronizar_tesoreria_desde_nube, 30)
+        if ok_sync:
+            refrescar_tarjetas_saldos()
+            refrescar_historial_fx()
+            validar_y_recalcular()
+
+    if page and hasattr(page, "run_task"):
+        page.run_task(_sincronizar_nube_y_refrescar)
+
     # ==========================================
     # 5. CONTENEDOR PRINCIPAL SCROLLABLE
     # ==========================================
@@ -684,7 +695,11 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
                     ft.TextButton(
                         "Actualizar",
                         icon=ft.Icons.REFRESH,
-                        on_click=lambda _: (refrescar_tarjetas_saldos(), refrescar_historial_fx()),
+                        on_click=lambda _: (
+                            page.run_task(_sincronizar_nube_y_refrescar)
+                            if (page and hasattr(page, "run_task"))
+                            else (refrescar_tarjetas_saldos(), refrescar_historial_fx())
+                        ),
                     ),
                 ],
             ),

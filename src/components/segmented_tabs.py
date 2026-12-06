@@ -56,12 +56,13 @@ class CyberSegmentedTabs(ft.Container):
         if margin is not None:
             self.margin = margin
 
+        compacto = len(self._items) >= 4
         botones: list[ft.Container] = []
         for valor, etiqueta, icono in self._items:
-            ico_ctrl = ft.Icon(icono, color=COLOR_TEXT_MUTED, size=15) if icono is not None else None
+            ico_ctrl = ft.Icon(icono, color=COLOR_TEXT_MUTED, size=13 if compacto else 15) if icono is not None else None
             txt_ctrl = ft.Text(
                 etiqueta,
-                size=11,
+                size=10 if compacto else 11,
                 weight=ft.FontWeight.W_500,
                 color=COLOR_TEXT_MUTED,
                 no_wrap=True,
@@ -73,13 +74,16 @@ class CyberSegmentedTabs(ft.Container):
                 expand=True,
                 ink=True,
                 border_radius=ft.BorderRadius.all(12),
-                padding=ft.Padding.symmetric(vertical=9 if ico_ctrl is not None else 7, horizontal=6),
+                padding=ft.Padding.symmetric(
+                    vertical=9 if ico_ctrl is not None else 7,
+                    horizontal=3 if compacto else 6,
+                ),
                 alignment=ft.Alignment(0, 0),
                 on_click=lambda _e, v=valor: self.select(v, notify=True),
                 content=ft.Row(
                     alignment=ft.MainAxisAlignment.CENTER,
                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                    spacing=5 if ico_ctrl is not None else 0,
+                    spacing=(3 if compacto else 5) if ico_ctrl is not None else 0,
                     controls=row_controls,
                 ),
             )

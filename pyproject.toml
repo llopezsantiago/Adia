@@ -27,12 +27,17 @@ exclude = [
     "Android",
     "seed_demo_database.py",
     "flet.yaml",
+    ".flet",
+    ".git",
+    ".env",
+    ".env.*",
     ".venv",
     "venv",
     "build",
     "*.db",
     "*.db-wal",
     "*.db-shm",
+    "*.db-journal",
     "*.log",
 ]
 
@@ -46,7 +51,7 @@ split_per_abi = false
 
 [tool.flet.android.manifest_application]
 label = "Adia"
-allowBackup = true
+allowBackup = false
 usesCleartextTraffic = false
 
 [tool.flet.android.permission]

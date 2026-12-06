@@ -24,9 +24,29 @@ from src.database.database import (
 import src.services.cloud_sync_service as cloud_sync
 
 
+def _resolver_codigo_negocio(negocio_id: int | None) -> str:
+    """Resuelve el código de vinculación priorizando la sesión JWT activa si coincide el negocio."""
+    cod_ses = SessionManager.obtener_codigo_negocio().strip().upper()
+    neg_ses = SessionManager.obtener_negocio_id()
+    if cod_ses and (not negocio_id or not neg_ses or int(neg_ses) == int(negocio_id)):
+        return cod_ses
+    if negocio_id:
+        info_n = obtener_negocio_por_id(int(negocio_id))
+        if info_n and info_n.get("codigo_vinculacion"):
+            return str(info_n["codigo_vinculacion"]).strip().upper()
+    return cod_ses
+
+
 def obtener_info_negocio(negocio_id: int) -> dict[str, Any] | None:
     """Obtiene los datos completos de la empresa, incluyendo su código de vinculación."""
-    return obtener_negocio_por_id(negocio_id)
+    info = obtener_negocio_por_id(negocio_id)
+    if not info:
+        return None
+    cod_aut = _resolver_codigo_negocio(negocio_id)
+    if cod_aut and str(info.get("codigo_vinculacion") or "").strip().upper() != cod_aut:
+        info = dict(info)
+        info["codigo_vinculacion"] = cod_aut
+    return info
 
 
 def listar_empleados(negocio_id: int) -> list[dict[str, Any]]:
@@ -41,12 +61,8 @@ def sincronizar_empleados_remotos_a_local(
     Retorna la cantidad de operadores nuevos o actualizados localmente.
     """
     cod = str(codigo_negocio or "").strip().upper()
-    if not cod and negocio_id:
-        info_n = obtener_negocio_por_id(negocio_id)
-        if info_n:
-            cod = str(info_n.get("codigo_vinculacion") or "").strip().upper()
     if not cod:
-        cod = SessionManager.obtener_codigo_negocio().strip().upper()
+        cod = _resolver_codigo_negocio(negocio_id)
     if not cod:
         return 0
 
@@ -120,8 +136,7 @@ def crear_empleado_manual(
         # Sincronizar operador con la nube en segundo plano para no bloquear el hilo UI
         def _sync_nuevo_emp():
             try:
-                info_n = obtener_negocio_por_id(negocio_id)
-                cod = info_n.get("codigo_vinculacion") if info_n else SessionManager.obtener_codigo_negocio()
+                cod = _resolver_codigo_negocio(negocio_id)
                 if cod:
                     cloud_sync.sincronizar_empleado_cloud(cod, {
                         "nombre": nombre_limpio,
@@ -165,11 +180,18 @@ def toggle_estado_empleado(empleado_id: int, activo_actual: bool) -> tuple[bool,
             if s and s.get("tipo_usuario") == "EMPLEADO" and s.get("usuario_id") == empleado_id:
                 SessionManager.cerrar_sesion()
 
-        # Replicar cambio de estado en la nube en segundo plano para expulsar al operador en su teléfono
+        # Replicar cambio de estado en la nube + revocar JWT del operador al instante en servidor
         def _sync_estado_emp():
             try:
-                info_n = obtener_negocio_por_id(emp_info["negocio_id"])
-                cod = info_n.get("codigo_vinculacion") if info_n else SessionManager.obtener_codigo_negocio()
+                from src.api import auth_client
+                auth_client.cambiar_estado_empleado_remoto(
+                    nombre=emp_info["nombre"],
+                    activo=nuevo_estado,
+                )
+            except Exception as e_a:
+                print(f"⚠️ Aviso al revocar JWT del empleado en servidor: {e_a}")
+            try:
+                cod = _resolver_codigo_negocio(emp_info["negocio_id"])
                 if cod:
                     cloud_sync.cambiar_estado_empleado_cloud(cod, emp_info["nombre"], nuevo_estado)
             except Exception as e_s:
@@ -205,8 +227,7 @@ def eliminar_empleado(empleado_id: int) -> tuple[bool, str]:
         # Eliminar también de la nube en segundo plano
         def _sync_del_emp():
             try:
-                info_n = obtener_negocio_por_id(emp_info["negocio_id"])
-                cod = info_n.get("codigo_vinculacion") if info_n else SessionManager.obtener_codigo_negocio()
+                cod = _resolver_codigo_negocio(emp_info["negocio_id"])
                 if cod:
                     cloud_sync.eliminar_empleado_cloud(cod, emp_info["nombre"])
             except Exception:

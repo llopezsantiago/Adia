@@ -4,7 +4,13 @@ import flet as ft
 from src.core.session import SessionManager
 from src.api.config_remoto import enviar_comprobante_remoto as procesar_comprobante
 from src.api import facturacion_client as api_fact
-from src.database.database import guardar_transaccion, limpiar_monto, eliminar_transaccion_por_referencia
+from src.services import fiscal_service
+from src.database.database import (
+    guardar_transaccion,
+    limpiar_monto,
+    eliminar_transaccion_por_referencia,
+    verificar_duplicado_transaccion,
+)
 from src.services.treasury_service import (
     get_wallets_summary,
     validate_funds,
@@ -13,7 +19,7 @@ from src.services.treasury_service import (
 )
 from src.utils.bcv_module import actualizar_tasas_bcv_red, obtener_tasas_bcv_cache
 from src.utils.currency_input import formatear_monto_ve
-from src.utils.feedback import mostrar_snackbar, mostrar_alerta
+from src.utils.feedback import abrir_dialogo, cerrar_dialogo, mostrar_snackbar, mostrar_alerta
 from src.components.segmented_tabs import CyberSegmentedTabs
 from src.theme.colors import (
     COLOR_BG,
@@ -23,6 +29,7 @@ from src.theme.colors import (
     COLOR_ACCENT_SECONDARY,
     COLOR_INCOME,
     COLOR_EXPENSE,
+    COLOR_WARN,
     COLOR_TEXT_PRIMARY,
     COLOR_TEXT_MUTED,
     COLOR_ON_ACCENT,
@@ -115,20 +122,108 @@ def crear_formulario_registro(
 
     lbl_info_doc_fiscal = ft.Text(
         "Cargando facturas y notas de entrega pendientes...",
-        size=11,
+        size=10,
         color=COLOR_TEXT_MUTED,
         max_lines=2,
         overflow=ft.TextOverflow.ELLIPSIS,
     )
 
-    def _al_seleccionar_doc_fiscal(_e=None):
+    ico_doc_sel = ft.Icon(ft.Icons.RECEIPT_LONG_OUTLINED, size=18, color=COLOR_TEXT_MUTED)
+    box_ico_doc_sel = ft.Container(
+        width=34,
+        height=34,
+        border_radius=ft.BorderRadius.all(10),
+        bgcolor=ft.Colors.with_opacity(0.12, COLOR_TEXT_MUTED),
+        alignment=ft.Alignment(0, 0),
+        content=ico_doc_sel,
+    )
+    lbl_doc_sel_titulo = ft.Text(
+        "Cargando documentos...",
+        size=12,
+        weight=ft.FontWeight.BOLD,
+        color=COLOR_TEXT_MUTED,
+        max_lines=1,
+        overflow=ft.TextOverflow.ELLIPSIS,
+    )
+    lbl_doc_sel_sub = ft.Text(
+        "Toca para elegir una Factura o Nota de Entrega",
+        size=10,
+        color=COLOR_TEXT_MUTED,
+        max_lines=1,
+        overflow=ft.TextOverflow.ELLIPSIS,
+    )
+
+    def _badge_doc(texto: str, color: str) -> ft.Container:
+        return ft.Container(
+            bgcolor=ft.Colors.with_opacity(0.15, color),
+            padding=ft.Padding.symmetric(horizontal=6, vertical=2),
+            border_radius=ft.BorderRadius.all(6),
+            content=ft.Text(texto, size=9, weight=ft.FontWeight.BOLD, color=color),
+        )
+
+    def _altura_modal_doc(base: int = 380) -> int:
+        try:
+            h_pag = getattr(page, "height", None) or 0
+            if h_pag and float(h_pag) > 300:
+                return min(base, max(280, int(float(h_pag) * 0.50)))
+        except Exception:
+            pass
+        return base
+
+    def _refrescar_boton_selector_doc(actualizar_ui: bool = True):
         doc_id = str(dropdown_documento_fiscal.value or "").strip()
         doc_obj = docs_pendientes_map.get(doc_id)
         if doc_obj:
+            es_tf = doc_obj.get("_source") == "tfhka"
+            col_doc = COLOR_ACCENT if es_tf else COLOR_WARN
+            num = str(doc_obj.get("numero_documento") or "DOC")
             cli = str(doc_obj.get("cliente_razon_social_snapshot") or "Cliente")
             saldo = float(doc_obj.get("saldo_pendiente_bs") or 0)
-            lbl_info_doc_fiscal.value = f"Cliente: {cli} · Saldo pendiente: Bs. {formatear_monto_ve(saldo)}"
-            lbl_info_doc_fiscal.color = COLOR_ACCENT
+
+            ico_doc_sel.name = ft.Icons.CLOUD_DONE_ROUNDED if es_tf else ft.Icons.LOCAL_SHIPPING_ROUNDED
+            ico_doc_sel.color = col_doc
+            box_ico_doc_sel.bgcolor = ft.Colors.with_opacity(0.14, col_doc)
+            lbl_doc_sel_titulo.value = num
+            lbl_doc_sel_titulo.color = COLOR_TEXT_PRIMARY
+            lbl_doc_sel_sub.value = f"{cli} · Saldo Bs. {formatear_monto_ve(saldo)}"
+            lbl_doc_sel_sub.color = col_doc
+            btn_selector_doc.border = ft.Border.all(1, ft.Colors.with_opacity(0.45, col_doc))
+        else:
+            ico_doc_sel.name = ft.Icons.RECEIPT_LONG_OUTLINED
+            ico_doc_sel.color = COLOR_TEXT_MUTED
+            box_ico_doc_sel.bgcolor = ft.Colors.with_opacity(0.12, COLOR_TEXT_MUTED)
+            lbl_doc_sel_titulo.value = (
+                "Seleccionar documento..." if docs_pendientes_map else "Sin documentos pendientes"
+            )
+            lbl_doc_sel_titulo.color = COLOR_TEXT_MUTED
+            lbl_doc_sel_sub.value = (
+                "Toca aquí para elegir Factura o Nota de Entrega"
+                if docs_pendientes_map
+                else "Emite una Factura TFHKA o Nota de Entrega"
+            )
+            lbl_doc_sel_sub.color = COLOR_TEXT_MUTED
+            btn_selector_doc.border = ft.Border.all(1, COLOR_BORDER_SUBTLE)
+
+        if actualizar_ui:
+            try:
+                btn_selector_doc.update()
+            except Exception:
+                pass
+
+    def _al_seleccionar_doc_fiscal(_e=None):
+        doc_id = str(dropdown_documento_fiscal.value or "").strip()
+        doc_obj = docs_pendientes_map.get(doc_id)
+        _refrescar_boton_selector_doc(actualizar_ui=True)
+        if doc_obj:
+            cli = str(doc_obj.get("cliente_razon_social_snapshot") or "Cliente")
+            total_pend = len(docs_pendientes_map)
+            suf_lista = (
+                f" · {total_pend} pendientes (toca para cambiar)"
+                if total_pend > 1
+                else " · Toca la tarjeta para ver detalle"
+            )
+            lbl_info_doc_fiscal.value = f"Listo para conciliar{suf_lista}"
+            lbl_info_doc_fiscal.color = COLOR_TEXT_MUTED
             if not (txt_origen.value or "").strip():
                 txt_origen.value = cli
                 try:
@@ -143,15 +238,298 @@ def crear_formulario_registro(
         except Exception:
             pass
 
-    # Dropdown OBLIGATORIO para aplicar/abonar cada entrada de dinero a una Factura o Nota de Entrega
+    def _abrir_selector_documento_cobro(_e=None):
+        if page is None:
+            return
+        txt_buscar_doc = ft.TextField(
+            hint_text="Buscar por N°, control o cliente...",
+            prefix_icon=ft.Icons.SEARCH_ROUNDED,
+            border=borde_campo,
+            bgcolor=COLOR_SURFACE_HIGH,
+            text_size=12,
+            content_padding=ft.Padding.symmetric(horizontal=12, vertical=10),
+        )
+        col_lista_docs_modal = ft.Column(spacing=8)
+
+        def _render_lista_modal(filtro: str = ""):
+            q = (filtro or "").strip().lower()
+            col_lista_docs_modal.controls.clear()
+            sel_actual = str(dropdown_documento_fiscal.value or "").strip()
+
+            docs_items = list(docs_pendientes_map.values())
+            filtrados = []
+            for d in docs_items:
+                haystack = " ".join(
+                    [
+                        str(d.get("numero_documento") or ""),
+                        str(d.get("control_number") or ""),
+                        str(d.get("cliente_razon_social_snapshot") or ""),
+                        str(d.get("customer_rif") or d.get("cliente_rif_snapshot") or ""),
+                    ]
+                ).lower()
+                if not q or q in haystack:
+                    filtrados.append(d)
+
+            if not filtrados:
+                col_lista_docs_modal.controls.append(
+                    ft.Container(
+                        bgcolor=COLOR_SURFACE,
+                        border_radius=ft.BorderRadius.all(14),
+                        border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+                        padding=ft.Padding.symmetric(vertical=24, horizontal=14),
+                        alignment=ft.Alignment(0, 0),
+                        content=ft.Column(
+                            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                            spacing=6,
+                            controls=[
+                                ft.Icon(ft.Icons.RECEIPT_LONG_OUTLINED, size=26, color=COLOR_TEXT_MUTED),
+                                ft.Text(
+                                    "No hay documentos que coincidan."
+                                    if q
+                                    else "No hay documentos pendientes por cobrar.",
+                                    size=11,
+                                    color=COLOR_TEXT_MUTED,
+                                    text_align=ft.TextAlign.CENTER,
+                                ),
+                            ],
+                        ),
+                    )
+                )
+            else:
+                for d in filtrados:
+                    dk = str(d.get("id") or "")
+                    es_sel = dk == sel_actual
+                    es_tf = d.get("_source") == "tfhka"
+                    col_tipo = COLOR_ACCENT if es_tf else COLOR_WARN
+                    saldo = float(d.get("saldo_pendiente_bs") or 0)
+                    est_pago = str(
+                        d.get("payment_status") or d.get("estado_cobro") or "PENDIENTE"
+                    ).upper()
+                    col_est = COLOR_ACCENT if est_pago == "ABONADO_PARCIAL" else COLOR_WARN
+                    lbl_est = "ABONADO" if est_pago == "ABONADO_PARCIAL" else "PENDIENTE"
+
+                    if es_tf:
+                        titulo_card = f"FAC #{d.get('internal_number') or ''}"
+                        ctrl = str(d.get("control_number") or "").strip()
+                        sub_ctrl = f"Control: {ctrl}" if ctrl else "Factura Digital TFHKA"
+                    else:
+                        titulo_card = str(d.get("numero_documento") or "NOTA DE ENTREGA")
+                        sub_ctrl = "Nota de Entrega · Operativa"
+
+                    cli_nom = str(d.get("cliente_razon_social_snapshot") or "Cliente")
+                    cli_rif = str(d.get("customer_rif") or d.get("cliente_rif_snapshot") or "").strip()
+                    linea_cli = f"{cli_nom} · {cli_rif}" if cli_rif else cli_nom
+
+                    def _elegir(_ev, key_sel=dk):
+                        dropdown_documento_fiscal.value = key_sel
+                        _al_seleccionar_doc_fiscal()
+                        cerrar_dialogo(page, dlg_docs)
+
+                    col_lista_docs_modal.controls.append(
+                        ft.Container(
+                            gradient=gradiente_holo() if es_sel else gradiente_glass(),
+                            bgcolor=COLOR_SURFACE,
+                            padding=ft.Padding.all(12),
+                            border_radius=ft.BorderRadius.all(15),
+                            border=ft.Border.all(
+                                1.4 if es_sel else 1,
+                                COLOR_ACCENT if es_sel else COLOR_BORDER_SUBTLE,
+                            ),
+                            shadow=sombra_glow(COLOR_ACCENT, blur=10, opacity=0.14) if es_sel else None,
+                            ink=True,
+                            on_click=_elegir,
+                            content=ft.Column(
+                                spacing=6,
+                                controls=[
+                                    ft.Row(
+                                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                        spacing=8,
+                                        controls=[
+                                            ft.Container(
+                                                width=30,
+                                                height=30,
+                                                border_radius=ft.BorderRadius.all(9),
+                                                bgcolor=ft.Colors.with_opacity(0.14, col_tipo),
+                                                alignment=ft.Alignment(0, 0),
+                                                content=ft.Icon(
+                                                    ft.Icons.CLOUD_DONE_ROUNDED
+                                                    if es_tf
+                                                    else ft.Icons.LOCAL_SHIPPING_ROUNDED,
+                                                    size=16,
+                                                    color=col_tipo,
+                                                ),
+                                            ),
+                                            ft.Column(
+                                                expand=True,
+                                                spacing=1,
+                                                controls=[
+                                                    ft.Text(
+                                                        titulo_card,
+                                                        size=12,
+                                                        weight=ft.FontWeight.BOLD,
+                                                        color=COLOR_TEXT_PRIMARY,
+                                                        max_lines=1,
+                                                        overflow=ft.TextOverflow.ELLIPSIS,
+                                                    ),
+                                                    ft.Text(
+                                                        sub_ctrl,
+                                                        size=10,
+                                                        color=COLOR_INCOME if es_tf else COLOR_WARN,
+                                                        max_lines=1,
+                                                        overflow=ft.TextOverflow.ELLIPSIS,
+                                                    ),
+                                                ],
+                                            ),
+                                            ft.Column(
+                                                horizontal_alignment=ft.CrossAxisAlignment.END,
+                                                spacing=3,
+                                                controls=[
+                                                    _badge_doc("TFHKA" if es_tf else "NE", col_tipo),
+                                                    _badge_doc(lbl_est, col_est),
+                                                ],
+                                            ),
+                                        ],
+                                    ),
+                                    ft.Text(
+                                        linea_cli,
+                                        size=11,
+                                        color=COLOR_TEXT_MUTED,
+                                        max_lines=1,
+                                        overflow=ft.TextOverflow.ELLIPSIS,
+                                    ),
+                                    ft.Divider(height=4, color=COLOR_BORDER_SUBTLE),
+                                    ft.Row(
+                                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                        controls=[
+                                            ft.Text("Saldo pendiente", size=10, color=COLOR_TEXT_MUTED),
+                                            ft.Row(
+                                                spacing=6,
+                                                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                                controls=[
+                                                    ft.Text(
+                                                        f"Bs. {formatear_monto_ve(saldo)}",
+                                                        size=13,
+                                                        weight=ft.FontWeight.W_800,
+                                                        color=COLOR_ACCENT if es_sel else COLOR_TEXT_PRIMARY,
+                                                    ),
+                                                    ft.Icon(
+                                                        ft.Icons.CHECK_CIRCLE_ROUNDED,
+                                                        size=16,
+                                                        color=COLOR_ACCENT,
+                                                    )
+                                                    if es_sel
+                                                    else ft.Container(),
+                                                ],
+                                            ),
+                                        ],
+                                    ),
+                                ],
+                            ),
+                        )
+                    )
+            try:
+                col_lista_docs_modal.update()
+            except Exception:
+                pass
+
+        txt_buscar_doc.on_change = lambda ev: _render_lista_modal(ev.control.value or "")
+
+        async def _refrescar_en_modal(_ev=None):
+            await cargar_documentos_pendientes_bg()
+            _render_lista_modal(txt_buscar_doc.value or "")
+
+        _render_lista_modal("")
+
+        dlg_docs = ft.AlertDialog(
+            bgcolor=COLOR_BG,
+            shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(22)),
+            title_padding=ft.Padding.only(left=18, right=14, top=16, bottom=6),
+            content_padding=ft.Padding.only(left=16, right=12, top=6, bottom=8),
+            actions_padding=ft.Padding.only(left=16, right=16, bottom=12, top=4),
+            title=ft.Row(
+                spacing=10,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[
+                    ft.Container(
+                        width=34,
+                        height=34,
+                        border_radius=ft.BorderRadius.all(10),
+                        gradient=gradiente_holo(),
+                        border=ft.Border.all(1, ft.Colors.with_opacity(0.45, COLOR_ACCENT)),
+                        alignment=ft.Alignment(0, 0),
+                        content=ft.Icon(ft.Icons.RECEIPT_LONG_ROUNDED, color=COLOR_ACCENT, size=18),
+                    ),
+                    ft.Column(
+                        expand=True,
+                        spacing=1,
+                        controls=[
+                            ft.Text("Documentos por Cobrar", size=15, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
+                            ft.Text("Facturas TFHKA y Notas de Entrega", size=10, color=COLOR_TEXT_MUTED),
+                        ],
+                    ),
+                    ft.IconButton(
+                        ft.Icons.REFRESH_ROUNDED,
+                        icon_size=18,
+                        icon_color=COLOR_TEXT_MUTED,
+                        tooltip="Actualizar lista",
+                        on_click=lambda _: page.run_task(_refrescar_en_modal) if hasattr(page, "run_task") else None,
+                    ),
+                ],
+            ),
+            content=ft.Container(
+                width=330,
+                height=_altura_modal_doc(390),
+                padding=ft.Padding.only(top=4, right=4),
+                content=ft.Column(
+                    spacing=10,
+                    controls=[
+                        txt_buscar_doc,
+                        ft.Container(
+                            expand=True,
+                            content=ft.Column(
+                                scroll=ft.ScrollMode.AUTO,
+                                spacing=8,
+                                controls=[col_lista_docs_modal],
+                            ),
+                        ),
+                    ],
+                ),
+            ),
+            actions=[
+                ft.TextButton("Cerrar", on_click=lambda _: cerrar_dialogo(page, dlg_docs)),
+            ],
+        )
+        abrir_dialogo(page, dlg_docs)
+
+    btn_selector_doc = ft.Container(
+        bgcolor=COLOR_SURFACE_HIGH,
+        border_radius=ft.BorderRadius.all(12),
+        border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+        padding=ft.Padding.symmetric(horizontal=10, vertical=10),
+        ink=True,
+        on_click=_abrir_selector_documento_cobro,
+        content=ft.Row(
+            spacing=10,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            controls=[
+                box_ico_doc_sel,
+                ft.Column(
+                    expand=True,
+                    spacing=2,
+                    controls=[lbl_doc_sel_titulo, lbl_doc_sel_sub],
+                ),
+                ft.Icon(ft.Icons.KEYBOARD_ARROW_DOWN_ROUNDED, color=COLOR_ACCENT, size=20),
+            ],
+        ),
+    )
+
+    # Control de estado oculto (mantiene compatibilidad con pruebas automatizadas)
     dropdown_documento_fiscal = ft.Dropdown(
         label="Factura / Nota de Entrega",
         hint_text="Selecciona el documento a cobrar o abonar",
-        col={"xs": 12, "sm": 12},
-        expand=True,
-        border=borde_campo,
-        text_size=13,
-        bgcolor=COLOR_SURFACE_HIGH,
+        visible=False,
         value=None,
         options=[],
         on_select=_al_seleccionar_doc_fiscal,
@@ -376,7 +754,6 @@ def crear_formulario_registro(
             txt_origen.label = "Proveedor / Beneficiario"
             txt_origen.hint_text = "Nombre del proveedor o persona a pagar"
             dropdown_documento_fiscal.value = None
-            dropdown_documento_fiscal.visible = False
             bloque_documento_fiscal.visible = False
         else:
             txt_btn_guardar.value = "Confirmar y Guardar Cobro"
@@ -393,8 +770,8 @@ def crear_formulario_registro(
                 modo = list(sel)[0] if isinstance(sel, (list, tuple, set)) and len(sel) > 0 else (sel if isinstance(sel, str) else "pago_movil")
             txt_origen.label = "Nombre / Emisor" if modo == "pago_movil" else "Cliente / Pagador"
             txt_origen.hint_text = "Nombre del pagador o cliente"
-            dropdown_documento_fiscal.visible = True
             bloque_documento_fiscal.visible = True
+            _refrescar_boton_selector_doc(actualizar_ui=True)
 
         try:
             dropdown_categoria.update()
@@ -959,11 +1336,41 @@ def crear_formulario_registro(
                 _persistir_local_y_limpiar()
                 return
 
-            # 4. Flujo INGRESO: conciliar PRIMERO contra el servidor Ubuntu (evita descuadre entre caja y factura)
+            # 4. Flujo INGRESO: pre-validar duplicado en SQLite local ANTES de conciliar contra el servidor
+            es_dup_local, msg_dup_local = verificar_duplicado_transaccion(datos)
+            if es_dup_local:
+                mostrar_alerta(page, "Comprobante Duplicado", msg_dup_local)
+                return
+
+            # Conciliar PRIMERO contra el servidor Ubuntu (evita descuadre entre caja y factura)
             monto_para_doc = monto_bs_num if moneda_op == "VES" else monto_usd_num
             tasa_para_doc = tasa_v if tasa_v > 0 else 56.50
             tipo_cobro_api = modo
             ikey_conc = api_fact.generar_idempotency_key()
+            es_doc_tfhka = bool(doc_sel_obj and doc_sel_obj.get("_source") == "tfhka")
+
+            def _ejecutar_conciliacion_remota() -> dict:
+                if es_doc_tfhka:
+                    return fiscal_service.registrar_pago_tfhka(
+                        document_id=doc_fiscal_id,
+                        amount=f"{monto_para_doc:.2f}",
+                        currency=moneda_op,
+                        exchange_rate=f"{tasa_para_doc:.4f}",
+                        payment_method=tipo_cobro_api,
+                        reference=ref_val,
+                        bank_or_channel=banco_op,
+                        idempotency_key=ikey_conc,
+                    )
+                return api_fact.conciliar_pago(
+                    documento_id=doc_fiscal_id,
+                    monto_pago=f"{monto_para_doc:.2f}",
+                    moneda_pago=moneda_op,
+                    tasa_cambio_aplicada=f"{tasa_para_doc:.4f}",
+                    tipo_cobro=tipo_cobro_api,
+                    referencia_pago=ref_val,
+                    banco_o_canal=banco_op,
+                    idempotency_key=ikey_conc,
+                )
 
             if page and hasattr(page, "run_task"):
                 async def _conciliar_y_guardar_async():
@@ -974,17 +1381,7 @@ def crear_formulario_registro(
                     except Exception:
                         pass
                     try:
-                        res_c = await asyncio.to_thread(
-                            api_fact.conciliar_pago,
-                            documento_id=doc_fiscal_id,
-                            monto_pago=f"{monto_para_doc:.2f}",
-                            moneda_pago=moneda_op,
-                            tasa_cambio_aplicada=f"{tasa_para_doc:.4f}",
-                            tipo_cobro=tipo_cobro_api,
-                            referencia_pago=ref_val,
-                            banco_o_canal=banco_op,
-                            idempotency_key=ikey_conc,
-                        )
+                        res_c = await asyncio.to_thread(_ejecutar_conciliacion_remota)
                         if not res_c.get("ok"):
                             mostrar_alerta(
                                 page,
@@ -995,11 +1392,21 @@ def crear_formulario_registro(
                             return
 
                         d_c = res_c.get("data") or {}
-                        det_doc = (
-                            f"Doc {d_c.get('documento_estado_cobro', 'OK')} "
-                            f"(Saldo Bs. {formatear_monto_ve(d_c.get('documento_saldo_pendiente_bs') or 0)})"
-                        )
+                        if es_doc_tfhka:
+                            est_c = d_c.get("document_payment_status", "OK")
+                            sal_c = d_c.get("document_balance_due_bs") or 0
+                            det_doc = f"TFHKA {est_c} (Saldo Bs. {formatear_monto_ve(sal_c)})"
+                        else:
+                            det_doc = (
+                                f"Doc {d_c.get('documento_estado_cobro', 'OK')} "
+                                f"(Saldo Bs. {formatear_monto_ve(d_c.get('documento_saldo_pendiente_bs') or 0)})"
+                            )
                         _persistir_local_y_limpiar(detalle_doc_ok=det_doc)
+                        try:
+                            from src.views.billing_view import invalidar_cache_facturacion
+                            invalidar_cache_facturacion(solo_datos=True)
+                        except Exception:
+                            pass
                         await cargar_documentos_pendientes_bg()
                     finally:
                         btn_guardar.disabled = False
@@ -1015,16 +1422,7 @@ def crear_formulario_registro(
 
                 page.run_task(_conciliar_y_guardar_async)
             else:
-                res_c = api_fact.conciliar_pago(
-                    documento_id=doc_fiscal_id,
-                    monto_pago=f"{monto_para_doc:.2f}",
-                    moneda_pago=moneda_op,
-                    tasa_cambio_aplicada=f"{tasa_para_doc:.4f}",
-                    tipo_cobro=tipo_cobro_api,
-                    referencia_pago=ref_val,
-                    banco_o_canal=banco_op,
-                    idempotency_key=ikey_conc,
-                )
+                res_c = _ejecutar_conciliacion_remota()
                 if not res_c.get("ok"):
                     mostrar_alerta(
                         page,
@@ -1081,7 +1479,8 @@ def crear_formulario_registro(
                         ),
                     ],
                 ),
-                ft.Row([dropdown_documento_fiscal]),
+                btn_selector_doc,
+                dropdown_documento_fiscal,
                 lbl_info_doc_fiscal,
             ],
         ),
@@ -1221,38 +1620,96 @@ def crear_formulario_registro(
         except Exception:
             pass
 
-    # 7. Cargar documentos pendientes en segundo plano (cliente delgado, sin bloquear UI)
+    # 7. Cargar documentos pendientes en segundo plano (Facturas TFHKA + Notas de Entrega NO facturadas)
     async def cargar_documentos_pendientes_bg():
         try:
-            r_pend = await asyncio.to_thread(api_fact.listar_documentos, estado_cobro="PENDIENTE", limit=25)
-            r_parc = await asyncio.to_thread(api_fact.listar_documentos, estado_cobro="ABONADO_PARCIAL", limit=25)
-            docs_abiertos = []
-            if r_pend.get("ok"):
-                docs_abiertos.extend(r_pend.get("data") or [])
-            if r_parc.get("ok"):
-                docs_abiertos.extend(r_parc.get("data") or [])
+            r_tf_pend, r_tf_parc, r_ne_abiertas = await asyncio.gather(
+                asyncio.to_thread(
+                    fiscal_service.listar_documentos_tfhka,
+                    status="issued",
+                    payment_status="PENDIENTE",
+                    limit=25,
+                ),
+                asyncio.to_thread(
+                    fiscal_service.listar_documentos_tfhka,
+                    status="issued",
+                    payment_status="ABONADO_PARCIAL",
+                    limit=25,
+                ),
+                asyncio.to_thread(
+                    fiscal_service.listar_notas_entrega_pendientes_tfhka,
+                    limit=40,
+                ),
+            )
 
-            if not r_pend.get("ok") and not r_parc.get("ok") and docs_pendientes_map:
+            alguno_ok = any(r.get("ok") for r in (r_tf_pend, r_tf_parc, r_ne_abiertas))
+            if not alguno_ok and docs_pendientes_map:
                 return
 
             docs_pendientes_map.clear()
             opciones = []
-            for d in docs_abiertos:
-                if d.get("tipo_documento") == "NOTA_CREDITO":
+
+            # 7.1 Facturas Digitales TFHKA pendientes / abonadas parcialmente
+            tfhka_vistos: set[str] = set()
+            for r_tf in (r_tf_pend, r_tf_parc):
+                if not r_tf.get("ok"):
                     continue
-                if d.get("estado_fiscal") not in ("EMITIDO", "CONTINGENCIA"):
-                    continue
-                doc_key = str(d["id"])
-                docs_pendientes_map[doc_key] = d
-                num = d.get("numero_documento") or "DOC"
-                cli = str(d.get("cliente_razon_social_snapshot") or "")[:18]
-                saldo = float(d.get("saldo_pendiente_bs") or 0)
-                opciones.append(
-                    ft.dropdown.Option(
-                        key=doc_key,
-                        text=f"{num} · {cli} (Saldo Bs. {formatear_monto_ve(saldo)})",
+                for d in (r_tf.get("data") or []):
+                    if str(d.get("doc_type") or "01") == "02":
+                        continue
+                    doc_key = str(d.get("id") or "").strip()
+                    if not doc_key or doc_key in tfhka_vistos:
+                        continue
+                    saldo = float(
+                        d.get("balance_due_bs")
+                        if d.get("balance_due_bs") is not None
+                        else (d.get("grand_total") or 0)
                     )
-                )
+                    if saldo <= 0.005:
+                        continue
+                    tfhka_vistos.add(doc_key)
+                    ctrl = str(d.get("control_number") or "").strip()
+                    num_fmt = f"FAC #{d.get('internal_number') or ''}" + (f" · Ctrl {ctrl}" if ctrl else "")
+                    cli_full = str(d.get("customer_name") or "")
+                    doc_norm = {
+                        **d,
+                        "_source": "tfhka",
+                        "id": doc_key,
+                        "numero_documento": num_fmt.strip(),
+                        "cliente_razon_social_snapshot": cli_full,
+                        "saldo_pendiente_bs": saldo,
+                    }
+                    docs_pendientes_map[doc_key] = doc_norm
+                    opciones.append(
+                        ft.dropdown.Option(
+                            key=doc_key,
+                            text=f"{num_fmt.strip()} · {cli_full[:16]} (Bs. {formatear_monto_ve(saldo)})",
+                        )
+                    )
+
+            # 7.2 Notas de Entrega operativas (excluye las ya convertidas a Factura TFHKA para evitar doble cobro)
+            ne_vistos: set[str] = set()
+            if r_ne_abiertas.get("ok"):
+                for d in (r_ne_abiertas.get("data") or []):
+                    if d.get("estado_cobro") not in ("PENDIENTE", "ABONADO_PARCIAL"):
+                        continue
+                    doc_key = str(d.get("id") or "").strip()
+                    if not doc_key or doc_key in ne_vistos:
+                        continue
+                    saldo = float(d.get("saldo_pendiente_bs") or 0)
+                    if saldo <= 0.005:
+                        continue
+                    ne_vistos.add(doc_key)
+                    doc_norm = {**d, "_source": "v1"}
+                    docs_pendientes_map[doc_key] = doc_norm
+                    num = d.get("numero_documento") or "NE"
+                    cli = str(d.get("cliente_razon_social_snapshot") or "")[:16]
+                    opciones.append(
+                        ft.dropdown.Option(
+                            key=doc_key,
+                            text=f"{num} · {cli} (Bs. {formatear_monto_ve(saldo)})",
+                        )
+                    )
 
             dropdown_documento_fiscal.options = opciones
             val_prev = str(dropdown_documento_fiscal.value or "").strip()
@@ -1262,10 +1719,11 @@ def crear_formulario_registro(
                 _al_seleccionar_doc_fiscal()
             else:
                 dropdown_documento_fiscal.value = None
-                if not r_pend.get("ok") and not r_parc.get("ok"):
+                _refrescar_boton_selector_doc(actualizar_ui=True)
+                if not alguno_ok:
                     lbl_info_doc_fiscal.value = "⚠️ Sin conexión con el servidor de facturación. Pulsa 🔄 para reintentar."
                 else:
-                    lbl_info_doc_fiscal.value = "⚠️ No hay Facturas ni Notas de Entrega pendientes. Emite una desde la pestaña Facturas."
+                    lbl_info_doc_fiscal.value = "⚠️ No hay Facturas TFHKA ni Notas de Entrega pendientes. Emite una desde Facturas."
                 lbl_info_doc_fiscal.color = COLOR_EXPENSE
                 try:
                     lbl_info_doc_fiscal.update()
@@ -1294,8 +1752,18 @@ def crear_formulario_registro(
         dropdown_documento_fiscal.value = _dk_ini
         _al_seleccionar_doc_fiscal()
 
+    async def _sincronizar_billeteras_bg():
+        try:
+            from src.services.treasury_service import sincronizar_tesoreria_desde_nube
+            ok_s = await asyncio.to_thread(sincronizar_tesoreria_desde_nube, 10)
+            if ok_s:
+                _refrescar_dropdown_billeteras()
+        except Exception:
+            pass
+
     if page and hasattr(page, "run_task"):
         page.run_task(refrescar_tasas_segundo_plano)
         page.run_task(cargar_documentos_pendientes_bg)
+        page.run_task(_sincronizar_billeteras_bg)
 
     return form_container

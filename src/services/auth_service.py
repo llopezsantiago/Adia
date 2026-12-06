@@ -21,6 +21,8 @@ from src.database.database import (
     crear_negocio_db,
     obtener_negocio_por_codigo,
     obtener_negocio_por_id,
+    actualizar_codigo_negocio_db,
+    actualizar_datos_negocio_db,
     crear_usuario_admin_db,
     obtener_admin_por_email,
     obtener_admin_por_id,
@@ -37,6 +39,7 @@ from src.database.database import (
     actualizar_estado_empleado_db,
 )
 import src.services.cloud_sync_service as cloud_sync
+from src.api import auth_client
 
 
 def validar_email(email: str) -> bool:
@@ -97,7 +100,55 @@ def registrar_dueno(
     if not codigo_negocio:
         codigo_negocio = generar_codigo_negocio(longitud_aleatoria=5)
 
-    # 1. Crear Negocio en BD
+    # 1. Registrar primero en el Backend (JWT + usuarios_admin en la nube) para detectar
+    #    correos duplicados (409) o rechazos antes de crear cuentas locales huérfanas.
+    access_jwt = ""
+    refresh_jwt = ""
+    aviso_remoto = ""
+    try:
+        res_auth = auth_client.registrar_dueno_remoto(
+            nombre_comercio=nombre_c,
+            rif=rif_limpio,
+            codigo_vinculacion=codigo_negocio,
+            direccion=direccion.strip(),
+            telefono=telefono.strip(),
+            nombre_dueno=nombre_d,
+            email=email_limpio,
+            password=pass_limpia,
+        )
+        if res_auth.get("ok") and isinstance(res_auth.get("data"), dict):
+            access_jwt = str(res_auth["data"].get("access_token") or "")
+            refresh_jwt = str(res_auth["data"].get("refresh_token") or "")
+            neg_srv = res_auth["data"].get("negocio") or {}
+            if neg_srv.get("codigo_vinculacion"):
+                codigo_negocio = str(neg_srv["codigo_vinculacion"]).strip().upper()
+        elif res_auth.get("status_code") == 409 and res_auth.get("error_code") == "BUSINESS_CODE_TAKEN":
+            # Colisión aleatoria de código: generar uno nuevo y reintentar una vez
+            codigo_negocio = generar_codigo_negocio(longitud_aleatoria=5)
+            res_auth_2 = auth_client.registrar_dueno_remoto(
+                nombre_comercio=nombre_c,
+                rif=rif_limpio,
+                codigo_vinculacion=codigo_negocio,
+                direccion=direccion.strip(),
+                telefono=telefono.strip(),
+                nombre_dueno=nombre_d,
+                email=email_limpio,
+                password=pass_limpia,
+            )
+            if res_auth_2.get("ok") and isinstance(res_auth_2.get("data"), dict):
+                access_jwt = str(res_auth_2["data"].get("access_token") or "")
+                refresh_jwt = str(res_auth_2["data"].get("refresh_token") or "")
+            else:
+                return False, f"⚠️ {res_auth_2.get('error', 'No se pudo registrar la cuenta en el servidor.')}", None
+        elif res_auth.get("status_code") in (400, 409, 422, 429):
+            return False, f"⚠️ {res_auth.get('error', 'No se pudo registrar la cuenta en el servidor.')}", None
+        else:
+            aviso_remoto = " (sin conexión al servidor; inicia sesión nuevamente con internet para activar JWT)"
+    except Exception as e_a:
+        print(f"⚠️ Aviso al registrar Dueño JWT en servidor: {e_a}")
+        aviso_remoto = " (sin conexión al servidor; inicia sesión nuevamente con internet para activar JWT)"
+
+    # 2. Crear Negocio en BD local
     negocio_id = crear_negocio_db(
         nombre_comercio=nombre_c,
         rif=rif_limpio,
@@ -108,7 +159,7 @@ def registrar_dueno(
     if not negocio_id:
         return False, "⚠️ Error al registrar el negocio en la base de datos (RIF posiblemente duplicado).", None
 
-    # 2. Hashear contraseña y crear usuario Admin
+    # 3. Hashear contraseña y crear usuario Admin local
     pwd_hash = hash_password(pass_limpia)
     admin_id = crear_usuario_admin_db(
         negocio_id=negocio_id,
@@ -123,19 +174,7 @@ def registrar_dueno(
     guardar_configuracion("nombre_negocio", nombre_c)
     guardar_configuracion("rif_negocio", rif_limpio)
 
-    # 3. Sincronizar negocio en la nube para disponibilidad multi-dispositivo
-    try:
-        cloud_sync.sincronizar_negocio_cloud({
-            "codigo_vinculacion": codigo_negocio,
-            "nombre_comercio": nombre_c,
-            "rif": rif_limpio,
-            "direccion": direccion.strip(),
-            "telefono": telefono.strip(),
-        })
-    except Exception as e_s:
-        print(f"⚠️ Aviso al sincronizar negocio a la nube: {e_s}")
-
-    # 4. Establecer sesión activa inmediata
+    # 4. Establecer sesión activa inmediata (ANTES de sync cloud para enviar Bearer JWT)
     token = generar_token_sesion()
     sesion = {
         "token_sesion": token,
@@ -148,46 +187,169 @@ def registrar_dueno(
         "nombre_negocio": nombre_c,
         "rol": "ADMIN",
         "fecha_inicio": datetime.now().isoformat(),
+        "access_token": access_jwt,
+        "refresh_token": refresh_jwt,
     }
     SessionManager.guardar_sesion(sesion)
-    return True, f"✅ Negocio '{nombre_c}' registrado con éxito. Código: {codigo_negocio}", sesion
+
+    try:
+        cloud_sync.sincronizar_negocio_cloud({
+            "codigo_vinculacion": codigo_negocio,
+            "nombre_comercio": nombre_c,
+            "rif": rif_limpio,
+            "direccion": direccion.strip(),
+            "telefono": telefono.strip(),
+        })
+    except Exception as e_s:
+        print(f"⚠️ Aviso al sincronizar negocio a la nube: {e_s}")
+
+    return True, f"✅ Negocio '{nombre_c}' registrado con éxito. Código: {codigo_negocio}{aviso_remoto}", sesion
 
 
 def login_dueno(email: str, password: str) -> tuple[bool, str, dict[str, Any] | None]:
-    """Inicia sesión para Dueño / Administrador mediante Email y Contraseña."""
+    """Inicia sesión para Dueño / Administrador mediante Email y Contraseña (JWT + SQLite local)."""
     email_limpio = str(email).strip().lower()
     pass_limpia = str(password).strip()
 
     if not email_limpio or not pass_limpia:
         return False, "⚠️ Complete el correo y la contraseña.", None
 
-    admin = obtener_admin_por_email(email_limpio)
-    if not admin:
-        return False, "⚠️ Credenciales inválidas. Verifique correo y contraseña.", None
+    access_jwt = ""
+    refresh_jwt = ""
 
-    if not admin.get("activo", 1):
-        return False, "⚠️ Esta cuenta de administrador se encuentra suspendida.", None
+    # 1. Intentar autenticación contra el servidor (permite login multi-dispositivo y emite JWT real)
+    res_rem = auth_client.login_dueno_remoto(email=email_limpio, password=pass_limpia)
+    if res_rem.get("ok") and isinstance(res_rem.get("data"), dict):
+        d_rem = res_rem["data"]
+        access_jwt = str(d_rem.get("access_token") or "")
+        refresh_jwt = str(d_rem.get("refresh_token") or "")
+        user_rem = d_rem.get("user") or {}
+        neg_rem = d_rem.get("negocio") or {}
 
-    if not verify_password(pass_limpia, admin["password_hash"]):
-        return False, "⚠️ Contraseña incorrecta.", None
+        # Hidratar SQLite local si es un dispositivo nuevo donde aún no existía este negocio/dueño
+        admin = obtener_admin_por_email(email_limpio)
+        if not admin:
+            cod_r = str(neg_rem.get("codigo_vinculacion") or "").strip().upper()
+            neg_loc = obtener_negocio_por_codigo(cod_r) if cod_r else None
+            if not neg_loc:
+                neg_id_loc = crear_negocio_db(
+                    nombre_comercio=neg_rem.get("nombre_comercio") or "Negocio",
+                    rif=neg_rem.get("rif") or "J-00000000-0",
+                    codigo_vinculacion=cod_r or generar_codigo_negocio(),
+                    direccion=neg_rem.get("direccion") or "",
+                    telefono=neg_rem.get("telefono") or "",
+                )
+            else:
+                neg_id_loc = neg_loc["id"]
+            if neg_id_loc:
+                crear_usuario_admin_db(
+                    negocio_id=neg_id_loc,
+                    nombre=user_rem.get("nombre") or "Administrador",
+                    email=email_limpio,
+                    password_hash=hash_password(pass_limpia),
+                )
+            admin = obtener_admin_por_email(email_limpio)
+        else:
+            # Mantener hash local sincronizado si cambió la clave en otro dispositivo
+            if not verify_password(pass_limpia, admin["password_hash"]):
+                actualizar_password_admin_db(admin["id"], hash_password(pass_limpia))
+                admin = obtener_admin_por_email(email_limpio)
+            # Asegurar que SQLite local y la sesión coincidan exactamente con el negocio del JWT del servidor
+            if admin and neg_rem:
+                admin = dict(admin)
+                cod_srv = str(neg_rem.get("codigo_vinculacion") or "").strip().upper()
+                nom_srv = str(neg_rem.get("nombre_comercio") or admin.get("nombre_comercio") or "Negocio").strip()
+                rif_srv = str(neg_rem.get("rif") or admin.get("rif") or "J-00000000-0").strip().upper()
+                dir_srv = neg_rem.get("direccion")
+                tel_srv = neg_rem.get("telefono")
+                if cod_srv:
+                    admin["codigo_vinculacion"] = cod_srv
+                    if admin.get("negocio_id"):
+                        actualizar_codigo_negocio_db(int(admin["negocio_id"]), cod_srv)
+                if nom_srv:
+                    admin["nombre_comercio"] = nom_srv
+                if rif_srv:
+                    admin["rif"] = rif_srv
+                if admin.get("negocio_id") and nom_srv:
+                    actualizar_datos_negocio_db(
+                        int(admin["negocio_id"]),
+                        nom_srv,
+                        rif_srv,
+                        direccion=dir_srv if dir_srv is not None else None,
+                        telefono=tel_srv if tel_srv is not None else None,
+                    )
+                if user_rem.get("nombre"):
+                    admin["nombre"] = user_rem["nombre"]
+
+        if not admin:
+            # Fallback directo en memoria usando datos del servidor
+            admin = {
+                "id": int(user_rem.get("id") or 1),
+                "negocio_id": int(neg_rem.get("id") or 1),
+                "nombre": user_rem.get("nombre") or "Administrador",
+                "email": email_limpio,
+                "codigo_vinculacion": neg_rem.get("codigo_vinculacion") or "",
+                "nombre_comercio": neg_rem.get("nombre_comercio") or "Negocio",
+                "rif": neg_rem.get("rif") or "J-00000000-0",
+                "activo": 1,
+            }
+    elif res_rem.get("status_code") in (401, 403, 429):
+        return False, f"⚠️ {res_rem.get('error', 'Credenciales inválidas.')}", None
+    else:
+        # Servidor offline o dueño aún no migrado a `usuarios_admin` (404): validar contra SQLite local
+        admin = obtener_admin_por_email(email_limpio)
+        if not admin:
+            return False, "⚠️ Credenciales inválidas. Verifique correo y contraseña.", None
+        if not admin.get("activo", 1):
+            return False, "⚠️ Esta cuenta de administrador se encuentra suspendida.", None
+        if not verify_password(pass_limpia, admin["password_hash"]):
+            return False, "⚠️ Contraseña incorrecta.", None
+
+        # Si el servidor respondió 404 (OWNER_NOT_FOUND), migrar automáticamente a `usuarios_admin`
+        # (Fase A vía /sync-owner, y si está en Fase B estricto, fallback público vía /register-owner)
+        if res_rem.get("status_code") == 404:
+            try:
+                neg_info = obtener_negocio_por_id(admin["negocio_id"]) or {}
+                cod_mig = admin.get("codigo_vinculacion") or neg_info.get("codigo_vinculacion") or ""
+                nom_mig = admin.get("nombre_comercio") or neg_info.get("nombre_comercio") or "Negocio"
+                rif_mig = admin.get("rif") or neg_info.get("rif") or "J-00000000-0"
+                dir_mig = neg_info.get("direccion") or ""
+                tel_mig = neg_info.get("telefono") or ""
+
+                res_mig = auth_client.migrar_dueno_legacy_remoto(
+                    codigo_vinculacion=cod_mig,
+                    nombre_comercio=nom_mig,
+                    rif=rif_mig,
+                    direccion=dir_mig,
+                    telefono=tel_mig,
+                    nombre_dueno=admin["nombre"],
+                    email=email_limpio,
+                    password=pass_limpia,
+                )
+                if not res_mig.get("ok") and res_mig.get("status_code") in (401, 403):
+                    res_mig = auth_client.registrar_dueno_remoto(
+                        nombre_comercio=nom_mig,
+                        rif=rif_mig,
+                        codigo_vinculacion=cod_mig,
+                        direccion=dir_mig,
+                        telefono=tel_mig,
+                        nombre_dueno=admin["nombre"],
+                        email=email_limpio,
+                        password=pass_limpia,
+                    )
+                if res_mig.get("ok") and isinstance(res_mig.get("data"), dict):
+                    access_jwt = str(res_mig["data"].get("access_token") or "")
+                    refresh_jwt = str(res_mig["data"].get("refresh_token") or "")
+            except Exception as e_m:
+                print(f"⚠️ Aviso al migrar Dueño a JWT: {e_m}")
 
     # Actualizar última fecha de acceso
-    actualizar_ultimo_acceso_admin_db(admin["id"])
+    if admin.get("id"):
+        actualizar_ultimo_acceso_admin_db(admin["id"])
 
     # Sincronizar compatibilidad con configuración legacy
     guardar_configuracion("nombre_negocio", admin.get("nombre_comercio", "Negocio"))
     guardar_configuracion("rif_negocio", admin.get("rif", "J-00000000-0"))
-
-    # Sincronizar negocio en la nube para disponibilidad multi-dispositivo
-    try:
-        if admin.get("codigo_vinculacion"):
-            cloud_sync.sincronizar_negocio_cloud({
-                "codigo_vinculacion": admin.get("codigo_vinculacion", ""),
-                "nombre_comercio": admin.get("nombre_comercio", "Negocio"),
-                "rif": admin.get("rif", ""),
-            })
-    except Exception:
-        pass
 
     token = generar_token_sesion()
     sesion = {
@@ -201,8 +363,22 @@ def login_dueno(email: str, password: str) -> tuple[bool, str, dict[str, Any] | 
         "nombre_negocio": admin.get("nombre_comercio", "Negocio"),
         "rol": "ADMIN",
         "fecha_inicio": datetime.now().isoformat(),
+        "access_token": access_jwt,
+        "refresh_token": refresh_jwt,
     }
     SessionManager.guardar_sesion(sesion)
+
+    # Sincronizar negocio en la nube para disponibilidad multi-dispositivo (ya con JWT activo)
+    try:
+        if admin.get("codigo_vinculacion"):
+            cloud_sync.sincronizar_negocio_cloud({
+                "codigo_vinculacion": admin.get("codigo_vinculacion", ""),
+                "nombre_comercio": admin.get("nombre_comercio", "Negocio"),
+                "rif": admin.get("rif", ""),
+            })
+    except Exception:
+        pass
+
     return True, f"Bienvenido de nuevo, {admin['nombre']}", sesion
 
 
@@ -225,46 +401,115 @@ def vincular_o_login_empleado(
     if not validar_pin(pin_limpio):
         return False, "⚠️ El PIN debe constar exactamente de 4 dígitos numéricos.", None
 
-    # 1. Validar existencia del negocio (Local SQLite + Cloud Multi-Dispositivo)
-    negocio = obtener_negocio_por_codigo(cod_limpio)
-    if not negocio:
-        # Resolver desde la nube si la empresa fue creada en otro teléfono
-        negocio_cloud = cloud_sync.buscar_negocio_cloud(cod_limpio)
-        if negocio_cloud:
-            crear_negocio_db(
-                nombre_comercio=negocio_cloud.get("nombre_comercio", "Negocio"),
-                rif=negocio_cloud.get("rif", "J-00000000-0"),
-                codigo_vinculacion=cod_limpio,
-                direccion=negocio_cloud.get("direccion", ""),
-                telefono=negocio_cloud.get("telefono", ""),
-            )
-            negocio = obtener_negocio_por_codigo(cod_limpio)
+    # 1. Autenticación remota prioritaria contra PostgreSQL/Supabase vía POST /auth/login-employee
+    #    (nunca descarga listas de pin_hash ni consulta tablas públicas de Supabase).
+    res_emp_jwt = None
+    try:
+        res_emp_jwt = auth_client.login_empleado_remoto(
+            codigo_negocio=cod_limpio,
+            nombre=nombre_limpio,
+            pin=pin_limpio,
+        )
+    except Exception as e_ej:
+        print(f"⚠️ Aviso al solicitar JWT de empleado: {e_ej}")
+        res_emp_jwt = {"ok": False, "status_code": 0, "error": str(e_ej)}
 
-    if not negocio:
+    if isinstance(res_emp_jwt, dict) and res_emp_jwt.get("ok") and isinstance(res_emp_jwt.get("data"), dict):
+        data_rem = res_emp_jwt["data"]
+        neg_rem = data_rem.get("negocio") or {}
+        usr_rem = data_rem.get("usuario") or {}
+        cod_final = str(neg_rem.get("codigo_vinculacion") or cod_limpio).strip().upper()
+        nom_comercio = str(neg_rem.get("nombre_comercio") or "Negocio").strip()
+        rif_rem = str(neg_rem.get("rif") or "J-00000000-0").strip()
+        nombre_final = str(usr_rem.get("nombre") or nombre_limpio).strip()
+
+        negocio = obtener_negocio_por_codigo(cod_final)
+        if not negocio:
+            crear_negocio_db(
+                nombre_comercio=nom_comercio,
+                rif=rif_rem,
+                codigo_vinculacion=cod_final,
+                direccion=str(neg_rem.get("direccion") or ""),
+                telefono=str(neg_rem.get("telefono") or ""),
+            )
+            negocio = obtener_negocio_por_codigo(cod_final)
+        negocio_id = int(negocio["id"]) if negocio else 1
+
+        # Sincronizar registro local del operador con PIN verificado por el servidor
+        emp_local = None
+        nombre_norm = normalizar_texto(nombre_final)
+        for op in listar_empleados_negocio(negocio_id):
+            if normalizar_texto(op.get("nombre", "")) == nombre_norm:
+                emp_local = op
+                break
+        pin_h_local = hash_pin(pin_limpio)
+        if emp_local:
+            emp_id = int(emp_local["id"])
+            actualizar_estado_empleado_db(emp_id, True)
+            actualizar_pin_empleado_db(emp_id, pin_h_local)
+            actualizar_ultimo_acceso_empleado_db(emp_id)
+        else:
+            emp_id = crear_empleado_db(negocio_id, nombre_final, pin_h_local) or int(usr_rem.get("id") or 0)
+
+        token = generar_token_sesion()
+        sesion = {
+            "token_sesion": token,
+            "tipo_usuario": "EMPLEADO",
+            "usuario_id": emp_id,
+            "negocio_id": negocio_id,
+            "nombre_usuario": nombre_final,
+            "email_o_alias": f"PIN-{nombre_final[:10]}",
+            "codigo_negocio": cod_final,
+            "nombre_negocio": nom_comercio,
+            "rol": "EMPLEADO",
+            "fecha_inicio": datetime.now().isoformat(),
+            "access_token": str(data_rem.get("access_token") or ""),
+            "refresh_token": str(data_rem.get("refresh_token") or ""),
+        }
+        SessionManager.guardar_sesion(sesion)
+        return True, f"✓ Turno iniciado con éxito. Bienvenido, {nombre_final}.", sesion
+
+    # Errores autoritativos del servidor (no hacer bypass local)
+    st_rem = int((res_emp_jwt or {}).get("status_code") or 0)
+    ec_rem = str((res_emp_jwt or {}).get("error_code") or "")
+    if st_rem == 403 and ec_rem == "EMPLOYEE_SUSPENDED":
+        neg_loc = obtener_negocio_por_codigo(cod_limpio)
+        if neg_loc:
+            for op in listar_empleados_negocio(neg_loc["id"]):
+                if normalizar_texto(op.get("nombre", "")) == normalizar_texto(nombre_limpio):
+                    actualizar_estado_empleado_db(op["id"], False)
+        return False, f"⚠️ {res_emp_jwt.get('error', 'Operador suspendido por la administración.')}", None
+    if st_rem == 401:
+        return False, "⚠️ PIN de acceso incorrecto para este operador.", None
+    if st_rem == 429:
+        return False, f"⚠️ {res_emp_jwt.get('error', 'Demasiados intentos de PIN fallidos. Espera unos minutos.')}", None
+    if st_rem == 404:
+        if ec_rem == "EMPLOYEE_NOT_FOUND":
+            return (
+                False,
+                "⚠️ Operador no registrado en este negocio. Pide al Administrador que te agregue en Gestión de Equipo.",
+                None,
+            )
         return False, "⚠️ El código de negocio no existe. Verifique con su supervisor.", None
 
+    # 2. Fallback estrictamente offline (cuando el servidor no responde / sin internet)
+    negocio = obtener_negocio_por_codigo(cod_limpio)
+    if not negocio:
+        return (
+            False,
+            "⚠️ No se pudo validar el código con el servidor y el negocio no existe en caché local. Verifica tu conexión.",
+            None,
+        )
+
     negocio_id = negocio["id"]
-
-    # Sincronizar operadores registrados en la nube por el supervisor/dueño
-    try:
-        from src.services.employee_service import sincronizar_empleados_remotos_a_local
-        sincronizar_empleados_remotos_a_local(negocio_id, cod_limpio)
-    except Exception as e_s:
-        print(f"⚠️ Aviso al sincronizar operadores de la nube: {e_s}")
-
-    # 2. Búsqueda inteligente y normalizada de operadores en este negocio
     nombre_norm = normalizar_texto(nombre_limpio)
     todos_operadores = listar_empleados_negocio(negocio_id)
 
     matched_op = None
-
-    # Coincidencia 1: Nombre idéntico normalizado (ej: 'emmily lopez' == 'Emmily López')
     for op in todos_operadores:
         if normalizar_texto(op.get("nombre", "")) == nombre_norm:
             matched_op = op
             break
-
-    # Coincidencia 2: Subconjunto de palabras o tokens (ej: 'Emmily' coincide con 'emmily lopez')
     if not matched_op:
         palabras_in = [p for p in nombre_norm.split() if len(p) >= 2]
         for op in todos_operadores:
@@ -274,59 +519,27 @@ def vincular_o_login_empleado(
                 matched_op = op
                 break
 
-    empleado = matched_op
+    if not matched_op:
+        return (
+            False,
+            "⚠️ Sin conexión al servidor y operador no encontrado localmente. Conéctate para iniciar turno.",
+            None,
+        )
 
-    # Validación de seguridad en memoria (0 consultas N+1): Si no coincidió por nombre, verificar que el PIN no pertenezca a otro operador
-    if not empleado:
-        for op in todos_operadores:
-            if verify_pin(pin_limpio, op.get("pin_hash", "")):
-                if not bool(op.get("activo", 1)):
-                    return (
-                        False,
-                        f"⚠️ El operador '{op.get('nombre')}' está SUSPENDIDO por la administración. No puede iniciar sesión.",
-                        None,
-                    )
-                else:
-                    return (
-                        False,
-                        f"⚠️ El PIN ingresado ya pertenece a otro operador ('{op.get('nombre')}'). Ingrese con su nombre registrado o elija un PIN diferente.",
-                        None,
-                    )
+    if not bool(matched_op.get("activo", 1)):
+        return (
+            False,
+            f"⚠️ El operador '{matched_op.get('nombre')}' está SUSPENDIDO por la administración. No puede iniciar sesión.",
+            None,
+        )
 
-    if empleado:
-        # ¡VERIFICACIÓN CRÍTICA DE SUSPENSIÓN!
-        if not bool(empleado.get("activo", 1)):
-            return False, f"⚠️ El operador '{empleado.get('nombre')}' está SUSPENDIDO por la administración. No puede iniciar sesión.", None
+    if not verify_pin(pin_limpio, matched_op["pin_hash"]):
+        return False, "⚠️ PIN de acceso incorrecto para este operador.", None
 
-        if not verify_pin(pin_limpio, empleado["pin_hash"]):
-            return False, "⚠️ PIN de acceso incorrecto para este operador.", None
+    emp_id = matched_op["id"]
+    nombre_final = matched_op.get("nombre")
+    actualizar_ultimo_acceso_empleado_db(emp_id)
 
-        emp_id = empleado["id"]
-        nombre_final = empleado.get("nombre")
-        actualizar_ultimo_acceso_empleado_db(emp_id)
-        mensaje = f"✓ Turno iniciado con éxito. Bienvenido, {nombre_final}."
-    else:
-        # Nuevo empleado auto-vinculado con el Código de Negocio
-        pin_h = hash_pin(pin_limpio)
-        emp_id = crear_empleado_db(negocio_id, nombre_limpio, pin_h)
-        if not emp_id:
-            return False, "⚠️ Error al registrar operador en la base de datos.", None
-
-        # Sincronizar nuevo operador con la nube para que el Dueño lo vea en su teléfono
-        try:
-            cloud_sync.sincronizar_empleado_cloud(cod_limpio, {
-                "nombre": nombre_limpio,
-                "pin_hash": pin_h,
-                "rol": "EMPLEADO",
-                "activo": True,
-            })
-        except Exception:
-            pass
-
-        mensaje = f"✓ Operador '{nombre_limpio}' vinculado exitosamente a '{negocio['nombre_comercio']}'."
-        nombre_final = nombre_limpio
-
-    # 3. Registrar sesión activa
     token = generar_token_sesion()
     sesion = {
         "token_sesion": token,
@@ -339,13 +552,24 @@ def vincular_o_login_empleado(
         "nombre_negocio": negocio["nombre_comercio"],
         "rol": "EMPLEADO",
         "fecha_inicio": datetime.now().isoformat(),
+        "access_token": "",
+        "refresh_token": "",
     }
     SessionManager.guardar_sesion(sesion)
-    return True, mensaje, sesion
+    return True, f"✓ Turno iniciado (modo offline). Bienvenido, {nombre_final}.", sesion
 
 
 def cerrar_sesion_activa() -> bool:
-    """Cierra la sesión activa actual."""
+    """Cierra la sesión activa actual y revoca los JWT en el servidor (best-effort)."""
+    try:
+        from src.views.billing_view import invalidar_cache_facturacion
+        invalidar_cache_facturacion()
+    except Exception:
+        pass
+    try:
+        auth_client.logout_remoto()
+    except Exception:
+        pass
     return SessionManager.cerrar_sesion()
 
 
@@ -422,6 +646,13 @@ def cambiar_password_dueno(
             return False, "⚠️ Error al actualizar la contraseña en la base de datos."
 
         guardar_configuracion("clave_caja", nuevo_hash)
+        try:
+            auth_client.cambiar_password_dueno_remoto(
+                password_actual=pass_act,
+                nueva_password=pass_nue,
+            )
+        except Exception:
+            pass
         return True, "✅ Contraseña maestra actualizada correctamente."
 
     # Fallback para entornos de prueba sin fila en usuarios_admin
@@ -456,17 +687,11 @@ def cambiar_pin_empleado(
 
     nuevo_hash = hash_pin(pin_nue_limpio)
     if actualizar_pin_empleado_db(empleado_id, nuevo_hash):
-        # Replicar el nuevo PIN en la nube para disponibilidad multi-dispositivo
+        # Replicar el nuevo PIN en PostgreSQL/Supabase mediante JWT propio (rota token_version)
         try:
-            info_n = obtener_negocio_por_id(emp["negocio_id"])
-            cod = info_n.get("codigo_vinculacion") if info_n else SessionManager.obtener_codigo_negocio()
-            if cod:
-                cloud_sync.sincronizar_empleado_cloud(cod, {
-                    "nombre": emp["nombre"],
-                    "pin_hash": nuevo_hash,
-                    "rol": emp.get("rol", "EMPLEADO"),
-                    "activo": bool(emp.get("activo", 1)),
-                })
+            res_pin = cloud_sync.cambiar_pin_empleado_cloud(pin_act_limpio, pin_nue_limpio)
+            if not res_pin.get("ok") and res_pin.get("status_code") in (401, 403):
+                return False, f"⚠️ {res_pin.get('error', 'No se pudo actualizar el PIN en el servidor.')}"
         except Exception as e_p:
             print(f"⚠️ Aviso al actualizar PIN en la nube: {e_p}")
         return True, "✅ PIN de operador actualizado correctamente."

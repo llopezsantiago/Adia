@@ -26,7 +26,10 @@ from src.api.config_remoto import (
     obtener_url_en_cache,
 )
 from src.api import facturacion_client as api_fact
+from src.components.owner_pin_guard import exigir_pin_dueno
 from src.components.segmented_tabs import CyberSegmentedTabs
+from src.services import fiscal_service
+from src.utils.currency_input import formatear_monto_ve
 from src.utils.feedback import abrir_dialogo, mostrar_snackbar, cerrar_dialogo
 from src.utils.excel_exporter import generar_reporte_excel_bytes
 from src.views.fx_treasury_component import crear_componente_tesoreria_fx
@@ -38,6 +41,7 @@ from src.theme.colors import (
     COLOR_ACCENT,
     COLOR_INCOME,
     COLOR_EXPENSE,
+    COLOR_WARN,
     COLOR_TEXT_MUTED,
     COLOR_TEXT_PRIMARY,
     COLOR_ON_ACCENT,
@@ -833,264 +837,512 @@ def crear_vista_negocio(
         )
         abrir_dialogo(page, dlg_logout)
 
-    # Modal de Configuración Fiscal e IGTF por Negocio (solo ADMIN — Obsidian Glass Dock)
-    def modal_config_fiscal(ev=None):
-        borde_campo = ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10))
-        padding_campo = ft.Padding.symmetric(horizontal=12, vertical=10)
+    # Modal de Configuración Imprenta Digital TFHKA (protegido por PIN de Dueño)
+    def modal_config_tfhka(ev=None):
+        def _abrir_modal_autorizado():
+            borde_campo = ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10))
+            padding_campo = ft.Padding.symmetric(horizontal=12, vertical=10)
 
-        lbl_estado_cfg = ft.Text(
-            "Cargando configuración fiscal...",
-            size=11,
-            color=COLOR_TEXT_MUTED,
-            expand=True,
-            overflow=ft.TextOverflow.ELLIPSIS,
-        )
-        ico_estado_cfg = ft.Icon(ft.Icons.CLOUD_SYNC_ROUNDED, size=15, color=COLOR_ACCENT)
-        banner_estado_cfg = ft.Container(
-            bgcolor=COLOR_SURFACE,
-            border_radius=ft.BorderRadius.all(12),
-            border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
-            padding=ft.Padding.symmetric(horizontal=10, vertical=8),
-            content=ft.Row(
-                spacing=8,
-                vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                controls=[ico_estado_cfg, lbl_estado_cfg],
-            ),
-        )
-
-        lbl_spe_sub = ft.Text(
-            "IGTF desactivado",
-            size=10,
-            color=COLOR_TEXT_MUTED,
-        )
-        sw_spe = ft.Switch(
-            value=False,
-            active_color=COLOR_ACCENT,
-        )
-        txt_igtf = ft.TextField(
-            label="Alícuota IGTF (%)",
-            value="3.00",
-            keyboard_type=ft.KeyboardType.NUMBER,
-            border=borde_campo,
-            bgcolor=COLOR_SURFACE_HIGH,
-            text_size=13,
-            prefix_icon=ft.Icons.PERCENT_ROUNDED,
-            content_padding=padding_campo,
-        )
-        txt_iva_g = ft.TextField(
-            label="IVA General (%)",
-            value="16.00",
-            expand=True,
-            keyboard_type=ft.KeyboardType.NUMBER,
-            border=borde_campo,
-            bgcolor=COLOR_SURFACE_HIGH,
-            text_size=13,
-            content_padding=padding_campo,
-        )
-        txt_iva_r = ft.TextField(
-            label="IVA Reducido (%)",
-            value="8.00",
-            expand=True,
-            keyboard_type=ft.KeyboardType.NUMBER,
-            border=borde_campo,
-            bgcolor=COLOR_SURFACE_HIGH,
-            text_size=13,
-            content_padding=padding_campo,
-        )
-
-        card_spe_igtf = ft.Container(
-            gradient=gradiente_glass(),
-            bgcolor=COLOR_SURFACE,
-            padding=ft.Padding.all(12),
-            border_radius=ft.BorderRadius.all(16),
-            border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
-            content=ft.Column(
-                spacing=10,
-                controls=[
-                    ft.Row(
-                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                        spacing=8,
-                        controls=[
-                            ft.Column(
-                                expand=True,
-                                spacing=2,
-                                controls=[
-                                    ft.Text(
-                                        "Sujeto Pasivo Especial",
-                                        size=13,
-                                        weight=ft.FontWeight.W_600,
-                                        color=COLOR_TEXT_PRIMARY,
-                                    ),
-                                    lbl_spe_sub,
-                                ],
-                            ),
-                            sw_spe,
-                        ],
-                    ),
-                    txt_igtf,
-                ],
-            ),
-        )
-
-        def _refrescar_estado_spe(actualizar_ui: bool = True):
-            act = bool(sw_spe.value)
-            lbl_spe_sub.value = (
-                "IGTF activo en pagos en USD" if act else "IGTF desactivado en facturación"
+            lbl_estado = ft.Text(
+                "Consultando configuración TFHKA...",
+                size=11,
+                color=COLOR_TEXT_MUTED,
+                expand=True,
             )
-            lbl_spe_sub.color = COLOR_INCOME if act else COLOR_TEXT_MUTED
-            card_spe_igtf.border = ft.Border.all(
-                1,
-                ft.Colors.with_opacity(0.42, COLOR_ACCENT) if act else COLOR_BORDER_SUBTLE,
-            )
-            if actualizar_ui:
-                try:
-                    card_spe_igtf.update()
-                except Exception:
-                    pass
-
-        sw_spe.on_change = lambda _e: _refrescar_estado_spe(True)
-
-        card_iva = ft.Container(
-            gradient=gradiente_glass(),
-            bgcolor=COLOR_SURFACE,
-            padding=ft.Padding.all(12),
-            border_radius=ft.BorderRadius.all(16),
-            border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
-            content=ft.Column(
-                spacing=10,
-                controls=[
-                    ft.Text("ALÍCUOTAS DE IVA", size=10, weight=ft.FontWeight.W_700, color=COLOR_TEXT_MUTED),
-                    ft.Row(spacing=10, controls=[txt_iva_g, txt_iva_r]),
-                ],
-            ),
-        )
-
-        btn_guardar_cfg = ft.FilledButton(
-            content=ft.Text("Guardar"),
-            style=ft.ButtonStyle(
-                bgcolor=COLOR_ACCENT,
-                color=COLOR_ON_ACCENT,
-                shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(12)),
-            ),
-        )
-
-        async def _cargar_cfg():
-            res = await asyncio.to_thread(api_fact.obtener_config_fiscal)
-            if res.get("ok") and isinstance(res.get("data"), dict):
-                d = res["data"]
-                sw_spe.value = bool(d.get("es_sujeto_pasivo_especial", False))
-                txt_igtf.value = str(d.get("alicuota_igtf", "3.00"))
-                txt_iva_g.value = str(d.get("alicuota_iva_general", "16.00"))
-                txt_iva_r.value = str(d.get("alicuota_iva_reducida", "8.00"))
-                lbl_estado_cfg.value = f"Imprenta activa: {str(d.get('imprenta_proveedor', 'mock')).upper()}"
-                lbl_estado_cfg.color = COLOR_INCOME
-                ico_estado_cfg.name = ft.Icons.CHECK_CIRCLE_OUTLINE_ROUNDED
-                ico_estado_cfg.color = COLOR_INCOME
-                _refrescar_estado_spe(False)
-            else:
-                lbl_estado_cfg.value = f"⚠️ {res.get('error', 'Sin conexión con backend')}"
-                lbl_estado_cfg.color = COLOR_EXPENSE
-                ico_estado_cfg.name = ft.Icons.CLOUD_OFF_ROUNDED
-                ico_estado_cfg.color = COLOR_EXPENSE
-            for c in (banner_estado_cfg, card_spe_igtf, card_iva):
-                try:
-                    c.update()
-                except Exception:
-                    pass
-
-        async def _guardar_cfg(_e):
-            try:
-                payload = {
-                    "es_sujeto_pasivo_especial": bool(sw_spe.value),
-                    "alicuota_igtf": float((txt_igtf.value or "3").replace(",", ".")),
-                    "alicuota_iva_general": float((txt_iva_g.value or "16").replace(",", ".")),
-                    "alicuota_iva_reducida": float((txt_iva_r.value or "8").replace(",", ".")),
-                }
-            except ValueError:
-                mostrar_snackbar(page, "Ingresa porcentajes numéricos válidos.", es_exito=False)
-                return
-
-            btn_guardar_cfg.disabled = True
-            btn_guardar_cfg.content = ft.Text("Guardando...")
-            try:
-                btn_guardar_cfg.update()
-            except Exception:
-                pass
-            try:
-                res = await asyncio.to_thread(api_fact.actualizar_config_fiscal, payload)
-                if res.get("ok"):
-                    cerrar_dialogo(page, dlg_cfg)
-                    mostrar_snackbar(page, "✅ Configuración fiscal e IGTF actualizada.", es_exito=True)
-                else:
-                    mostrar_snackbar(page, f"⚠️ {res.get('error', 'No se pudo guardar')}", es_exito=False)
-            finally:
-                btn_guardar_cfg.disabled = False
-                btn_guardar_cfg.content = ft.Text("Guardar")
-                try:
-                    btn_guardar_cfg.update()
-                except Exception:
-                    pass
-
-        btn_guardar_cfg.on_click = _guardar_cfg
-
-        dlg_cfg = ft.AlertDialog(
-            bgcolor=COLOR_BG,
-            shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(22)),
-            title_padding=ft.Padding.only(left=18, right=18, top=16, bottom=6),
-            content_padding=ft.Padding.only(left=16, right=12, top=4, bottom=8),
-            actions_padding=ft.Padding.only(left=16, right=16, bottom=14, top=4),
-            title=ft.Row(
-                spacing=10,
-                vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                controls=[
-                    ft.Container(
-                        width=34,
-                        height=34,
-                        border_radius=ft.BorderRadius.all(10),
-                        gradient=gradiente_holo(),
-                        border=ft.Border.all(1, ft.Colors.with_opacity(0.45, COLOR_ACCENT)),
-                        alignment=ft.Alignment(0, 0),
-                        content=ft.Icon(ft.Icons.ACCOUNT_BALANCE_ROUNDED, color=COLOR_ACCENT, size=18),
-                    ),
-                    ft.Column(
-                        spacing=1,
-                        controls=[
-                            ft.Text("Régimen Fiscal e IGTF", size=15, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
-                            ft.Text("Parámetros tributarios SENIAT", size=10, color=COLOR_TEXT_MUTED),
-                        ],
-                    ),
-                ],
-            ),
-            content=ft.Container(
-                width=330,
-                height=_altura_modal(340),
-                padding=ft.Padding.only(top=6, right=6),
-                content=ft.Column(
-                    spacing=12,
-                    scroll=ft.ScrollMode.AUTO,
-                    controls=[banner_estado_cfg, card_spe_igtf, card_iva],
+            ico_estado = ft.Icon(ft.Icons.CLOUD_SYNC_ROUNDED, size=16, color=COLOR_ACCENT)
+            banner_estado = ft.Container(
+                bgcolor=COLOR_SURFACE,
+                border_radius=ft.BorderRadius.all(12),
+                border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+                padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+                content=ft.Row(
+                    spacing=8,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    controls=[ico_estado, lbl_estado],
                 ),
-            ),
-            actions_overflow_button_spacing=8,
-            actions=[
-                ft.TextButton("Cancelar", on_click=lambda _: cerrar_dialogo(page, dlg_cfg)),
-                btn_guardar_cfg,
-            ],
+            )
+
+            lbl_url_activa = ft.Text(
+                f"Endpoint: {fiscal_service.TFHKA_DEMO_URL}",
+                size=10,
+                color=COLOR_TEXT_MUTED,
+            )
+
+            def _al_cambiar_entorno(env_val):
+                url_def = (
+                    fiscal_service.TFHKA_PROD_URL
+                    if env_val == "prod"
+                    else fiscal_service.TFHKA_DEMO_URL
+                )
+                lbl_url_activa.value = f"Endpoint: {url_def}"
+                try:
+                    lbl_url_activa.update()
+                except Exception:
+                    pass
+
+            seg_entorno = CyberSegmentedTabs(
+                items=[
+                    ("demo", "Demo", ft.Icons.SCIENCE_ROUNDED),
+                    ("prod", "Producción", ft.Icons.VERIFIED_ROUNDED),
+                ],
+                initial_value="demo",
+                on_change=_al_cambiar_entorno,
+            )
+
+            txt_usuario = ft.TextField(
+                label="Usuario API TFHKA",
+                hint_text="Usuario provisto por The Factory HKA",
+                border=borde_campo,
+                bgcolor=COLOR_SURFACE_HIGH,
+                text_size=13,
+                prefix_icon=ft.Icons.PERSON_OUTLINE_ROUNDED,
+                content_padding=padding_campo,
+            )
+            txt_clave = ft.TextField(
+                label="Clave API TFHKA",
+                hint_text="Se cifra en el Gateway; nunca se guarda en el teléfono",
+                password=True,
+                can_reveal_password=True,
+                border=borde_campo,
+                bgcolor=COLOR_SURFACE_HIGH,
+                text_size=13,
+                prefix_icon=ft.Icons.VPN_KEY_OUTLINED,
+                content_padding=padding_campo,
+            )
+            txt_serie = ft.TextField(
+                label="Serie por defecto (opcional)",
+                hint_text="Dejar vacío o ej. A",
+                value="",
+                max_length=16,
+                capitalization=ft.TextCapitalization.CHARACTERS,
+                border=borde_campo,
+                bgcolor=COLOR_SURFACE_HIGH,
+                text_size=13,
+                prefix_icon=ft.Icons.TAG_ROUNDED,
+                content_padding=padding_campo,
+            )
+
+            lbl_spe_tfhka = ft.Text(
+                "IGTF 3% desactivado",
+                size=10,
+                color=COLOR_TEXT_MUTED,
+            )
+            sw_spe_tfhka = ft.Switch(value=False, active_color=COLOR_ACCENT)
+
+            def _toggle_spe(_e=None):
+                act = bool(sw_spe_tfhka.value)
+                lbl_spe_tfhka.value = (
+                    "IGTF 3% activo únicamente en pagos en divisas"
+                    if act
+                    else "IGTF 3% desactivado (Contribuyente Ordinario)"
+                )
+                lbl_spe_tfhka.color = COLOR_INCOME if act else COLOR_TEXT_MUTED
+                try:
+                    lbl_spe_tfhka.update()
+                except Exception:
+                    pass
+
+            sw_spe_tfhka.on_change = _toggle_spe
+
+            card_entorno = ft.Container(
+                gradient=gradiente_glass(),
+                bgcolor=COLOR_SURFACE,
+                padding=ft.Padding.all(12),
+                border_radius=ft.BorderRadius.all(16),
+                border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+                content=ft.Column(
+                    spacing=8,
+                    controls=[
+                        ft.Text("ENTORNO IMPRENTA DIGITAL", size=10, weight=ft.FontWeight.W_700, color=COLOR_TEXT_MUTED),
+                        seg_entorno,
+                        lbl_url_activa,
+                    ],
+                ),
+            )
+
+            card_creds = ft.Container(
+                gradient=gradiente_glass(),
+                bgcolor=COLOR_SURFACE,
+                padding=ft.Padding.all(12),
+                border_radius=ft.BorderRadius.all(16),
+                border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+                content=ft.Column(
+                    spacing=10,
+                    controls=[
+                        ft.Text("CREDENCIALES TFHKA (SOLO GATEWAY)", size=10, weight=ft.FontWeight.W_700, color=COLOR_TEXT_MUTED),
+                        txt_usuario,
+                        txt_clave,
+                        txt_serie,
+                    ],
+                ),
+            )
+
+            card_spe = ft.Container(
+                gradient=gradiente_glass(),
+                bgcolor=COLOR_SURFACE,
+                padding=ft.Padding.symmetric(horizontal=12, vertical=10),
+                border_radius=ft.BorderRadius.all(16),
+                border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+                content=ft.Row(
+                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    controls=[
+                        ft.Column(
+                            expand=True,
+                            spacing=2,
+                            controls=[
+                                ft.Text("Sujeto Pasivo Especial (SPE)", size=13, weight=ft.FontWeight.W_600, color=COLOR_TEXT_PRIMARY),
+                                lbl_spe_tfhka,
+                            ],
+                        ),
+                        sw_spe_tfhka,
+                    ],
+                ),
+            )
+
+            card_alicuotas_legales = ft.Container(
+                bgcolor=COLOR_SURFACE,
+                padding=ft.Padding.symmetric(horizontal=12, vertical=9),
+                border_radius=ft.BorderRadius.all(14),
+                border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+                content=ft.Column(
+                    spacing=3,
+                    controls=[
+                        ft.Text(
+                            "ALÍCUOTAS LEGALES SENIAT (FIJAS)",
+                            size=9,
+                            weight=ft.FontWeight.W_700,
+                            color=COLOR_TEXT_MUTED,
+                        ),
+                        ft.Text(
+                            "IVA: General 16% · Reducida 8% · Adicional 31% · Exento 0%",
+                            size=10,
+                            color=COLOR_TEXT_PRIMARY,
+                        ),
+                        ft.Text(
+                            "IGTF: 3% (solo sobre pagos en divisas cuando SPE está activo)",
+                            size=10,
+                            color=COLOR_TEXT_MUTED,
+                        ),
+                    ],
+                ),
+            )
+
+            btn_probar = ft.FilledButton(
+                content=ft.Text("Probar Conexión"),
+                style=ft.ButtonStyle(
+                    bgcolor=COLOR_ACCENT,
+                    color=COLOR_ON_ACCENT,
+                    shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(12)),
+                ),
+            )
+
+            async def _cargar_tfhka():
+                res = await asyncio.to_thread(fiscal_service.obtener_config_tfhka)
+                if res.get("ok") and isinstance(res.get("data"), dict):
+                    d = res["data"]
+                    env = str(d.get("environment") or "demo")
+                    seg_entorno.select(env, notify=False)
+                    lbl_url_activa.value = f"Endpoint: {d.get('base_url') or fiscal_service.TFHKA_DEMO_URL}"
+                    txt_usuario.value = str(d.get("username") or "")
+                    txt_serie.value = str(d.get("default_series") or "")
+                    sw_spe_tfhka.value = bool(d.get("is_spe", False))
+                    _toggle_spe()
+                    lbl_estado.value = f"Configurado ({env.upper()}) · Token {'activo' if d.get('token_cached') else 'pendiente'}"
+                    lbl_estado.color = COLOR_INCOME
+                    ico_estado.name = ft.Icons.CHECK_CIRCLE_OUTLINE_ROUNDED
+                    ico_estado.color = COLOR_INCOME
+                elif res.get("ok") and res.get("data") is None:
+                    lbl_estado.value = "Sin credenciales TFHKA registradas aún."
+                    lbl_estado.color = COLOR_TEXT_MUTED
+                    ico_estado.name = ft.Icons.INFO_OUTLINE_ROUNDED
+                    ico_estado.color = COLOR_ACCENT
+                else:
+                    lbl_estado.value = f"⚠️ {res.get('error', 'Sin conexión con Gateway Fiscal')}"
+                    lbl_estado.color = COLOR_EXPENSE
+                    ico_estado.name = ft.Icons.CLOUD_OFF_ROUNDED
+                    ico_estado.color = COLOR_EXPENSE
+                for c in (banner_estado, card_entorno, card_creds, card_spe):
+                    try:
+                        c.update()
+                    except Exception:
+                        pass
+
+            async def _probar_guardar(_e):
+                user = (txt_usuario.value or "").strip()
+                pwd = txt_clave.value or ""
+                if not user or not pwd:
+                    mostrar_snackbar(
+                        page,
+                        "⚠️ Ingrese el usuario y la clave de TFHKA para probar la conexión.",
+                        es_exito=False,
+                    )
+                    return
+
+                btn_probar.disabled = True
+                btn_probar.content = ft.Text("Probando...")
+                lbl_estado.value = "Autenticando contra The Factory HKA..."
+                lbl_estado.color = COLOR_ACCENT
+                try:
+                    btn_probar.update()
+                    banner_estado.update()
+                except Exception:
+                    pass
+
+                try:
+                    env_sel = seg_entorno.value or "demo"
+                    res = await asyncio.to_thread(
+                        fiscal_service.probar_y_guardar_config_tfhka,
+                        environment=env_sel,
+                        username=user,
+                        password=pwd,
+                        default_series=(txt_serie.value or "").strip().upper(),
+                        is_spe=bool(sw_spe_tfhka.value),
+                    )
+                    # Limpiar clave de memoria inmediatamente
+                    txt_clave.value = ""
+                    if res.get("ok"):
+                        try:
+                            from src.views.billing_view import invalidar_cache_facturacion
+                            invalidar_cache_facturacion(solo_config=True)
+                        except Exception:
+                            pass
+                        cerrar_dialogo(page, dlg_tfhka)
+                        mostrar_snackbar(
+                            page,
+                            f"✅ Conexión TFHKA ({env_sel.upper()}) validada y credenciales cifradas en servidor.",
+                            es_exito=True,
+                        )
+                    else:
+                        err_msg = str(res.get("error") or "Error de autenticación en TFHKA")
+                        lbl_estado.value = f"⚠️ {err_msg}"
+                        lbl_estado.color = COLOR_EXPENSE
+                        ico_estado.name = ft.Icons.ERROR_OUTLINE_ROUNDED
+                        ico_estado.color = COLOR_EXPENSE
+                        mostrar_snackbar(page, f"⚠️ {err_msg}", es_exito=False)
+                finally:
+                    btn_probar.disabled = False
+                    btn_probar.content = ft.Text("Probar Conexión")
+                    for c in (btn_probar, txt_clave, banner_estado):
+                        try:
+                            c.update()
+                        except Exception:
+                            pass
+
+            btn_probar.on_click = _probar_guardar
+
+            dlg_tfhka = ft.AlertDialog(
+                bgcolor=COLOR_BG,
+                shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(22)),
+                title_padding=ft.Padding.only(left=18, right=18, top=16, bottom=6),
+                content_padding=ft.Padding.only(left=16, right=12, top=4, bottom=8),
+                actions_padding=ft.Padding.only(left=16, right=16, bottom=14, top=4),
+                title=ft.Row(
+                    spacing=10,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    controls=[
+                        ft.Container(
+                            width=34,
+                            height=34,
+                            border_radius=ft.BorderRadius.all(10),
+                            gradient=gradiente_holo(),
+                            border=ft.Border.all(1, ft.Colors.with_opacity(0.45, COLOR_ACCENT)),
+                            alignment=ft.Alignment(0, 0),
+                            content=ft.Icon(ft.Icons.CLOUD_DONE_ROUNDED, color=COLOR_ACCENT, size=18),
+                        ),
+                        ft.Column(
+                            spacing=1,
+                            controls=[
+                                ft.Text("Imprenta Digital TFHKA", size=15, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
+                                ft.Text("Providencia SNAT/2024/000102 · Nube", size=10, color=COLOR_TEXT_MUTED),
+                            ],
+                        ),
+                    ],
+                ),
+                content=ft.Container(
+                    width=330,
+                    height=_altura_modal(430),
+                    padding=ft.Padding.only(top=6, right=6),
+                    content=ft.Column(
+                        spacing=12,
+                        scroll=ft.ScrollMode.AUTO,
+                        controls=[banner_estado, card_entorno, card_creds, card_spe, card_alicuotas_legales],
+                    ),
+                ),
+                actions_overflow_button_spacing=8,
+                actions=[
+                    ft.TextButton("Cancelar", on_click=lambda _: cerrar_dialogo(page, dlg_tfhka)),
+                    btn_probar,
+                ],
+            )
+            abrir_dialogo(page, dlg_tfhka)
+            if page and hasattr(page, "run_task"):
+                page.run_task(_cargar_tfhka)
+
+        exigir_pin_dueno(
+            page,
+            titulo_accion="Configuración Fiscal TFHKA",
+            descripcion="Autoriza el acceso para configurar credenciales de Imprenta Digital y régimen SPE.",
+            on_autorizado=_abrir_modal_autorizado,
         )
-        abrir_dialogo(page, dlg_cfg)
-        if page and hasattr(page, "run_task"):
-            page.run_task(_cargar_cfg)
 
     # Modal de Auditoría Fiscal Inmutable (solo ADMIN)
     def modal_auditoria_fiscal(ev=None):
         col_logs = ft.Column(
-            spacing=6,
+            spacing=8,
             controls=[ft.Text("Consultando registros de auditoría...", size=11, color=COLOR_TEXT_MUTED)],
         )
 
-        async def _cargar_logs():
-            res = await asyncio.to_thread(api_fact.listar_auditoria, limit=40)
+        def _fmt_ts_aud(raw_ts) -> str:
+            if not raw_ts:
+                return ""
+            try:
+                dt = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00"))
+                return dt.strftime("%d/%m/%Y %H:%M")
+            except Exception:
+                return str(raw_ts)[:19]
+
+        def _estilo_evento_aud(accion: str, entidad: str) -> tuple[str, str, str]:
+            acc = str(accion or "").upper()
+            ent = str(entidad or "").upper()
+            if acc == "CONVERTIR_NE_A_TFHKA":
+                return "NE → Factura TFHKA", "TFHKA", COLOR_ACCENT
+            if acc == "EMITIR_TFHKA":
+                if ent == "NOTA_CREDITO_TFHKA":
+                    return "Nota de Crédito TFHKA", "NC", COLOR_EXPENSE
+                return "Factura Digital TFHKA", "TFHKA", COLOR_INCOME
+            if acc == "VERIFICAR_ESTADO_TFHKA":
+                return "Verificación TFHKA", "VERIF", COLOR_INCOME
+            if acc == "DUDOSO_TFHKA":
+                return "Envío Dudoso TFHKA", "DUDOSA", COLOR_WARN
+            if acc == "RECHAZADO_TFHKA":
+                return "Rechazo TFHKA", "RECHAZO", COLOR_EXPENSE
+            if acc == "CONCILIAR_PAGO_TFHKA":
+                return "Cobro Conciliado TFHKA", "COBRO", COLOR_INCOME
+            if acc == "REVERSAR_PAGO_TFHKA":
+                return "Reverso Pago TFHKA", "REVERSO", COLOR_EXPENSE
+            if acc == "CONCILIAR_PAGO":
+                return "Cobro Conciliado", "COBRO", COLOR_INCOME
+            if acc == "REVERSAR_PAGO":
+                return "Reverso de Pago", "REVERSO", COLOR_EXPENSE
+            if "NOTA_ENTREGA" in ent or "DOCUMENTO" in ent:
+                return f"{acc.replace('_', ' ').title()}", "DOC", COLOR_WARN
+            return f"{acc.replace('_', ' ').title()}", ent[:10] or "LOG", COLOR_ACCENT
+
+        def _detalle_evento_aud(lg: dict) -> list[ft.Control]:
+            det: list[ft.Control] = []
+            dd = lg.get("datos_despues")
+            if not isinstance(dd, dict):
+                return det
+
+            ent = str(lg.get("entidad") or "").upper()
+            acc = str(lg.get("accion") or "").upper()
+
+            if ent.endswith("_TFHKA") and ent != "PAGO_TFHKA":
+                num = dd.get("internal_number")
+                ctrl = dd.get("control_number")
+                tot = dd.get("grand_total")
+                cli = dd.get("customer_name")
+                ne_orig = dd.get("notas_entrega_origen") or []
+
+                linea1_partes = []
+                if num:
+                    pref = "NC" if dd.get("doc_type") == "02" else "FAC"
+                    linea1_partes.append(f"{pref} #{num}")
+                if ctrl:
+                    linea1_partes.append(f"Ctrl {ctrl}")
+                if tot is not None:
+                    linea1_partes.append(f"Bs. {formatear_monto_ve(tot)}")
+                if linea1_partes:
+                    det.append(
+                        ft.Text(
+                            " · ".join(linea1_partes),
+                            size=11,
+                            weight=ft.FontWeight.W_600,
+                            color=COLOR_ACCENT,
+                            max_lines=2,
+                            overflow=ft.TextOverflow.ELLIPSIS,
+                        )
+                    )
+                if cli:
+                    det.append(
+                        ft.Text(
+                            f"{cli}" + (f" ({dd.get('customer_rif')})" if dd.get("customer_rif") else ""),
+                            size=10,
+                            color=COLOR_TEXT_PRIMARY,
+                            max_lines=1,
+                            overflow=ft.TextOverflow.ELLIPSIS,
+                        )
+                    )
+                if ne_orig:
+                    det.append(
+                        ft.Text(
+                            f"Origen: {', '.join(str(x) for x in ne_orig)}",
+                            size=10,
+                            weight=ft.FontWeight.W_600,
+                            color=COLOR_WARN,
+                            max_lines=1,
+                            overflow=ft.TextOverflow.ELLIPSIS,
+                        )
+                    )
+            elif ent == "PAGO_TFHKA" or acc in ("CONCILIAR_PAGO_TFHKA", "REVERSAR_PAGO_TFHKA"):
+                partes = []
+                if dd.get("internal_number"):
+                    partes.append(f"FAC #{dd.get('internal_number')}")
+                if dd.get("amount_bs") is not None:
+                    partes.append(f"Bs. {formatear_monto_ve(dd.get('amount_bs'))}")
+                if dd.get("reference"):
+                    partes.append(f"Ref {dd.get('reference')}")
+                if dd.get("document_payment_status"):
+                    partes.append(str(dd.get("document_payment_status")))
+                if partes:
+                    det.append(
+                        ft.Text(
+                            " · ".join(partes),
+                            size=10,
+                            weight=ft.FontWeight.W_600,
+                            color=COLOR_INCOME if "REVERSAR" not in acc else COLOR_EXPENSE,
+                            max_lines=2,
+                            overflow=ft.TextOverflow.ELLIPSIS,
+                        )
+                    )
+                if dd.get("reason"):
+                    det.append(ft.Text(f"Motivo: {dd.get('reason')}", size=10, color=COLOR_TEXT_MUTED))
+            else:
+                num_v1 = dd.get("numero_documento") or dd.get("rif") or dd.get("razon_social")
+                tot_v1 = dd.get("total_bs") or dd.get("monto_aplicado_bs")
+                partes = []
+                if num_v1:
+                    partes.append(str(num_v1))
+                if tot_v1 is not None:
+                    partes.append(f"Bs. {formatear_monto_ve(tot_v1)}")
+                if partes:
+                    det.append(
+                        ft.Text(
+                            " · ".join(partes),
+                            size=10,
+                            weight=ft.FontWeight.W_600,
+                            color=COLOR_TEXT_PRIMARY,
+                            max_lines=1,
+                            overflow=ft.TextOverflow.ELLIPSIS,
+                        )
+                    )
+            return det
+
+        async def _cargar_logs(_e=None):
+            col_logs.controls = [
+                ft.Container(
+                    padding=ft.Padding.symmetric(vertical=20),
+                    alignment=ft.Alignment(0, 0),
+                    content=ft.ProgressRing(width=22, height=22, color=COLOR_ACCENT),
+                )
+            ]
+            try:
+                col_logs.update()
+            except Exception:
+                pass
+
+            res = await asyncio.to_thread(api_fact.listar_auditoria, limit=60)
             col_logs.controls.clear()
             if not res.get("ok"):
                 col_logs.controls.append(
@@ -1103,25 +1355,51 @@ def crear_vista_negocio(
                         ft.Text("No existen eventos registrados aún.", size=11, color=COLOR_TEXT_MUTED)
                     )
                 for lg in logs:
+                    titulo_ev, tag_ev, col_ev = _estilo_evento_aud(
+                        lg.get("accion", ""), lg.get("entidad", "")
+                    )
+                    detalles_ctrl = _detalle_evento_aud(lg)
                     col_logs.controls.append(
                         ft.Container(
                             gradient=gradiente_glass(),
                             bgcolor=COLOR_SURFACE,
-                            padding=ft.Padding.symmetric(horizontal=10, vertical=8),
-                            border_radius=ft.BorderRadius.all(12),
-                            border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+                            padding=ft.Padding.symmetric(horizontal=11, vertical=9),
+                            border_radius=ft.BorderRadius.all(13),
+                            border=ft.Border.all(1, ft.Colors.with_opacity(0.26, col_ev)),
                             content=ft.Column(
-                                spacing=2,
+                                spacing=3,
                                 controls=[
-                                    ft.Text(
-                                        f"{lg.get('accion')} · {lg.get('entidad')}",
-                                        size=11,
-                                        weight=ft.FontWeight.BOLD,
-                                        color=COLOR_TEXT_PRIMARY,
+                                    ft.Row(
+                                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                        spacing=6,
+                                        controls=[
+                                            ft.Text(
+                                                titulo_ev,
+                                                size=11,
+                                                weight=ft.FontWeight.BOLD,
+                                                color=COLOR_TEXT_PRIMARY,
+                                                expand=True,
+                                                max_lines=1,
+                                                overflow=ft.TextOverflow.ELLIPSIS,
+                                            ),
+                                            ft.Container(
+                                                bgcolor=ft.Colors.with_opacity(0.14, col_ev),
+                                                padding=ft.Padding.symmetric(horizontal=6, vertical=2),
+                                                border_radius=ft.BorderRadius.all(6),
+                                                content=ft.Text(
+                                                    tag_ev,
+                                                    size=9,
+                                                    weight=ft.FontWeight.BOLD,
+                                                    color=col_ev,
+                                                ),
+                                            ),
+                                        ],
                                     ),
+                                    *detalles_ctrl,
                                     ft.Text(
-                                        f"{lg.get('usuario_nombre')} ({lg.get('usuario_rol')}) · {str(lg.get('creado_en', ''))[:19]}",
-                                        size=10,
+                                        f"{lg.get('usuario_nombre') or 'Sistema'} ({lg.get('usuario_rol') or 'ADMIN'}) · {_fmt_ts_aud(lg.get('creado_en'))}",
+                                        size=9,
                                         color=COLOR_TEXT_MUTED,
                                     ),
                                 ],
@@ -1136,7 +1414,7 @@ def crear_vista_negocio(
         dlg_aud = ft.AlertDialog(
             bgcolor=COLOR_BG,
             shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(22)),
-            title_padding=ft.Padding.only(left=18, right=18, top=16, bottom=6),
+            title_padding=ft.Padding.only(left=18, right=14, top=16, bottom=6),
             content_padding=ft.Padding.only(left=16, right=12, top=4, bottom=8),
             actions_padding=ft.Padding.only(left=16, right=16, bottom=12, top=4),
             title=ft.Row(
@@ -1153,17 +1431,25 @@ def crear_vista_negocio(
                         content=ft.Icon(ft.Icons.POLICY_ROUNDED, color=COLOR_ACCENT, size=18),
                     ),
                     ft.Column(
+                        expand=True,
                         spacing=1,
                         controls=[
                             ft.Text("Auditoría Fiscal", size=15, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
-                            ft.Text("Registro inmutable de eventos", size=10, color=COLOR_TEXT_MUTED),
+                            ft.Text("TFHKA + Operaciones inmutables", size=10, color=COLOR_TEXT_MUTED),
                         ],
+                    ),
+                    ft.IconButton(
+                        ft.Icons.REFRESH_ROUNDED,
+                        icon_size=18,
+                        icon_color=COLOR_TEXT_MUTED,
+                        tooltip="Actualizar auditoría",
+                        on_click=lambda _: page.run_task(_cargar_logs) if (page and hasattr(page, "run_task")) else None,
                     ),
                 ],
             ),
             content=ft.Container(
                 width=330,
-                height=_altura_modal(360),
+                height=_altura_modal(410),
                 padding=ft.Padding.only(top=6, right=6),
                 content=ft.Column(scroll=ft.ScrollMode.AUTO, controls=[col_logs]),
             ),
@@ -1265,11 +1551,11 @@ def crear_vista_negocio(
                             ft.Divider(color=COLOR_BORDER_SUBTLE, height=1),
                             ft.ListTile(
                                 content_padding=0,
-                                leading=ft.Icon(ft.Icons.ACCOUNT_BALANCE_ROUNDED, color=COLOR_ACCENT, size=22),
-                                title=ft.Text("Régimen Fiscal e IGTF", size=13, weight=ft.FontWeight.W_600),
-                                subtitle=ft.Text("Configurar SPE (IGTF 3%), alícuotas IVA e imprenta digital", size=11, color=COLOR_TEXT_MUTED),
-                                trailing=ft.Icon(ft.Icons.CHEVRON_RIGHT, color=COLOR_TEXT_MUTED, size=20),
-                                on_click=modal_config_fiscal,
+                                leading=ft.Icon(ft.Icons.CLOUD_DONE_ROUNDED, color=COLOR_INCOME, size=22),
+                                title=ft.Text("Imprenta Digital TFHKA (Nube)", size=13, weight=ft.FontWeight.W_600),
+                                subtitle=ft.Text("Entorno Demo/Prod, credenciales, serie y régimen SPE (IGTF)", size=11, color=COLOR_TEXT_MUTED),
+                                trailing=ft.Icon(ft.Icons.LOCK_OUTLINE_ROUNDED, color=COLOR_ACCENT, size=18),
+                                on_click=modal_config_tfhka,
                             ),
                             ft.Divider(color=COLOR_BORDER_SUBTLE, height=1),
                             ft.ListTile(

@@ -10,6 +10,7 @@ from src.database.database import (
     guardar_sesion_activa_db,
     obtener_sesion_activa_db,
     eliminar_sesion_activa_db,
+    actualizar_tokens_sesion_db,
     obtener_configuracion,
     guardar_configuracion,
     obtener_empleado_por_id,
@@ -229,3 +230,26 @@ class SessionManager:
         """Retorna el código de vinculación de la empresa actual (ej: ADIA-XXXX)."""
         s = cls.obtener_sesion()
         return s.get("codigo_negocio", "") if s else ""
+
+    @classmethod
+    def obtener_access_token(cls) -> str:
+        """Retorna el JWT de acceso de la sesión activa (si existe)."""
+        s = cls.obtener_sesion()
+        return str((s or {}).get("access_token") or "").strip()
+
+    @classmethod
+    def obtener_refresh_token(cls) -> str:
+        """Retorna el JWT de renovación de la sesión activa (si existe)."""
+        s = cls.obtener_sesion()
+        return str((s or {}).get("refresh_token") or "").strip()
+
+    @classmethod
+    def actualizar_tokens(cls, access_token: str, refresh_token: str = "") -> bool:
+        """Actualiza los JWT en memoria y SQLite tras un refresh exitoso."""
+        at = str(access_token or "").strip()
+        rt = str(refresh_token or "").strip()
+        if cls._sesion_actual is not None:
+            cls._sesion_actual["access_token"] = at
+            if rt:
+                cls._sesion_actual["refresh_token"] = rt
+        return actualizar_tokens_sesion_db(at, rt)

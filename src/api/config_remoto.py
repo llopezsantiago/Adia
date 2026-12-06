@@ -312,7 +312,18 @@ def enviar_comprobante_remoto(
     for intento_envio in range(2):
       try:
         files = {"file": (nombre_archivo, img_bytes, "image/jpeg")}
-        response = _session.post(url_base, files=files, timeout=(4.0, 18.0))
+        headers_ocr: dict[str, str] = {}
+        try:
+          from src.core.session import SessionManager
+          jwt_tok = SessionManager.obtener_access_token()
+          if jwt_tok:
+            headers_ocr["Authorization"] = f"Bearer {jwt_tok}"
+        except Exception:
+          pass
+        sync_tok = os.getenv("ADIA_SYNC_TOKEN", os.getenv("SYNC_SECRET_TOKEN", "")).strip()
+        if sync_tok:
+          headers_ocr["X-Sync-Token"] = sync_tok
+        response = _session.post(url_base, files=files, headers=headers_ocr or None, timeout=(4.0, 18.0))
 
         if response.status_code == 200:
           return response.json()
