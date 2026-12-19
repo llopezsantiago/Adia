@@ -27,6 +27,14 @@ def _cargar_tasas_desde_db() -> tuple[float, float, str]:
     return 0.0, 0.0, ""
 
 
+def tiene_tasa_bcv_valida() -> bool:
+  """Retorna True si existe una tasa BCV real en memoria o SQLite (no el respaldo estático)."""
+  if _cache_tasa_bcv["tasa_usd"] > 0:
+    return True
+  usd, _, _ = _cargar_tasas_desde_db()
+  return usd > 0
+
+
 def obtener_tasas_bcv_cache() -> tuple[float, float]:
   """Retorna de inmediato (0ms) la tasa en memoria o SQLite sin bloquear con llamadas de red."""
   global _cache_tasa_bcv
@@ -150,11 +158,6 @@ def obtener_tasas_bcv() -> tuple[float, float]:
 
   # Si no está actualizada para hoy, intentar refrescar (o retornar caché si falla)
   return actualizar_tasas_bcv_red()
-
-
-def obtener_tasa_bcv_actual() -> float:
-  usd, _ = obtener_tasas_bcv()
-  return usd
 
 
 def establecer_tasa_manual(tasa_usd: float, tasa_eur: float = 0.0) -> tuple[float, float]:

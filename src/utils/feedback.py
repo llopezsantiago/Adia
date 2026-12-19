@@ -18,6 +18,7 @@ from src.theme.colors import (
 from src.theme.styles import gradiente_glass, sombra_glow
 
 _TOAST_STATES: "weakref.WeakKeyDictionary[ft.Page, dict]" = weakref.WeakKeyDictionary()
+_DIALOG_STACKS: "weakref.WeakKeyDictionary[ft.Page, list[dict]]" = weakref.WeakKeyDictionary()
 _TOAST_ANIM = ft.Animation(220, ft.AnimationCurve.EASE_OUT_CUBIC)
 _PREFIJO_EMOJI_RE = re.compile(r"^\s*(?:✅|✓|✔|⚠️|⚠|❌|🚫|ℹ️|ℹ)\s*")
 _PALABRAS_ERROR = (
@@ -68,10 +69,170 @@ def _resolver_estilo_toast(mensaje: str, es_exito: bool, tipo: str = "auto") -> 
     return COLOR_EXPENSE, ft.Icons.ERROR_OUTLINE_ROUNDED, 4500
 
 
+def _obtener_pila_dialogos(page: ft.Page) -> list[dict]:
+    try:
+        pila = _DIALOG_STACKS.get(page)
+        if pila is None:
+            pila = []
+            _DIALOG_STACKS[page] = pila
+        return pila
+    except TypeError:
+        pila = getattr(page, "_adia_dialog_stack", None)
+        if pila is None:
+            pila = []
+            setattr(page, "_adia_dialog_stack", pila)
+        return pila
+
+
+def _desapilar_dialogo(page: ft.Page, dialogo: ft.Control | None = None) -> None:
+    if not page:
+        return
+    pila = _obtener_pila_dialogos(page)
+    if not pila:
+        return
+    if dialogo is None:
+        pila.pop()
+        return
+    for idx in range(len(pila) - 1, -1, -1):
+        if pila[idx].get("dialogo") is dialogo:
+            pila.pop(idx)
+            return
+
+
+def _adjuntar_toast_en_dialogo(page: ft.Page, dialogo: ft.AlertDialog) -> dict | None:
+    """Inyecta un toast flotante Obsidian Glass (ft.Stack) encima del contenido del diálogo
+    para que se vea exactamente como una notificación flotante dentro de la ventana abierta,
+    sin empujar el contenido ni quedar detrás del modal."""
+    if dialogo.content is None:
+        return None
+    estado_prev = getattr(dialogo, "_adia_inline_toast", None)
+    if isinstance(estado_prev, dict):
+        return estado_prev
+
+    ico = ft.Icon(ft.Icons.CHECK_CIRCLE_ROUNDED, color=COLOR_INCOME, size=16)
+    box = ft.Container(
+        width=28,
+        height=28,
+        border_radius=ft.BorderRadius.all(9),
+        bgcolor=ft.Colors.with_opacity(0.14, COLOR_INCOME),
+        border=ft.Border.all(1, ft.Colors.with_opacity(0.45, COLOR_INCOME)),
+        alignment=ft.Alignment(0, 0),
+        content=ico,
+    )
+    lbl = ft.Text(
+        "",
+        size=11.5,
+        weight=ft.FontWeight.W_600,
+        color=COLOR_TEXT_PRIMARY,
+        max_lines=3,
+        overflow=ft.TextOverflow.ELLIPSIS,
+    )
+    estado_dlg: dict = {"seq": 0, "dialogo": dialogo}
+
+    def _ocultar_dlg():
+        pill_dlg.opacity = 0.0
+        pill_dlg.offset = ft.Offset(0, -0.35)
+        wrapper_dlg.visible = False
+        wrapper_dlg.ignore_interactions = True
+        _safe_update_toast(page, wrapper_dlg)
+
+    def _cerrar_inline(_ev=None):
+        estado_dlg["seq"] += 1
+        _ocultar_dlg()
+
+    pill_dlg = ft.Container(
+        expand=True,
+        gradient=gradiente_glass(),
+        bgcolor=COLOR_SURFACE,
+        border_radius=ft.BorderRadius.all(14),
+        clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
+        border=ft.Border.all(1.2, ft.Colors.with_opacity(0.60, COLOR_INCOME)),
+        shadow=[
+            sombra_glow(COLOR_INCOME, blur=16, opacity=0.26),
+            ft.BoxShadow(
+                blur_radius=20,
+                spread_radius=0,
+                color=ft.Colors.with_opacity(0.70, COLOR_BG),
+                offset=ft.Offset(0, 8),
+            ),
+        ],
+        padding=ft.Padding.only(left=10, right=6, top=9, bottom=9),
+        on_click=_cerrar_inline,
+        opacity=0.0,
+        offset=ft.Offset(0, -0.35),
+        animate_opacity=_TOAST_ANIM,
+        animate_offset=_TOAST_ANIM,
+        content=ft.Row(
+            spacing=9,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            controls=[
+                box,
+                ft.Container(expand=True, content=lbl),
+                ft.Container(
+                    width=24,
+                    height=24,
+                    border_radius=ft.BorderRadius.all(8),
+                    alignment=ft.Alignment(0, 0),
+                    on_click=_cerrar_inline,
+                    content=ft.Icon(ft.Icons.CLOSE_ROUNDED, size=14, color=COLOR_TEXT_MUTED),
+                ),
+            ],
+        ),
+    )
+
+    wrapper_dlg = ft.Container(
+        top=4,
+        left=0,
+        right=0,
+        visible=False,
+        ignore_interactions=True,
+        content=ft.Row(
+            alignment=ft.MainAxisAlignment.CENTER,
+            controls=[pill_dlg],
+        ),
+    )
+
+    orig_content = dialogo.content
+    dialogo.content = ft.Stack(
+        controls=[
+            orig_content,
+            wrapper_dlg,
+        ]
+    )
+    estado_dlg.update(
+        {
+            "wrapper": wrapper_dlg,
+            "pill": pill_dlg,
+            "ico_badge": ico,
+            "box_badge": box,
+            "lbl_msg": lbl,
+            "ocultar": _ocultar_dlg,
+        }
+    )
+    setattr(dialogo, "_adia_inline_toast", estado_dlg)
+    return estado_dlg
+
+
 def abrir_dialogo(page: ft.Page, dialogo: ft.Control):
     """Abre un AlertDialog, DatePicker o diálogo de forma compatible con Flet 1.0+."""
     if not page or dialogo is None:
         return
+    if isinstance(dialogo, ft.AlertDialog):
+        estado_dlg = _adjuntar_toast_en_dialogo(page, dialogo)
+        if estado_dlg is not None:
+            pila = _obtener_pila_dialogos(page)
+            if not any(item.get("dialogo") is dialogo for item in pila):
+                pila.append(estado_dlg)
+            if not getattr(dialogo, "_adia_dismiss_hooked", False):
+                prev_dismiss = getattr(dialogo, "on_dismiss", None)
+
+                def _on_dismiss_wrap(ev):
+                    _desapilar_dialogo(page, dialogo)
+                    if callable(prev_dismiss):
+                        prev_dismiss(ev)
+
+                dialogo.on_dismiss = _on_dismiss_wrap
+                setattr(dialogo, "_adia_dismiss_hooked", True)
     if hasattr(page, "show_dialog"):
         page.show_dialog(dialogo)
     elif hasattr(page, "open"):
@@ -237,6 +398,56 @@ def mostrar_snackbar(
     color_sem, icono_sem, dur_default = _resolver_estilo_toast(mensaje, es_exito, tipo=tipo)
     dur_final = int(duracion_ms) if duracion_ms and int(duracion_ms) > 0 else dur_default
     texto_limpio = _limpiar_texto_toast(mensaje)
+
+    # Si hay un AlertDialog abierto en primer plano, mostrar notificación flotante SOBRE el modal activo
+    pila_dlg = _obtener_pila_dialogos(page)
+    if pila_dlg:
+        top_dlg = pila_dlg[-1]
+        wrapper_dlg = top_dlg["wrapper"]
+        pill_dlg = top_dlg["pill"]
+        top_dlg["ico_badge"].icon = icono_sem
+        top_dlg["ico_badge"].color = color_sem
+        top_dlg["box_badge"].bgcolor = ft.Colors.with_opacity(0.14, color_sem)
+        top_dlg["box_badge"].border = ft.Border.all(1, ft.Colors.with_opacity(0.45, color_sem))
+        top_dlg["lbl_msg"].value = texto_limpio
+        pill_dlg.border = ft.Border.all(1.2, ft.Colors.with_opacity(0.60, color_sem))
+        pill_dlg.shadow = [
+            sombra_glow(color_sem, blur=16, opacity=0.26),
+            ft.BoxShadow(
+                blur_radius=20,
+                spread_radius=0,
+                color=ft.Colors.with_opacity(0.70, COLOR_BG),
+                offset=ft.Offset(0, 8),
+            ),
+        ]
+        top_dlg["seq"] += 1
+        mi_seq_dlg = top_dlg["seq"]
+        wrapper_dlg.visible = True
+        wrapper_dlg.ignore_interactions = False
+        pill_dlg.opacity = 1.0
+        pill_dlg.offset = ft.Offset(0, 0)
+        _safe_update_toast(page, wrapper_dlg)
+
+        dur_seg_dlg = max(1.0, dur_final / 1000.0)
+        if hasattr(page, "run_task"):
+            async def _auto_ocultar_dlg():
+                await asyncio.sleep(dur_seg_dlg)
+                if top_dlg["seq"] != mi_seq_dlg:
+                    return
+                pill_dlg.opacity = 0.0
+                pill_dlg.offset = ft.Offset(0, -0.35)
+                _safe_update_toast(page, pill_dlg)
+                await asyncio.sleep(0.24)
+                if top_dlg["seq"] != mi_seq_dlg:
+                    return
+                top_dlg["ocultar"]()
+
+            try:
+                page.run_task(_auto_ocultar_dlg)
+                return
+            except Exception:
+                pass
+        return
 
     estado = _obtener_o_crear_toast(page)
     if estado is None:
@@ -410,6 +621,7 @@ def mostrar_alerta(page: ft.Page, titulo: str, mensaje: str):
 
 def cerrar_dialogo(page: ft.Page, dialogo: ft.Control = None):
     """Cierra el diálogo o modal activo compatible con Flet 1.0+."""
+    _desapilar_dialogo(page, dialogo)
     if hasattr(page, "pop_dialog"):
         page.pop_dialog()
     elif hasattr(page, "close"):

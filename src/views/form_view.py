@@ -1,5 +1,6 @@
 import asyncio
 from datetime import datetime
+from decimal import Decimal, ROUND_HALF_UP
 import flet as ft
 from src.core.session import SessionManager
 from src.api.config_remoto import enviar_comprobante_remoto as procesar_comprobante
@@ -119,6 +120,244 @@ def crear_formulario_registro(
 
     # Caché local de documentos pendientes cargados desde el backend para validación y detalle
     docs_pendientes_map: dict[str, dict] = {}
+    estado_modo_cobro: dict[str, str] = {"modo": "pago_movil"}
+
+    def _analizar_pago_doc(doc_obj: dict) -> dict:
+        """Clasifica el método de pago declarado del documento y calcula el monto exacto por pestaña."""
+        es_tf = doc_obj.get("_source") == "tfhka"
+        saldo_bs = Decimal(str(doc_obj.get("saldo_pendiente_bs") or "0")).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        paid_bs = Decimal(str(doc_obj.get("paid_amount_bs") or doc_obj.get("monto_pagado_bs") or "0"))
+        tasa_raw = doc_obj.get("bcv_rate") or doc_obj.get("tasa_bcv_referencia") or 0
+        try:
+            tasa_doc = Decimal(str(tasa_raw))
+        except Exception:
+            tasa_doc = Decimal("0")
+        if tasa_doc <= Decimal("0"):
+            try:
+                _t_cache = obtener_tasas_bcv_cache() or {}
+                tasa_doc = Decimal(str(_t_cache.get("usd") or 0))
+            except Exception:
+                tasa_doc = Decimal("0")
+
+        mon_div = str(doc_obj.get("currency") or doc_obj.get("moneda_base") or "USD").upper()
+        if mon_div not in ("USD", "EUR"):
+            mon_div = "USD"
+
+        if not es_tf:
+            pref_div = "EUR €" if mon_div == "EUR" else "US$"
+            saldo_div = (
+                (saldo_bs / tasa_doc).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                if tasa_doc > Decimal("0")
+                else Decimal("0.00")
+            )
+            return {
+                "modos": {"pago_movil", "cash_usd", "digital_usd"},
+                "etiqueta": "Nota de Entrega",
+                "color": COLOR_WARN,
+                "es_mixto": False,
+                "saldo_bs": saldo_bs,
+                "saldo_div": saldo_div,
+                "pref_div": pref_div,
+                "tramo_bs": saldo_bs,
+                "tramo_cash_div": saldo_div,
+                "tramo_dig_div": saldo_div,
+                "paid_bs": paid_bs,
+                "sin_metodo": False,
+            }
+
+        pagos = doc_obj.get("payments_json") or []
+        cods: set[str] = set()
+        tramo_bs = Decimal("0.00")
+        tramo_cash_div = Decimal("0.00")
+        tramo_dig_div = Decimal("0.00")
+        if isinstance(pagos, list):
+            for p in pagos:
+                if not isinstance(p, dict):
+                    continue
+                c = str(p.get("method_code") or "").strip().zfill(2)
+                p_cur = str(p.get("currency") or "VES").upper()
+                try:
+                    p_amt = Decimal(str(p.get("amount") or "0")).quantize(
+                        Decimal("0.01"), rounding=ROUND_HALF_UP
+                    )
+                except Exception:
+                    p_amt = Decimal("0.00")
+                cods.add(c)
+                if p_cur in ("USD", "EUR"):
+                    mon_div = p_cur
+                if c in ("01", "02", "03", "04", "05", "06", "08"):
+                    tramo_bs += p_amt
+                elif c == "09":
+                    tramo_cash_div += p_amt
+                elif c in ("10", "11"):
+                    tramo_dig_div += p_amt
+
+        pref_div = "EUR €" if mon_div == "EUR" else "US$"
+        saldo_div = (
+            (saldo_bs / tasa_doc).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            if tasa_doc > Decimal("0")
+            else Decimal("0.00")
+        )
+
+        modos: set[str] = set()
+        tiene_bs = any(c in ("01", "02", "03", "04", "05", "06", "08") for c in cods)
+        tiene_cash = "09" in cods
+        tiene_dig = any(c in ("10", "11") for c in cods)
+        if tiene_bs:
+            modos.add("pago_movil")
+        if tiene_cash:
+            modos.add("cash_usd")
+        if tiene_dig:
+            modos.add("digital_usd")
+
+        sin_metodo = False
+        if not modos:
+            sin_metodo = True
+            igtf_d = Decimal(str(doc_obj.get("igtf_total") or "0"))
+            if igtf_d > Decimal("0"):
+                modos = {"cash_usd", "digital_usd"}
+                etiqueta = "Divisa"
+                color = COLOR_WARN
+            else:
+                modos = {"pago_movil", "cash_usd", "digital_usd"}
+                etiqueta = "TFHKA"
+                color = COLOR_ACCENT
+            es_mixto = False
+        else:
+            es_mixto = tiene_bs and (tiene_cash or tiene_dig)
+            if es_mixto:
+                etiqueta = "Mixto (Bs + Div)"
+                color = COLOR_WARN
+            elif tiene_cash:
+                etiqueta = "Efectivo Divisa"
+                color = COLOR_WARN
+            elif tiene_dig:
+                etiqueta = "Divisa Digital"
+                color = COLOR_ACCENT
+            elif "08" in cods:
+                etiqueta = "Efectivo Bs."
+                color = COLOR_INCOME
+            else:
+                etiqueta = "Bolívares"
+                color = COLOR_INCOME
+
+        return {
+            "modos": modos,
+            "etiqueta": etiqueta,
+            "color": color,
+            "es_mixto": es_mixto,
+            "saldo_bs": saldo_bs,
+            "saldo_div": saldo_div,
+            "pref_div": pref_div,
+            "tramo_bs": tramo_bs,
+            "tramo_cash_div": tramo_cash_div,
+            "tramo_dig_div": tramo_dig_div,
+            "paid_bs": paid_bs,
+            "sin_metodo": sin_metodo,
+        }
+
+    def _monto_doc_para_modo(doc_obj: dict, modo: str) -> tuple[str, str]:
+        """Devuelve (monto_principal, detalle_secundario) según la pestaña de cobro activa."""
+        info = _analizar_pago_doc(doc_obj)
+        saldo_bs = info["saldo_bs"]
+        saldo_div = info["saldo_div"]
+        pref_div = info["pref_div"]
+        paid_bs = info["paid_bs"]
+
+        if modo == "pago_movil":
+            if info["es_mixto"] and info["tramo_bs"] > Decimal("0"):
+                tramo_p = min(saldo_bs, info["tramo_bs"])
+                return (
+                    f"Bs. {formatear_monto_ve(tramo_p)}",
+                    f"Tramo Bs. · Total pend. Bs. {formatear_monto_ve(saldo_bs)}",
+                )
+            sec = f"≈ {pref_div} {formatear_monto_ve(saldo_div)}" if saldo_div > Decimal("0") else ""
+            return f"Bs. {formatear_monto_ve(saldo_bs)}", sec
+
+        if modo == "cash_usd":
+            if info["es_mixto"] and info["tramo_cash_div"] > Decimal("0"):
+                monto_d = (
+                    min(saldo_div, info["tramo_cash_div"])
+                    if saldo_div > Decimal("0")
+                    else info["tramo_cash_div"]
+                )
+                return (
+                    f"{pref_div} {formatear_monto_ve(monto_d)}",
+                    f"Tramo Efectivo · Saldo Bs. {formatear_monto_ve(saldo_bs)}",
+                )
+            monto_d = (
+                info["tramo_cash_div"]
+                if (info["tramo_cash_div"] > Decimal("0") and paid_bs <= Decimal("0.01"))
+                else saldo_div
+            )
+            if monto_d > Decimal("0"):
+                return f"{pref_div} {formatear_monto_ve(monto_d)}", f"Bs. {formatear_monto_ve(saldo_bs)}"
+            return f"Bs. {formatear_monto_ve(saldo_bs)}", ""
+
+        # digital_usd
+        if info["es_mixto"] and info["tramo_dig_div"] > Decimal("0"):
+            monto_d = (
+                min(saldo_div, info["tramo_dig_div"])
+                if saldo_div > Decimal("0")
+                else info["tramo_dig_div"]
+            )
+            return (
+                f"{pref_div} {formatear_monto_ve(monto_d)}",
+                f"Tramo Digital · Saldo Bs. {formatear_monto_ve(saldo_bs)}",
+            )
+        monto_d = (
+            info["tramo_dig_div"]
+            if (info["tramo_dig_div"] > Decimal("0") and paid_bs <= Decimal("0.01"))
+            else saldo_div
+        )
+        if monto_d > Decimal("0"):
+            return f"{pref_div} {formatear_monto_ve(monto_d)}", f"Bs. {formatear_monto_ve(saldo_bs)}"
+        return f"Bs. {formatear_monto_ve(saldo_bs)}", ""
+
+    def _docs_para_modo(modo: str, *, incluir_todos: bool = False) -> list[dict]:
+        docs_all = list(docs_pendientes_map.values())
+        if incluir_todos:
+            return docs_all
+        return [d for d in docs_all if modo in _analizar_pago_doc(d)["modos"]]
+
+    def _nombre_modo_cobro(modo: str) -> str:
+        if modo == "cash_usd":
+            return "Efectivo Divisa ($ Físico)"
+        if modo == "digital_usd":
+            return "Divisa Digital (Zelle / Electrónico)"
+        return "Bolívares (Pago Móvil / Banco)"
+
+    def _sincronizar_doc_para_modo_actual(preservar_si_existe: bool = False):
+        modo_act = estado_modo_cobro["modo"]
+        filtrados = _docs_para_modo(modo_act, incluir_todos=False)
+        ids_filtrados = {str(d.get("id") or "") for d in filtrados}
+        val_actual = str(dropdown_documento_fiscal.value or "").strip()
+
+        if val_actual and (val_actual in ids_filtrados or (preservar_si_existe and val_actual in docs_pendientes_map)):
+            _al_seleccionar_doc_fiscal()
+            return
+
+        if filtrados:
+            dropdown_documento_fiscal.value = str(filtrados[0].get("id") or "")
+            _al_seleccionar_doc_fiscal()
+        else:
+            dropdown_documento_fiscal.value = None
+            _refrescar_boton_selector_doc(actualizar_ui=True)
+            if docs_pendientes_map:
+                lbl_info_doc_fiscal.value = (
+                    f"Sin facturas pendientes en {_nombre_modo_cobro(modo_act)}. "
+                    f"Cambia de pestaña o toca el selector → 'Ver todas'."
+                )
+                lbl_info_doc_fiscal.color = COLOR_WARN
+            else:
+                lbl_info_doc_fiscal.value = "⚠️ No hay Facturas TFHKA ni Notas de Entrega pendientes. Emite una desde Facturas."
+                lbl_info_doc_fiscal.color = COLOR_EXPENSE
+            try:
+                lbl_info_doc_fiscal.update()
+            except Exception:
+                pass
 
     lbl_info_doc_fiscal = ft.Text(
         "Cargando facturas y notas de entrega pendientes...",
@@ -171,36 +410,40 @@ def crear_formulario_registro(
         return base
 
     def _refrescar_boton_selector_doc(actualizar_ui: bool = True):
+        modo_act = estado_modo_cobro["modo"]
+        docs_modo = _docs_para_modo(modo_act, incluir_todos=False)
         doc_id = str(dropdown_documento_fiscal.value or "").strip()
         doc_obj = docs_pendientes_map.get(doc_id)
         if doc_obj:
             es_tf = doc_obj.get("_source") == "tfhka"
-            col_doc = COLOR_ACCENT if es_tf else COLOR_WARN
+            info_p = _analizar_pago_doc(doc_obj)
+            col_doc = info_p["color"] if es_tf else COLOR_WARN
             num = str(doc_obj.get("numero_documento") or "DOC")
             cli = str(doc_obj.get("cliente_razon_social_snapshot") or "Cliente")
-            saldo = float(doc_obj.get("saldo_pendiente_bs") or 0)
+            monto_pri, _ = _monto_doc_para_modo(doc_obj, modo_act)
 
             ico_doc_sel.icon = ft.Icons.CLOUD_DONE_ROUNDED if es_tf else ft.Icons.LOCAL_SHIPPING_ROUNDED
             ico_doc_sel.color = col_doc
             box_ico_doc_sel.bgcolor = ft.Colors.with_opacity(0.14, col_doc)
-            lbl_doc_sel_titulo.value = num
+            lbl_doc_sel_titulo.value = f"{num} · {info_p['etiqueta']}"
             lbl_doc_sel_titulo.color = COLOR_TEXT_PRIMARY
-            lbl_doc_sel_sub.value = f"{cli} · Saldo Bs. {formatear_monto_ve(saldo)}"
+            lbl_doc_sel_sub.value = f"{cli} · Pagar {monto_pri}"
             lbl_doc_sel_sub.color = col_doc
             btn_selector_doc.border = ft.Border.all(1, ft.Colors.with_opacity(0.45, col_doc))
         else:
             ico_doc_sel.icon = ft.Icons.RECEIPT_LONG_OUTLINED
             ico_doc_sel.color = COLOR_TEXT_MUTED
             box_ico_doc_sel.bgcolor = ft.Colors.with_opacity(0.12, COLOR_TEXT_MUTED)
-            lbl_doc_sel_titulo.value = (
-                "Seleccionar documento..." if docs_pendientes_map else "Sin documentos pendientes"
-            )
+            if docs_modo:
+                lbl_doc_sel_titulo.value = "Seleccionar documento..."
+                lbl_doc_sel_sub.value = f"{len(docs_modo)} disponibles en {_nombre_modo_cobro(modo_act)}"
+            elif docs_pendientes_map:
+                lbl_doc_sel_titulo.value = f"Sin facturas en {_nombre_modo_cobro(modo_act)}"
+                lbl_doc_sel_sub.value = f"Hay {len(docs_pendientes_map)} en otros métodos (toca para ver)"
+            else:
+                lbl_doc_sel_titulo.value = "Sin documentos pendientes"
+                lbl_doc_sel_sub.value = "Emite una Factura TFHKA o Nota de Entrega"
             lbl_doc_sel_titulo.color = COLOR_TEXT_MUTED
-            lbl_doc_sel_sub.value = (
-                "Toca aquí para elegir Factura o Nota de Entrega"
-                if docs_pendientes_map
-                else "Emite una Factura TFHKA o Nota de Entrega"
-            )
             lbl_doc_sel_sub.color = COLOR_TEXT_MUTED
             btn_selector_doc.border = ft.Border.all(1, COLOR_BORDER_SUBTLE)
 
@@ -211,19 +454,23 @@ def crear_formulario_registro(
                 pass
 
     def _al_seleccionar_doc_fiscal(_e=None):
+        modo_act = estado_modo_cobro["modo"]
         doc_id = str(dropdown_documento_fiscal.value or "").strip()
         doc_obj = docs_pendientes_map.get(doc_id)
         _refrescar_boton_selector_doc(actualizar_ui=True)
         if doc_obj:
             cli = str(doc_obj.get("cliente_razon_social_snapshot") or "Cliente")
-            total_pend = len(docs_pendientes_map)
+            monto_pri, monto_sec = _monto_doc_para_modo(doc_obj, modo_act)
+            docs_modo = _docs_para_modo(modo_act, incluir_todos=False)
+            total_pend = len(docs_modo)
+            suf_sec = f" ({monto_sec})" if monto_sec else ""
             suf_lista = (
-                f" · {total_pend} pendientes (toca para cambiar)"
+                f" · {total_pend} en esta pestaña"
                 if total_pend > 1
-                else " · Toca la tarjeta para ver detalle"
+                else ""
             )
-            lbl_info_doc_fiscal.value = f"Listo para conciliar{suf_lista}"
-            lbl_info_doc_fiscal.color = COLOR_TEXT_MUTED
+            lbl_info_doc_fiscal.value = f"A cobrar: {monto_pri}{suf_sec}{suf_lista}"
+            lbl_info_doc_fiscal.color = COLOR_ACCENT if modo_act != "pago_movil" else COLOR_TEXT_MUTED
             if not (txt_origen.value or "").strip():
                 txt_origen.value = cli
                 try:
@@ -241,6 +488,7 @@ def crear_formulario_registro(
     def _abrir_selector_documento_cobro(_e=None):
         if page is None:
             return
+        modo_act = estado_modo_cobro["modo"]
         txt_buscar_doc = ft.TextField(
             hint_text="Buscar por N°, control o cliente...",
             prefix_icon=ft.Icons.SEARCH_ROUNDED,
@@ -249,14 +497,34 @@ def crear_formulario_registro(
             text_size=12,
             content_padding=ft.Padding.symmetric(horizontal=12, vertical=10),
         )
+        sw_ver_todas = ft.Switch(
+            value=False,
+            active_color=COLOR_ACCENT,
+            scale=0.78,
+        )
+        lbl_filtro_sub = ft.Text(
+            f"Filtro: {_nombre_modo_cobro(modo_act)} + NE",
+            size=10,
+            color=COLOR_ACCENT,
+            max_lines=1,
+            overflow=ft.TextOverflow.ELLIPSIS,
+        )
         col_lista_docs_modal = ft.Column(spacing=8)
 
         def _render_lista_modal(filtro: str = ""):
             q = (filtro or "").strip().lower()
+            ver_todas = bool(sw_ver_todas.value)
             col_lista_docs_modal.controls.clear()
             sel_actual = str(dropdown_documento_fiscal.value or "").strip()
 
-            docs_items = list(docs_pendientes_map.values())
+            lbl_filtro_sub.value = (
+                "Mostrando todas las pendientes (todos los métodos)"
+                if ver_todas
+                else f"Filtro: {_nombre_modo_cobro(modo_act)} + NE"
+            )
+            lbl_filtro_sub.color = COLOR_WARN if ver_todas else COLOR_ACCENT
+
+            docs_items = _docs_para_modo(modo_act, incluir_todos=ver_todas)
             filtrados = []
             for d in docs_items:
                 haystack = " ".join(
@@ -271,6 +539,15 @@ def crear_formulario_registro(
                     filtrados.append(d)
 
             if not filtrados:
+                msg_vacio = (
+                    "No hay documentos que coincidan."
+                    if q
+                    else (
+                        f"No hay facturas pendientes para {_nombre_modo_cobro(modo_act)}.\nActiva 'Ver todas' para consultar otros métodos."
+                        if (not ver_todas and docs_pendientes_map)
+                        else "No hay documentos pendientes por cobrar."
+                    )
+                )
                 col_lista_docs_modal.controls.append(
                     ft.Container(
                         bgcolor=COLOR_SURFACE,
@@ -284,9 +561,7 @@ def crear_formulario_registro(
                             controls=[
                                 ft.Icon(ft.Icons.RECEIPT_LONG_OUTLINED, size=26, color=COLOR_TEXT_MUTED),
                                 ft.Text(
-                                    "No hay documentos que coincidan."
-                                    if q
-                                    else "No hay documentos pendientes por cobrar.",
+                                    msg_vacio,
                                     size=11,
                                     color=COLOR_TEXT_MUTED,
                                     text_align=ft.TextAlign.CENTER,
@@ -300,8 +575,9 @@ def crear_formulario_registro(
                     dk = str(d.get("id") or "")
                     es_sel = dk == sel_actual
                     es_tf = d.get("_source") == "tfhka"
-                    col_tipo = COLOR_ACCENT if es_tf else COLOR_WARN
-                    saldo = float(d.get("saldo_pendiente_bs") or 0)
+                    info_p = _analizar_pago_doc(d)
+                    col_tipo = info_p["color"] if es_tf else COLOR_WARN
+                    monto_pri, monto_sec = _monto_doc_para_modo(d, modo_act)
                     est_pago = str(
                         d.get("payment_status") or d.get("estado_cobro") or "PENDIENTE"
                     ).upper()
@@ -309,7 +585,8 @@ def crear_formulario_registro(
                     lbl_est = "ABONADO" if est_pago == "ABONADO_PARCIAL" else "PENDIENTE"
 
                     if es_tf:
-                        titulo_card = f"FAC #{d.get('internal_number') or ''}"
+                        _pref_card = "ND" if str(d.get("doc_type") or "01") == "03" else "FAC"
+                        titulo_card = f"{_pref_card} #{d.get('internal_number') or ''}"
                         ctrl = str(d.get("control_number") or "").strip()
                         sub_ctrl = f"Control: {ctrl}" if ctrl else "Factura Digital TFHKA"
                     else:
@@ -385,7 +662,7 @@ def crear_formulario_registro(
                                                 horizontal_alignment=ft.CrossAxisAlignment.END,
                                                 spacing=3,
                                                 controls=[
-                                                    _badge_doc("TFHKA" if es_tf else "NE", col_tipo),
+                                                    _badge_doc(info_p["etiqueta"], col_tipo),
                                                     _badge_doc(lbl_est, col_est),
                                                 ],
                                             ),
@@ -403,16 +680,39 @@ def crear_formulario_registro(
                                         alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                                         vertical_alignment=ft.CrossAxisAlignment.CENTER,
                                         controls=[
-                                            ft.Text("Saldo pendiente", size=10, color=COLOR_TEXT_MUTED),
+                                            ft.Column(
+                                                spacing=1,
+                                                expand=True,
+                                                controls=[
+                                                    ft.Text(
+                                                        "Monto a cobrar" if modo_act != "pago_movil" else "Saldo pendiente",
+                                                        size=10,
+                                                        color=COLOR_TEXT_MUTED,
+                                                    ),
+                                                    *(
+                                                        [
+                                                            ft.Text(
+                                                                monto_sec,
+                                                                size=9,
+                                                                color=COLOR_TEXT_MUTED,
+                                                                max_lines=1,
+                                                                overflow=ft.TextOverflow.ELLIPSIS,
+                                                            )
+                                                        ]
+                                                        if monto_sec
+                                                        else []
+                                                    ),
+                                                ],
+                                            ),
                                             ft.Row(
                                                 spacing=6,
                                                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
                                                 controls=[
                                                     ft.Text(
-                                                        f"Bs. {formatear_monto_ve(saldo)}",
+                                                        monto_pri,
                                                         size=13,
                                                         weight=ft.FontWeight.W_800,
-                                                        color=COLOR_ACCENT if es_sel else COLOR_TEXT_PRIMARY,
+                                                        color=col_tipo if (modo_act != "pago_movil" or es_sel) else COLOR_TEXT_PRIMARY,
                                                     ),
                                                     ft.Icon(
                                                         ft.Icons.CHECK_CIRCLE_ROUNDED,
@@ -430,17 +730,42 @@ def crear_formulario_registro(
                         )
                     )
             try:
+                lbl_filtro_sub.update()
                 col_lista_docs_modal.update()
             except Exception:
                 pass
 
         txt_buscar_doc.on_change = lambda ev: _render_lista_modal(ev.control.value or "")
+        sw_ver_todas.on_change = lambda _ev: _render_lista_modal(txt_buscar_doc.value or "")
 
         async def _refrescar_en_modal(_ev=None):
             await cargar_documentos_pendientes_bg()
             _render_lista_modal(txt_buscar_doc.value or "")
 
         _render_lista_modal("")
+
+        fila_ver_todas = ft.Container(
+            bgcolor=COLOR_SURFACE_HIGH,
+            border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+            border_radius=ft.BorderRadius.all(10),
+            padding=ft.Padding.only(left=10, right=6, top=2, bottom=2),
+            content=ft.Row(
+                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                spacing=6,
+                controls=[
+                    ft.Text(
+                        "Ver todas las pendientes",
+                        size=11,
+                        color=COLOR_TEXT_MUTED,
+                        expand=True,
+                        max_lines=1,
+                        overflow=ft.TextOverflow.ELLIPSIS,
+                    ),
+                    sw_ver_todas,
+                ],
+            ),
+        )
 
         dlg_docs = ft.AlertDialog(
             bgcolor=COLOR_BG,
@@ -466,7 +791,7 @@ def crear_formulario_registro(
                         spacing=1,
                         controls=[
                             ft.Text("Documentos por Cobrar", size=15, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
-                            ft.Text("Facturas TFHKA y Notas de Entrega", size=10, color=COLOR_TEXT_MUTED),
+                            lbl_filtro_sub,
                         ],
                     ),
                     ft.IconButton(
@@ -480,12 +805,13 @@ def crear_formulario_registro(
             ),
             content=ft.Container(
                 width=330,
-                height=_altura_modal_doc(390),
+                height=_altura_modal_doc(410),
                 padding=ft.Padding.only(top=4, right=4),
                 content=ft.Column(
-                    spacing=10,
+                    spacing=8,
                     controls=[
                         txt_buscar_doc,
+                        fila_ver_todas,
                         ft.Container(
                             expand=True,
                             content=ft.Column(
@@ -1051,6 +1377,7 @@ def crear_formulario_registro(
 
         # Garantizar que selected sea siempre una lista serializable por MsgPack
         seg_tipo_cobro.selected = [modo]
+        estado_modo_cobro["modo"] = modo
         actualizar_dropdown_billeteras(modo)
 
         es_egreso = (dropdown_tipo.value == "Egreso")
@@ -1102,6 +1429,8 @@ def crear_formulario_registro(
                 txt_origen.label = "Cliente / Pagador"
                 txt_origen.hint_text = "Nombre o correo del pagador"
             recalcular_conversion_usd()
+
+        _sincronizar_doc_para_modo_actual(preservar_si_existe=False)
 
         try:
             page.update()
@@ -1671,7 +2000,8 @@ def crear_formulario_registro(
                 if not r_tf.get("ok"):
                     continue
                 for d in (r_tf.get("data") or []):
-                    if str(d.get("doc_type") or "01") == "02":
+                    dt_tf = str(d.get("doc_type") or "01")
+                    if dt_tf not in ("01", "03"):
                         continue
                     doc_key = str(d.get("id") or "").strip()
                     if not doc_key or doc_key in tfhka_vistos:
@@ -1685,7 +2015,8 @@ def crear_formulario_registro(
                         continue
                     tfhka_vistos.add(doc_key)
                     ctrl = str(d.get("control_number") or "").strip()
-                    num_fmt = f"FAC #{d.get('internal_number') or ''}" + (f" · Ctrl {ctrl}" if ctrl else "")
+                    pref_doc = "ND" if dt_tf == "03" else "FAC"
+                    num_fmt = f"{pref_doc} #{d.get('internal_number') or ''}" + (f" · Ctrl {ctrl}" if ctrl else "")
                     cli_full = str(d.get("customer_name") or "")
                     doc_norm = {
                         **d,
@@ -1728,11 +2059,8 @@ def crear_formulario_registro(
                     )
 
             dropdown_documento_fiscal.options = opciones
-            val_prev = str(dropdown_documento_fiscal.value or "").strip()
             if opciones:
-                if val_prev not in docs_pendientes_map:
-                    dropdown_documento_fiscal.value = opciones[0].key
-                _al_seleccionar_doc_fiscal()
+                _sincronizar_doc_para_modo_actual(preservar_si_existe=False)
             else:
                 dropdown_documento_fiscal.value = None
                 _refrescar_boton_selector_doc(actualizar_ui=True)
@@ -1756,6 +2084,18 @@ def crear_formulario_registro(
     if isinstance(doc_inicial, dict) and doc_inicial.get("id"):
         _dk_ini = str(doc_inicial["id"])
         docs_pendientes_map[_dk_ini] = doc_inicial
+        _info_ini = _analizar_pago_doc(doc_inicial)
+        _modos_ini = _info_ini["modos"]
+        _modo_auto = "pago_movil"
+        if _modos_ini == {"cash_usd"}:
+            _modo_auto = "cash_usd"
+        elif _modos_ini == {"digital_usd"}:
+            _modo_auto = "digital_usd"
+        elif "pago_movil" not in _modos_ini and "cash_usd" in _modos_ini:
+            _modo_auto = "cash_usd"
+        elif "pago_movil" not in _modos_ini and "digital_usd" in _modos_ini:
+            _modo_auto = "digital_usd"
+
         _num_ini = doc_inicial.get("numero_documento") or "DOC"
         _cli_ini = str(doc_inicial.get("cliente_razon_social_snapshot") or "")[:18]
         _sal_ini = float(doc_inicial.get("saldo_pendiente_bs") or 0)
@@ -1766,6 +2106,10 @@ def crear_formulario_registro(
             )
         ]
         dropdown_documento_fiscal.value = _dk_ini
+        if _modo_auto != "pago_movil":
+            seg_tipo_cobro.selected = [_modo_auto]
+            al_cambiar_tipo_cobro(None)
+            dropdown_documento_fiscal.value = _dk_ini
         _al_seleccionar_doc_fiscal()
 
     async def _sincronizar_billeteras_bg():

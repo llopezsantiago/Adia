@@ -203,6 +203,8 @@ def crear_vista_gestion_personal(page: ft.Page, on_volver=None):
                 mostrar_snackbar(page, msg, es_exito=False)
 
         modal_del = ft.AlertDialog(
+            bgcolor=COLOR_BG,
+            shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(22)),
             title=ft.Row(
                 [
                     ft.Icon(ft.Icons.DELETE_FOREVER_ROUNDED, color=COLOR_EXPENSE),

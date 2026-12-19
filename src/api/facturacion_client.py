@@ -183,10 +183,6 @@ def generar_idempotency_key() -> str:
 # DIAGNÓSTICO, NEGOCIO Y CONFIGURACIÓN FISCAL
 # =====================================================================
 
-def verificar_salud_v1() -> dict[str, Any]:
-    return _request_v1("GET", "/health", timeout=(3.0, 5.0))
-
-
 def asegurar_negocio_remoto(
     nombre_comercio: str, rif: str, direccion: str = "", telefono: str = ""
 ) -> dict[str, Any]:
@@ -204,10 +200,6 @@ def asegurar_negocio_remoto(
 
 def obtener_config_fiscal() -> dict[str, Any]:
     return _request_v1("GET", "/config-fiscal")
-
-
-def actualizar_config_fiscal(payload: dict[str, Any]) -> dict[str, Any]:
-    return _request_v1("PUT", "/config-fiscal", json_body=payload)
 
 
 # =====================================================================
@@ -270,66 +262,6 @@ def crear_o_emitir_documento(
     cuerpo = dict(payload)
     cuerpo["idempotency_key"] = ikey
     return _request_v1("POST", "/documentos", json_body=cuerpo, idempotency_key=ikey)
-
-
-def convertir_notas_entrega_a_factura(
-    *,
-    notas_entrega_ids: list[str],
-    tasa_cambio: float | str,
-    serie: str = "A",
-    moneda_base: str | None = None,
-    fuente_tasa: str = "BCV_USD",
-    monto_pagado_divisa_bs: float | str = 0.0,
-    transferir_pagos_conciliados: bool = True,
-    observaciones: str = "",
-    idempotency_key: str | None = None,
-) -> dict[str, Any]:
-    ikey = idempotency_key or generar_idempotency_key()
-    cuerpo: dict[str, Any] = {
-        "idempotency_key": ikey,
-        "notas_entrega_ids": notas_entrega_ids,
-        "serie": serie,
-        "tasa_cambio": str(tasa_cambio),
-        "fuente_tasa": fuente_tasa,
-        "monto_pagado_divisa_bs": str(monto_pagado_divisa_bs),
-        "transferir_pagos_conciliados": transferir_pagos_conciliados,
-        "observaciones": observaciones,
-    }
-    if moneda_base:
-        cuerpo["moneda_base"] = moneda_base
-    return _request_v1(
-        "POST", "/notas-entrega/convertir-a-factura", json_body=cuerpo, idempotency_key=ikey
-    )
-
-
-def emitir_nota_ajuste(
-    *,
-    tipo_documento: str,
-    documento_origen_id: str,
-    motivo_ajuste: str,
-    serie: str = "A",
-    items: list[dict[str, Any]] | None = None,
-    observaciones: str = "",
-    idempotency_key: str | None = None,
-) -> dict[str, Any]:
-    ikey = idempotency_key or generar_idempotency_key()
-    cuerpo: dict[str, Any] = {
-        "idempotency_key": ikey,
-        "tipo_documento": tipo_documento,
-        "documento_origen_id": documento_origen_id,
-        "motivo_ajuste": motivo_ajuste,
-        "serie": serie,
-        "observaciones": observaciones,
-    }
-    if items is not None:
-        cuerpo["items"] = items
-    return _request_v1(
-        "POST", "/documentos/notas-ajuste", json_body=cuerpo, idempotency_key=ikey
-    )
-
-
-def reintentar_contingencia(documento_id: str) -> dict[str, Any]:
-    return _request_v1("POST", f"/documentos/{documento_id}/reintentar-contingencia")
 
 
 # =====================================================================

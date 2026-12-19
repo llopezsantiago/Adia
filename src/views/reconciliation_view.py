@@ -14,6 +14,7 @@ from src.services.reconciliation_engine import (
 )
 from src.theme.colors import (
     COLOR_ACCENT,
+    COLOR_BG,
     COLOR_BORDER,
     COLOR_BORDER_SUBTLE,
     COLOR_EXPENSE,
@@ -23,6 +24,7 @@ from src.theme.colors import (
     COLOR_SURFACE_HIGH,
     COLOR_TEXT_MUTED,
 )
+from src.utils.currency_input import formatear_monto_ve
 from src.utils.feedback import abrir_dialogo, cerrar_dialogo, mostrar_snackbar
 
 
@@ -277,6 +279,8 @@ def crear_vista_conciliacion(
     )
 
     dlg_editar = ft.AlertDialog(
+        bgcolor=COLOR_BG,
+        shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(22)),
         title=ft.Text(
             "Corregir Referencia OCR", size=15, weight=ft.FontWeight.BOLD
         ),
@@ -285,7 +289,7 @@ def crear_vista_conciliacion(
             spacing=8,
             controls=[
                 ft.Text(
-                    f"Comprobante por Bs. {monto_bs:,.2f}.\nSi el OCR leyó"
+                    f"Comprobante por Bs. {formatear_monto_ve(monto_bs)}.\nSi el OCR leyó"
                     " números truncados, ingresa la secuencia completa para"
                     " cotejar en banco:",
                     size=12,
@@ -527,7 +531,7 @@ def crear_vista_conciliacion(
 
     # Actualizar Cédula de Saldo
     if bal["saldo_banco_real"] is not None:
-      lbl_saldo_real_banco.value = f"Bs. {bal['saldo_banco_real']:,.2f}"
+      lbl_saldo_real_banco.value = f"Bs. {formatear_monto_ve(bal['saldo_banco_real'])}"
       lbl_cuadre_estado.value = "✓ Certificado"
       lbl_cuadre_estado.color = COLOR_INCOME
     else:
@@ -535,12 +539,12 @@ def crear_vista_conciliacion(
       lbl_cuadre_estado.value = "Sin saldo"
       lbl_cuadre_estado.color = COLOR_TEXT_MUTED
 
-    lbl_total_comisiones.value = f"-Bs. {bal['total_comisiones']:,.2f} ({bal['cant_comisiones']} tarifas)"
-    lbl_total_creditos.value = f"+Bs. {bal['total_creditos_banco']:,.2f}"
+    lbl_total_comisiones.value = f"-Bs. {formatear_monto_ve(bal['total_comisiones'])} ({bal['cant_comisiones']} tarifas)"
+    lbl_total_creditos.value = f"+Bs. {formatear_monto_ve(bal['total_creditos_banco'])}"
 
-    lbl_kpi_conciliados.value = f"Bs. {bal['monto_conciliado']:,.2f}"
-    lbl_kpi_no_acred.value = f"Bs. {bal['monto_no_acreditado']:,.2f}"
-    lbl_kpi_huerfanos.value = f"Bs. {bal['monto_huerfanos']:,.2f}"
+    lbl_kpi_conciliados.value = f"Bs. {formatear_monto_ve(bal['monto_conciliado'])}"
+    lbl_kpi_no_acred.value = f"Bs. {formatear_monto_ve(bal['monto_no_acreditado'])}"
+    lbl_kpi_huerfanos.value = f"Bs. {formatear_monto_ve(bal['monto_huerfanos'])}"
 
     btn_tab_0.content.value = f"Conciliados ({len(datos_cache['conciliados'])})"
     btn_tab_1.content.value = (

@@ -696,17 +696,3 @@ def cambiar_pin_empleado(
             print(f"⚠️ Aviso al actualizar PIN en la nube: {e_p}")
         return True, "✅ PIN de operador actualizado correctamente."
     return False, "⚠️ Error al guardar el nuevo PIN en la base de datos."
-
-
-def cambiar_pin_admin_app_lock(nuevo_pin: str) -> tuple[bool, str]:
-    """Permite al Dueño/Admin actualizar su PIN de desbloqueo rápido."""
-    pin_limpio = str(nuevo_pin).strip()
-    if len(pin_limpio) != 4 or not pin_limpio.isdigit():
-        return False, "⚠️ El PIN debe constar exactamente de 4 dígitos numéricos."
-
-    h_pin = hash_pin(pin_limpio)
-    neg_id = SessionManager.obtener_negocio_id()
-    if neg_id:
-        guardar_configuracion(f"app_lock_pin_hash_{neg_id}", h_pin)
-    guardar_configuracion("app_lock_pin_hash", h_pin)
-    return True, "✅ PIN de desbloqueo de administrador actualizado con éxito."

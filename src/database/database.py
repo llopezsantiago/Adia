@@ -1286,21 +1286,6 @@ def obtener_balance_bancario_y_comisiones(banco_filtro: str = None, negocio_id: 
     conn.close()
 
 
-def obtener_metricas_conciliacion(banco_filtro: str = None) -> dict:
-  """Función de compatibilidad que mapea al nuevo cálculo consolidado."""
-  b = obtener_balance_bancario_y_comisiones(banco_filtro)
-  return {
-      "conciliados_count": b["cant_conciliado"],
-      "conciliados_monto": b["monto_conciliado"],
-      "no_acreditados_count": b["cant_no_acreditado"],
-      "no_acreditados_monto": b["monto_no_acreditado"],
-      "abonos_huerfanos_count": b["cant_huerfanos"],
-      "abonos_huerfanos_monto": b["monto_huerfanos"],
-      "total_comisiones": b["total_comisiones"],
-      "saldo_banco_real": b["saldo_banco_real"],
-  }
-
-
 # ==============================================================================
 # SUBSISTEMA DE NEGOCIOS, AUTENTICACIÓN Y SESIONES RBAC
 # ==============================================================================

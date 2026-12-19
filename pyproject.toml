@@ -46,6 +46,8 @@ exclude = [
 [tool.flet.splash]
 color = "#05070D"
 dark_color = "#05070D"
+icon_background = "#05070D"
+icon_dark_background = "#05070D"
 
 [tool.flet.android]
 adaptive_icon_background = "#05070D"

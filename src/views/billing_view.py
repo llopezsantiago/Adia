@@ -1563,7 +1563,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
         def _render_items():
             col_items.controls.clear()
             mon_actual = seg_moneda.value or "USD"
-            pref_mon = "$" if mon_actual == "USD" else "Bs. "
+            pref_mon = "$ " if mon_actual == "USD" else ("€ " if mon_actual == "EUR" else "Bs. ")
             for idx, it in enumerate(items_agregados):
                 def _rm(_e, i=idx):
                     items_agregados.pop(i)
@@ -2287,6 +2287,48 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
                     )
                 )
 
+            _pagos_card = d.get("payments_json") or []
+            _badge_pago_ctrl: ft.Control | None = None
+            if isinstance(_pagos_card, list) and _pagos_card and dt_code in ("01", "03"):
+                _cods_c = {str(p.get("method_code") or "") for p in _pagos_card if isinstance(p, dict)}
+                _t_bs = any(c in ("01", "02", "03", "04", "05", "06", "08") for c in _cods_c)
+                _t_ef_d = "09" in _cods_c
+                _t_dg_d = any(c in ("10", "11") for c in _cods_c)
+                _div_sum = sum(
+                    (
+                        Decimal(str(p.get("amount") or "0"))
+                        for p in _pagos_card
+                        if isinstance(p, dict) and str(p.get("currency") or "").upper() in ("USD", "EUR")
+                    ),
+                    Decimal("0.00"),
+                )
+                _div_curr = next(
+                    (
+                        str(p.get("currency") or "USD").upper()
+                        for p in _pagos_card
+                        if isinstance(p, dict) and str(p.get("currency") or "").upper() in ("USD", "EUR")
+                    ),
+                    "USD",
+                )
+                _div_pref = "€" if _div_curr == "EUR" else "$"
+                _div_tag = f" · {_div_pref}{_fmt_num(_div_sum)}" if _div_sum > Decimal("0") else ""
+                if _t_bs and (_t_ef_d or _t_dg_d):
+                    _badge_pago_ctrl = _badge(f"Mixto{_div_tag} + Bs.", COLOR_WARN)
+                elif _t_ef_d:
+                    _badge_pago_ctrl = _badge(f"Efectivo Divisa{_div_tag}", COLOR_WARN)
+                elif _t_dg_d:
+                    _badge_pago_ctrl = _badge(f"Divisa Digital{_div_tag}", COLOR_ACCENT)
+                elif "08" in _cods_c:
+                    _badge_pago_ctrl = _badge("Efectivo Bs.", COLOR_INCOME)
+                else:
+                    _badge_pago_ctrl = _badge("Bolívares", COLOR_INCOME)
+
+            _chips_fila_inf: list[ft.Control] = []
+            if _badge_pago_ctrl is not None:
+                _chips_fila_inf.append(_badge_pago_ctrl)
+            if igtf_val > Decimal("0"):
+                _chips_fila_inf.append(_badge(f"IGTF Bs. {_fmt_num(igtf_val)}", COLOR_WARN))
+
             return ft.Container(
                 gradient=gradiente_glass(),
                 bgcolor=COLOR_SURFACE,
@@ -2355,28 +2397,35 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
                         ft.Row(
                             alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                             vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            spacing=6,
                             controls=[
                                 ft.Text(
                                     f"Total: Bs. {_fmt_num(d.get('grand_total'))}",
                                     size=12,
                                     weight=ft.FontWeight.BOLD,
                                     color=COLOR_ACCENT,
+                                    expand=True,
+                                    max_lines=1,
+                                    overflow=ft.TextOverflow.ELLIPSIS,
                                 ),
-                                ft.Row(
-                                    spacing=6,
-                                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                                    controls=[
-                                        _badge(f"IGTF Bs. {_fmt_num(igtf_val)}", COLOR_WARN)
-                                        if igtf_val > Decimal("0")
-                                        else ft.Container(),
-                                        ft.Text(
-                                            _fmt_fecha_emision(d.get("issued_at") or d.get("created_at")),
-                                            size=10,
-                                            color=COLOR_TEXT_MUTED,
-                                        ),
-                                    ],
+                                ft.Text(
+                                    _fmt_fecha_emision(d.get("issued_at") or d.get("created_at")),
+                                    size=10,
+                                    color=COLOR_TEXT_MUTED,
+                                    no_wrap=True,
                                 ),
                             ],
+                        ),
+                        *(
+                            [
+                                ft.Row(
+                                    spacing=6,
+                                    wrap=True,
+                                    controls=_chips_fila_inf,
+                                )
+                            ]
+                            if _chips_fila_inf
+                            else []
                         ),
                         *extra_controls,
                     ],
@@ -2948,6 +2997,64 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
             lbl_conv_usd = ft.Text("US$ 0,00", size=10, color=COLOR_TEXT_MUTED)
             lbl_conv_saldo = ft.Text("Bs. 0,00", size=11, weight=ft.FontWeight.BOLD, color=COLOR_INCOME)
 
+            _LABELS_PAGO_CONV = {
+                "01": "Deposito en Cuenta",
+                "02": "Pago Movil",
+                "03": "Tarjeta de Debito",
+                "04": "Tarjeta de Credito",
+                "05": "Transferencia Bancaria",
+                "08": "Efectivo Bolivares",
+                "09": "Efectivo Divisa",
+                "10": "Transferencia Divisa / Zelle",
+                "11": "Pago Electronico Divisa",
+            }
+            dd_conv_bs = ft.Dropdown(
+                label="Instrumento en Bolívares",
+                value="02",
+                border=borde_campo,
+                bgcolor=COLOR_SURFACE_HIGH,
+                text_size=12,
+                visible=(pago_inicial_modo in ("VES", "MIXTO")),
+                options=[
+                    ft.dropdown.Option("02", "Pago Móvil"),
+                    ft.dropdown.Option("05", "Transferencia Bancaria"),
+                    ft.dropdown.Option("03", "Punto de Venta (Débito)"),
+                    ft.dropdown.Option("04", "Tarjeta de Crédito"),
+                    ft.dropdown.Option("08", "Efectivo Bolívares"),
+                    ft.dropdown.Option("01", "Depósito en Cuenta"),
+                ],
+            )
+            dd_conv_div = ft.Dropdown(
+                label="Instrumento en Divisas",
+                value="09",
+                border=borde_campo,
+                bgcolor=COLOR_SURFACE_HIGH,
+                text_size=12,
+                visible=(pago_inicial_modo in ("USD", "MIXTO")),
+                options=[
+                    ft.dropdown.Option("09", "Efectivo Divisa"),
+                    ft.dropdown.Option("10", "Zelle / Transferencia Divisa"),
+                    ft.dropdown.Option("11", "Pago Electrónico Divisa"),
+                ],
+            )
+            ico_pago_conv = ft.Icon(ft.Icons.ACCOUNT_BALANCE_ROUNDED, size=16, color=COLOR_INCOME)
+            lbl_pago_conv_tit = ft.Text("Pago en Bolívares · Exento de IGTF (0%)", size=11, weight=ft.FontWeight.BOLD, color=COLOR_INCOME, max_lines=2)
+            lbl_pago_conv_det = ft.Text("", size=10, color=COLOR_TEXT_MUTED, max_lines=2)
+            banner_pago_conv = ft.Container(
+                bgcolor=ft.Colors.with_opacity(0.09, COLOR_INCOME),
+                border=ft.Border.all(1, ft.Colors.with_opacity(0.45, COLOR_INCOME)),
+                border_radius=ft.BorderRadius.all(10),
+                padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+                content=ft.Row(
+                    spacing=8,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    controls=[
+                        ico_pago_conv,
+                        ft.Column(expand=True, spacing=2, controls=[lbl_pago_conv_tit, lbl_pago_conv_det]),
+                    ],
+                ),
+            )
+
             sw_transferir = ft.Switch(value=True, active_color=COLOR_ACCENT)
             sw_forzar_iva_16 = ft.Switch(value=False, active_color=COLOR_WARN)
 
@@ -2981,12 +3088,16 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
 
             def _construir_pagos_conv(tasa_dec: Decimal, total_con_iva: Decimal) -> list[dict[str, Any]]:
                 modo_p = seg_pago_conv.value or "VES"
+                cod_bs_c = dd_conv_bs.value or "02"
+                desc_bs_c = _LABELS_PAGO_CONV.get(cod_bs_c, "Pago Movil")
+                cod_div_c = dd_conv_div.value or "09"
+                desc_div_c = _LABELS_PAGO_CONV.get(cod_div_c, "Efectivo Divisa")
                 if total_con_iva <= Decimal("0") or tasa_dec <= Decimal("0"):
                     return []
                 if modo_p == "VES":
                     return [{
-                        "method_code": "02",
-                        "description": "Pago Movil",
+                        "method_code": cod_bs_c,
+                        "description": desc_bs_c,
                         "currency": "VES",
                         "amount": f"{total_con_iva:.2f}",
                     }]
@@ -2999,8 +3110,8 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
                     total_pagar = (total_con_iva + igtf_est).quantize(_Q2, rounding=ROUND_HALF_UP)
                     usd_amt = (total_pagar / tasa_dec).quantize(_Q2, rounding=ROUND_HALF_UP)
                     return [{
-                        "method_code": "09",
-                        "description": "Efectivo Divisa",
+                        "method_code": cod_div_c,
+                        "description": desc_div_c,
                         "currency": "USD",
                         "amount": f"{usd_amt:.2f}",
                         "exchange_rate": f"{tasa_dec:.4f}",
@@ -3009,8 +3120,8 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
                 usd_mix = parsear_monto_ve(txt_usd_mixto.value)
                 if usd_mix <= Decimal("0.00"):
                     return [{
-                        "method_code": "02",
-                        "description": "Pago Movil",
+                        "method_code": cod_bs_c,
+                        "description": desc_bs_c,
                         "currency": "VES",
                         "amount": f"{total_con_iva:.2f}",
                     }]
@@ -3026,8 +3137,8 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
                 usd_efectivo = min(usd_mix, usd_max)
                 usd_bs_ef = (usd_efectivo * tasa_dec).quantize(_Q2, rounding=ROUND_HALF_UP)
                 pagos_m: list[dict[str, Any]] = [{
-                    "method_code": "09",
-                    "description": "Efectivo Divisa",
+                    "method_code": cod_div_c,
+                    "description": desc_div_c,
                     "currency": "USD",
                     "amount": f"{usd_efectivo:.2f}",
                     "exchange_rate": f"{tasa_dec:.4f}",
@@ -3035,15 +3146,18 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
                 bs_rest = max(Decimal("0.00"), (total_pagar - usd_bs_ef).quantize(_Q2, rounding=ROUND_HALF_UP))
                 if bs_rest > Decimal("0.00"):
                     pagos_m.append({
-                        "method_code": "02",
-                        "description": "Pago Movil",
+                        "method_code": cod_bs_c,
+                        "description": desc_bs_c,
                         "currency": "VES",
                         "amount": f"{bs_rest:.2f}",
                     })
                 return pagos_m
 
             def _refrescar_preview_conv(_v=None):
-                box_usd_mixto.visible = (seg_pago_conv.value == "MIXTO")
+                modo_c = seg_pago_conv.value or "VES"
+                dd_conv_bs.visible = modo_c in ("VES", "MIXTO")
+                dd_conv_div.visible = modo_c in ("USD", "MIXTO")
+                box_usd_mixto.visible = (modo_c == "MIXTO")
                 t_dec = parsear_monto_ve(txt_tasa_conv.value)
                 if t_dec <= Decimal("0"):
                     return
@@ -3064,13 +3178,52 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
                 lbl_conv_total.value = f"Bs. {_fmt_num(prev['grand_total'])}"
                 lbl_conv_usd.value = f"≈ US$ {_fmt_num(prev['grand_total_usd'])}"
 
+                cod_bs_n = dd_conv_bs.value or "02"
+                cod_div_n = dd_conv_div.value or "09"
+                igtf_c_tag = "Aplica IGTF 3% (SPE)" if es_spe_act else "Sin IGTF (Ordinario)"
+                if modo_c == "VES":
+                    if cod_bs_n == "08":
+                        c_tit = "Pago en Efectivo Bolívares · Exento de IGTF (0%)"
+                        c_ico = ft.Icons.PAYMENTS_ROUNDED
+                    else:
+                        c_tit = f"Pago en Bolívares ({_LABELS_PAGO_CONV.get(cod_bs_n, 'Banco')}) · Exento de IGTF (0%)"
+                        c_ico = ft.Icons.ACCOUNT_BALANCE_ROUNDED
+                    c_col = COLOR_INCOME
+                elif modo_c == "USD":
+                    if cod_div_n == "09":
+                        c_tit = f"Pago en Efectivo Divisa · {igtf_c_tag}"
+                        c_ico = ft.Icons.LOCAL_ATM_ROUNDED
+                        c_col = COLOR_WARN
+                    else:
+                        c_tit = f"Pago en Divisa Digital ({_LABELS_PAGO_CONV.get(cod_div_n, 'Digital')}) · {igtf_c_tag}"
+                        c_ico = ft.Icons.ACCOUNT_BALANCE_WALLET_ROUNDED
+                        c_col = COLOR_ACCENT
+                else:
+                    c_bs = "Efectivo Bs." if cod_bs_n == "08" else "Bolívares"
+                    c_dv = "Efectivo Divisa" if cod_div_n == "09" else "Divisa Digital"
+                    c_tit = f"Pago Mixto ({c_bs} + {c_dv}) · {'IGTF 3% sobre divisa' if es_spe_act else 'Sin IGTF'}"
+                    c_ico = ft.Icons.CALL_SPLIT_ROUNDED
+                    c_col = COLOR_WARN
+                ico_pago_conv.icon = c_ico
+                ico_pago_conv.color = c_col
+                lbl_pago_conv_tit.value = c_tit
+                lbl_pago_conv_tit.color = c_col
+                banner_pago_conv.bgcolor = ft.Colors.with_opacity(0.09, c_col)
+                banner_pago_conv.border = ft.Border.all(1, ft.Colors.with_opacity(0.45, c_col))
+                lbl_pago_conv_det.value = " · ".join(
+                    f"{p['description']}: {p['currency']} {_fmt_num(p['amount'])}" for p in pagos_p
+                )
+
                 abono_heredado = total_abonos_prev_bs if sw_transferir.value else Decimal("0.00")
                 saldo_res = max(Decimal("0.00"), (prev["grand_total"] - abono_heredado).quantize(_Q2, rounding=ROUND_HALF_UP))
                 lbl_conv_saldo.value = f"Bs. {_fmt_num(saldo_res)}"
                 lbl_conv_saldo.color = COLOR_INCOME if saldo_res <= Decimal("0.00") else COLOR_WARN
 
                 for ctrl in (
+                    dd_conv_bs,
+                    dd_conv_div,
                     box_usd_mixto,
+                    banner_pago_conv,
                     lbl_conv_base,
                     lbl_conv_iva,
                     lbl_conv_igtf,
@@ -3136,6 +3289,8 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
                 on_change=_refrescar_preview_conv,
             )
 
+            dd_conv_bs.on_select = _refrescar_preview_conv
+            dd_conv_div.on_select = _refrescar_preview_conv
             sw_transferir.on_change = _refrescar_preview_conv
             sw_forzar_iva_16.on_change = _refrescar_preview_conv
 
@@ -3182,7 +3337,10 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
                     controls=[
                         ft.Text("FORMA DE PAGO (IGTF 3% SPE)", size=10, weight=ft.FontWeight.W_700, color=COLOR_TEXT_MUTED),
                         seg_pago_conv,
+                        dd_conv_bs,
+                        dd_conv_div,
                         box_usd_mixto,
+                        banner_pago_conv,
                         ft.Text(sub_pago_spe, size=10, color=COLOR_WARN if es_spe_act else COLOR_TEXT_MUTED),
                     ],
                 ),
@@ -3343,9 +3501,15 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
                         estado_ui["ne_cliente_fijado"] = None
                         st_fac = str(fac.get("status") or "").lower()
                         if st_fac == "issued":
+                            _mc = seg_pago_conv.value or "VES"
+                            _tag_c = (
+                                ("Efectivo Bs." if (dd_conv_bs.value or "02") == "08" else "Bolívares")
+                                if _mc == "VES"
+                                else (("Efectivo Divisa" if (dd_conv_div.value or "09") == "09" else "Divisa Digital") if _mc == "USD" else "Mixto")
+                            )
                             mostrar_snackbar(
                                 page,
-                                f"✅ Factura TFHKA #{fac.get('internal_number')} emitida · Control: {fac.get('control_number')}",
+                                f"✅ Factura TFHKA #{fac.get('internal_number')} emitida ({_tag_c}) · Control: {fac.get('control_number')}",
                                 es_exito=True,
                             )
                         elif st_fac == "doubtful":

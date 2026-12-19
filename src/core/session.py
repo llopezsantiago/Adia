@@ -133,11 +133,6 @@ class SessionManager:
         return cls.es_bloqueo_habilitado() and cls._bloqueada
 
     @classmethod
-    def esta_bloqueada(cls) -> bool:
-        """Indica si la app se encuentra en estado bloqueado."""
-        return cls._bloqueada and cls.es_bloqueo_habilitado()
-
-    @classmethod
     def bloquear(cls) -> None:
         """Bloquea manualmente la sesión activa."""
         cls._bloqueada = True
@@ -213,11 +208,6 @@ class SessionManager:
         """Retorna True si el usuario autenticado tiene rol de Operador / Empleado."""
         s = cls.obtener_sesion()
         return bool(s and s.get("rol") == "EMPLEADO")
-
-    @classmethod
-    def obtener_usuario_actual(cls) -> dict[str, Any]:
-        """Retorna los datos del usuario logueado o un diccionario vacío."""
-        return cls.obtener_sesion() or {}
 
     @classmethod
     def obtener_negocio_id(cls) -> int | None:

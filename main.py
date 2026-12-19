@@ -61,9 +61,6 @@ def main(page: ft.Page):
                 page.update()
         page.close = _close
 
-    # Inicialización de la base de datos local SQLite y migraciones RBAC
-    inicializar_bd()
-
     page.title = "Adia Mobile"
     page.theme_mode = ft.ThemeMode.DARK
     tema_adia = construir_tema_adia()
@@ -82,6 +79,41 @@ def main(page: ft.Page):
             page.window.resizable = True
     except Exception:
         pass
+
+    # Splash de inicio suave (Obsidian Cyber-Cyan sobre #05070D para evitar saltos abruptos al abrir)
+    splash_inicio = ft.Container(
+        expand=True,
+        bgcolor=COLOR_BG,
+        alignment=ft.Alignment(0, 0),
+        opacity=1.0,
+        animate_opacity=ft.Animation(260, ft.AnimationCurve.EASE_OUT),
+        content=ft.Column(
+            alignment=ft.MainAxisAlignment.CENTER,
+            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+            spacing=18,
+            controls=[
+                ft.Image(
+                    src="splash.png",
+                    width=210,
+                    height=210,
+                    fit=ft.BoxFit.CONTAIN,
+                ),
+                ft.Container(
+                    width=116,
+                    border_radius=ft.BorderRadius.all(4),
+                    clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
+                    content=ft.ProgressBar(
+                        width=116,
+                        height=2,
+                        color=COLOR_ACCENT,
+                        bgcolor=COLOR_SURFACE,
+                    ),
+                ),
+            ],
+        ),
+    )
+    page.add(splash_inicio)
+    page.update()
 
     # Instancia de FilePicker (Service control en Flet 1.0+)
     file_picker = ft.FilePicker()
@@ -436,12 +468,17 @@ def main(page: ft.Page):
         emblema_adia = ft.Container(
             width=36,
             height=36,
-            border_radius=ft.BorderRadius.all(12),
-            gradient=gradiente_holo(),
-            border=ft.Border.all(1, ft.Colors.with_opacity(0.45, COLOR_ACCENT)),
+            border_radius=ft.BorderRadius.all(18),
+            bgcolor=COLOR_BG,
             shadow=sombra_glow(COLOR_ACCENT, blur=12, opacity=0.22),
             alignment=ft.Alignment(0, 0),
-            content=ft.Icon(ft.Icons.BOLT_ROUNDED, color=COLOR_ACCENT, size=20),
+            clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
+            content=ft.Image(
+                src="icon.png",
+                width=36,
+                height=36,
+                fit=ft.BoxFit.COVER,
+            ),
         )
 
         return ft.Container(
@@ -563,19 +600,41 @@ def main(page: ft.Page):
         if hasattr(page, "run_task"):
             page.run_task(_bucle_vigilancia)
 
-    # Precarga no bloqueante de tasas oficiales BCV al iniciar (evita tasa estática vieja en instalaciones nuevas)
+    # Arranque progresivo: inicializa BD durante el splash y transiciona con desvanecimiento suave
     if hasattr(page, "run_task"):
         async def _precargar_tasas_bcv():
             try:
                 await asyncio.to_thread(actualizar_tasas_bcv_red)
             except Exception:
                 pass
-        page.run_task(_precargar_tasas_bcv)
 
-    # Iniciar la vigilancia reactiva y evaluar sesión persistida
-    iniciar_vigilante_sesion()
-    montar_interfaz()
+        async def _arrancar_app():
+            t0 = asyncio.get_running_loop().time()
+            try:
+                await asyncio.to_thread(inicializar_bd)
+            except Exception:
+                inicializar_bd()
+            # Precarga no bloqueante de tasas oficiales BCV una vez creada la BD local
+            page.run_task(_precargar_tasas_bcv)
+            # Mantener el splash visible brevemente para una apertura suave y sin parpadeos
+            restante = max(0.0, 0.55 - (asyncio.get_running_loop().time() - t0))
+            if restante > 0:
+                await asyncio.sleep(restante)
+            try:
+                splash_inicio.opacity = 0.0
+                splash_inicio.update()
+                await asyncio.sleep(0.24)
+            except Exception:
+                pass
+            iniciar_vigilante_sesion()
+            montar_interfaz()
+
+        page.run_task(_arrancar_app)
+    else:
+        inicializar_bd()
+        iniciar_vigilante_sesion()
+        montar_interfaz()
 
 
 if __name__ == "__main__":
-    ft.run(main)
+    ft.run(main, assets_dir="assets")

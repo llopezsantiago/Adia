@@ -86,25 +86,150 @@ def _tiene_jwt_activo() -> bool:
     return False
 
 
-def _sync_movimiento_remoto_bg(wallet_type: str, tipo_movimiento: str, monto: float, notas: str = "") -> None:
-  """Replica depósitos/retiros locales hacia `/api/v1/tesoreria/movimiento` en segundo plano."""
+def _asegurar_tabla_sync_billeteras(cursor) -> None:
+  """Crea la cola persistente de movimientos de billetera pendientes por sincronizar."""
+  cursor.execute(
+      """
+      CREATE TABLE IF NOT EXISTS pending_wallet_sync (
+          idempotency_key TEXT PRIMARY KEY,
+          negocio_id INTEGER NOT NULL DEFAULT 1,
+          wallet_type TEXT NOT NULL,
+          tipo_movimiento TEXT NOT NULL,
+          monto REAL NOT NULL,
+          notas TEXT DEFAULT '',
+          permitir_negativo INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL
+      )
+      """
+  )
+
+
+def _encolar_movimiento_pendiente(
+    *,
+    idempotency_key: str,
+    negocio_id: int,
+    wallet_type: str,
+    tipo_movimiento: str,
+    monto: float,
+    notas: str = "",
+    permitir_negativo: bool = False,
+) -> None:
+  try:
+    inicializar_bd()
+    conn = obtener_conexion_bd()
+    try:
+      cur = conn.cursor()
+      _asegurar_tabla_sync_billeteras(cur)
+      cur.execute(
+          """
+          INSERT OR IGNORE INTO pending_wallet_sync (
+              idempotency_key, negocio_id, wallet_type, tipo_movimiento,
+              monto, notas, permitir_negativo, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          """,
+          (
+              idempotency_key,
+              int(negocio_id or 1),
+              wallet_type,
+              tipo_movimiento,
+              round(float(monto), 2),
+              str(notas or "")[:240],
+              1 if permitir_negativo else 0,
+              datetime.now().isoformat(),
+          ),
+      )
+      conn.commit()
+    finally:
+      conn.close()
+  except Exception as exc:
+    print(f"⚠️ Error encolando movimiento pendiente de billetera: {exc}")
+
+
+def drenar_cola_billeteras_pendientes(negocio_id: int | None = None) -> int:
+  """Reintenta subir a PostgreSQL los movimientos de billetera encolados. Retorna cuántos siguen pendientes."""
+  if not _tiene_jwt_activo():
+    return 0
+  try:
+    from src.api import facturacion_client as api_fact
+    inicializar_bd()
+    conn = obtener_conexion_bd(row_factory=True)
+    try:
+      cur = conn.cursor()
+      _asegurar_tabla_sync_billeteras(cur)
+      neg_activo = negocio_id if negocio_id is not None else _resolver_negocio_id_activo(cur)
+      cur.execute(
+          "SELECT * FROM pending_wallet_sync WHERE negocio_id = ? ORDER BY created_at ASC",
+          (int(neg_activo or 1),),
+      )
+      pendientes = [dict(r) for r in cur.fetchall()]
+    finally:
+      conn.close()
+
+    if not pendientes:
+      return 0
+
+    restantes = 0
+    for item in pendientes:
+      ikey = str(item["idempotency_key"])
+      try:
+        res = api_fact.registrar_movimiento_billetera_remoto(
+            wallet_type=str(item["wallet_type"]),
+            tipo_movimiento=str(item["tipo_movimiento"]),
+            monto=f"{float(item['monto']):.2f}",
+            notas=str(item.get("notas") or ""),
+            permitir_negativo=bool(item.get("permitir_negativo")),
+            idempotency_key=ikey,
+        )
+        status_c = int(res.get("status_code") or 0)
+        if res.get("ok") or status_c in (400, 422):
+          conn_d = obtener_conexion_bd()
+          try:
+            conn_d.execute("DELETE FROM pending_wallet_sync WHERE idempotency_key = ?", (ikey,))
+            conn_d.commit()
+          finally:
+            conn_d.close()
+        else:
+          restantes += 1
+      except Exception:
+        restantes += 1
+    return restantes
+  except Exception as exc:
+    print(f"⚠️ Aviso drenando cola de billeteras: {exc}")
+    return 1
+
+
+def _sync_movimiento_remoto_bg(
+    wallet_type: str,
+    tipo_movimiento: str,
+    monto: float,
+    notas: str = "",
+    *,
+    negocio_id: int | None = None,
+    permitir_negativo: bool = False,
+) -> None:
+  """Encola el movimiento en SQLite y lo replica a `/api/v1/tesoreria/movimiento` en segundo plano."""
   if not _tiene_jwt_activo():
     return
   ikey = str(uuid.uuid4())
+  try:
+    from src.core.session import SessionManager
+    ses = SessionManager.obtener_sesion() or {}
+    neg_id = negocio_id if negocio_id is not None else int(ses.get("negocio_id") or 1)
+  except Exception:
+    neg_id = negocio_id or 1
+
+  _encolar_movimiento_pendiente(
+      idempotency_key=ikey,
+      negocio_id=int(neg_id or 1),
+      wallet_type=wallet_type,
+      tipo_movimiento=tipo_movimiento,
+      monto=monto,
+      notas=notas,
+      permitir_negativo=permitir_negativo,
+  )
 
   def _run():
-    try:
-      from src.api import facturacion_client as api_fact
-      api_fact.registrar_movimiento_billetera_remoto(
-          wallet_type=wallet_type,
-          tipo_movimiento=tipo_movimiento,
-          monto=f"{float(monto):.2f}",
-          notas=notas or "",
-          permitir_negativo=(tipo_movimiento == "WITHDRAW"),
-          idempotency_key=ikey,
-      )
-    except Exception as exc:
-      print(f"⚠️ Aviso al sincronizar movimiento de billetera: {exc}")
+    drenar_cola_billeteras_pendientes(negocio_id=int(neg_id or 1))
 
   threading.Thread(target=_run, daemon=True).start()
 
@@ -114,6 +239,11 @@ def sincronizar_tesoreria_desde_nube(limit_fx: int = 50, negocio_id: int | None 
   if not _tiene_jwt_activo():
     return False
   try:
+    # 1. Subir primero cualquier movimiento local pendiente para no pisar saldo offline
+    pendientes_sin_subir = drenar_cola_billeteras_pendientes(negocio_id=negocio_id)
+    if pendientes_sin_subir > 0:
+      return False
+
     from src.api import facturacion_client as api_fact
     res = api_fact.obtener_resumen_tesoreria_remoto(limit_fx=limit_fx)
     if not res.get("ok") or not isinstance(res.get("data"), dict):
@@ -622,7 +752,13 @@ def deposit_funds(
         (new_bal, ahora_iso, w_id),
     )
     cursor.execute("COMMIT;")
-    _sync_movimiento_remoto_bg(str(row["type"]), "DEPOSIT", monto_flt, str(notes or ""))
+    _sync_movimiento_remoto_bg(
+        str(row["type"]),
+        "DEPOSIT",
+        monto_flt,
+        str(notes or ""),
+        negocio_id=neg_activo,
+    )
 
     return {
         "success": True,
@@ -699,7 +835,13 @@ def withdraw_funds(
         (new_bal, ahora_iso, w_id),
     )
     cursor.execute("COMMIT;")
-    _sync_movimiento_remoto_bg(str(row["type"]), "WITHDRAW", monto_flt, str(notes or ""))
+    _sync_movimiento_remoto_bg(
+        str(row["type"]),
+        "WITHDRAW",
+        monto_flt,
+        str(notes or ""),
+        negocio_id=neg_activo,
+    )
 
     return {
         "success": True,
@@ -742,20 +884,29 @@ def reversar_cobro_en_caja_local(
     from src.core.session import SessionManager
     from src.database.database import guardar_transaccion
 
+    from src.utils.bcv_module import obtener_tasas_bcv_cache
+    from src.utils.currency_input import formatear_monto_ve
+
     pm = str(payment_method or "pago_movil").strip().lower()
     curr = str(currency or "VES").strip().upper()
     m_bs = round(float(amount_bs or 0), 2)
     m_curr = round(float(amount_currency or 0), 2)
+    t_usd_bcv, _ = obtener_tasas_bcv_cache()
+    m_usd_equiv = (
+        round(m_bs / t_usd_bcv, 2)
+        if (curr == "EUR" and m_bs > 0 and t_usd_bcv > 0)
+        else (m_curr if m_curr > 0 else (round(m_bs / t_usd_bcv, 2) if t_usd_bcv > 0 else m_bs))
+    )
 
     if pm in ("cash_usd", "efectivo_usd", "efectivo_eur") or (curr != "VES" and "efectivo" in pm):
       wallet_id = "cash_usd"
       moneda_tx = "USD"
-      monto_retiro = m_curr if m_curr > 0 else m_bs
+      monto_retiro = m_usd_equiv
       banco_tx = bank_or_channel.strip() or "Efectivo USD"
     elif pm in ("digital_usd", "zelle", "binance", "paypal") or (curr != "VES"):
       wallet_id = "digital_usd"
       moneda_tx = "USD"
-      monto_retiro = m_curr if m_curr > 0 else m_bs
+      monto_retiro = m_usd_equiv
       banco_tx = bank_or_channel.strip() or "Zelle / Digital USD"
     elif pm in ("cash_ves", "efectivo_bs", "efectivo_ves"):
       wallet_id = "cash_ves"
@@ -800,7 +951,7 @@ def reversar_cobro_en_caja_local(
         "tipo_cobro": pm,
     })
     simb = "$" if res_w.get("currency") == "USD" else "Bs."
-    return True, f"Caja {res_w.get('wallet_name', wallet_id)} ajustada ({simb} {res_w.get('new_balance', 0):,.2f})"
+    return True, f"Caja {res_w.get('wallet_name', wallet_id)} ajustada ({simb} {formatear_monto_ve(res_w.get('new_balance', 0))})"
   except InsufficientFundsError as exc_f:
     return False, f"Caja local sin saldo suficiente para descontar automáticamente ({exc_f})"
   except Exception as exc:

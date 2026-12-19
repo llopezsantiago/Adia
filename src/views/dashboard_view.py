@@ -18,6 +18,7 @@ from src.database.database import (
     limpiar_monto,
 )
 from src.utils.bcv_module import obtener_tasas_bcv_cache
+from src.utils.currency_input import formatear_monto_ve
 from src.components.kpi_card import MobileKPICard
 from src.components.transaction_card import MobileTransaccion
 from src.utils.excel_exporter import generar_reporte_excel_bytes
@@ -82,15 +83,25 @@ def crear_vista_dashboard(
             banco_lower = str(t.get("banco", "")).lower()
             tipo_op = str(t.get("tipo", "Ingreso")).strip().capitalize()
 
+            es_efectivo_ves = (
+                tipo_cobro in ("cash_ves", "efectivo_bs", "efectivo_ves")
+                or (
+                    "efectivo" in banco_lower
+                    and any(k in banco_lower for k in ("bs", "ves", "bolivar", "bolívar"))
+                )
+            )
             es_usd = (
-                moneda in ("USD", "EUR")
-                or tipo_cobro in ("cash_usd", "digital_usd")
-                or "efectivo" in banco_lower
-                or "zelle" in banco_lower
-                or "paypal" in banco_lower
-                or "binance" in banco_lower
-                or "zinli" in banco_lower
-                or (m_usd > 0 and m_bs == 0)
+                not es_efectivo_ves
+                and (
+                    moneda in ("USD", "EUR")
+                    or tipo_cobro in ("cash_usd", "digital_usd")
+                    or (moneda != "VES" and "efectivo" in banco_lower)
+                    or "zelle" in banco_lower
+                    or "paypal" in banco_lower
+                    or "binance" in banco_lower
+                    or "zinli" in banco_lower
+                    or (m_usd > 0 and m_bs == 0)
+                )
             )
 
             es_digital = (
@@ -170,7 +181,10 @@ def crear_vista_dashboard(
         for t in movimientos_hoy:
             m_bs = limpiar_monto(t.get("monto_bs", 0))
             m_usd = limpiar_monto(t.get("monto_usd", 0))
-            if m_usd > 0 and m_bs == 0 and t_bcv > 0:
+            mon_h = str(t.get("moneda", "VES")).upper()
+            if mon_h == "EUR" and m_bs > 0 and t_bcv > 0:
+                m_usd = round(m_bs / t_bcv, 2)
+            elif m_usd > 0 and m_bs == 0 and t_bcv > 0:
                 m_bs = round(m_usd * t_bcv, 2)
             elif m_bs > 0 and m_usd == 0 and t_bcv > 0:
                 m_usd = round(m_bs / t_bcv, 2)
@@ -240,14 +254,14 @@ def crear_vista_dashboard(
         )
         card_kpi_2 = MobileKPICard(
             "Total en Bs.",
-            f"Bs. {resumen_turno['total_bs']:,.2f}",
+            f"Bs. {formatear_monto_ve(resumen_turno['total_bs'])}",
             "Mi Turno",
             ft.Icons.ARROW_DOWNWARD,
             COLOR_INCOME,
         )
         card_kpi_3 = MobileKPICard(
             "Total en Divisa",
-            f"${resumen_turno['total_usd']:,.2f}",
+            f"${formatear_monto_ve(resumen_turno['total_usd'])}",
             "Equivalente USD",
             ft.Icons.ATTACH_MONEY,
             COLOR_INCOME,
@@ -260,8 +274,8 @@ def crear_vista_dashboard(
         # 1. Total Cobros (Ingresos brutos consolidados)
         card_kpi_1 = MobileKPICard(
             "Total Cobros",
-            f"+ ${metricas_ventas['total_ingresos_usd']:,.2f}",
-            f"+ Bs. {metricas_ventas['total_ingresos_bs']:,.2f} · {metricas_ventas['cant_ingresos']} cobros",
+            f"+ ${formatear_monto_ve(metricas_ventas['total_ingresos_usd'])}",
+            f"+ Bs. {formatear_monto_ve(metricas_ventas['total_ingresos_bs'])} · {metricas_ventas['cant_ingresos']} cobros",
             ft.Icons.TRENDING_UP_ROUNDED,
             COLOR_INCOME,
         )
@@ -270,8 +284,8 @@ def crear_vista_dashboard(
         # 2. Total Egresos (Gastos / Salidas consolidados - Tarjeta dedicada)
         card_kpi_2 = MobileKPICard(
             "Total Egresos",
-            f"- ${metricas_ventas['total_egresos_usd']:,.2f}",
-            f"- Bs. {metricas_ventas['total_egresos_bs']:,.2f} · {metricas_ventas['cant_egresos']} salidas",
+            f"- ${formatear_monto_ve(metricas_ventas['total_egresos_usd'])}",
+            f"- Bs. {formatear_monto_ve(metricas_ventas['total_egresos_bs'])} · {metricas_ventas['cant_egresos']} salidas",
             ft.Icons.TRENDING_DOWN_ROUNDED,
             COLOR_EXPENSE,
         )
@@ -281,8 +295,8 @@ def crear_vista_dashboard(
         pref_usd = "+" if metricas_ventas["neto_usd"] >= 0 else "-"
         card_kpi_3 = MobileKPICard(
             "Ventas en Divisa",
-            f"{pref_usd}${abs(metricas_ventas['neto_usd']):,.2f}",
-            f"Efec: ${metricas_ventas['neto_cash_usd']:,.0f} · Zelle: ${metricas_ventas['neto_digital_usd']:,.0f}",
+            f"{pref_usd}${formatear_monto_ve(abs(metricas_ventas['neto_usd']))}",
+            f"Efec: ${formatear_monto_ve(metricas_ventas['neto_cash_usd'])} · Zelle: ${formatear_monto_ve(metricas_ventas['neto_digital_usd'])}",
             ft.Icons.PAYMENTS_ROUNDED,
             COLOR_INCOME if metricas_ventas["neto_usd"] >= 0 else COLOR_EXPENSE,
         )
@@ -292,8 +306,8 @@ def crear_vista_dashboard(
         pref_ves = "+" if metricas_ventas["neto_ves"] >= 0 else "-"
         card_kpi_4 = MobileKPICard(
             "Ventas en Bolívares",
-            f"{pref_ves}Bs. {abs(metricas_ventas['neto_ves']):,.2f}",
-            f"≈ ${metricas_ventas['neto_ves_en_usd']:,.2f} (@ {metricas_ventas['tasa_bcv']:.2f})",
+            f"{pref_ves}Bs. {formatear_monto_ve(abs(metricas_ventas['neto_ves']))}",
+            f"≈ ${formatear_monto_ve(metricas_ventas['neto_ves_en_usd'])} (@ {formatear_monto_ve(metricas_ventas['tasa_bcv'])})",
             ft.Icons.POINT_OF_SALE_ROUNDED,
             COLOR_WARN,
         )
@@ -304,8 +318,8 @@ def crear_vista_dashboard(
         pref_h_usd = "+" if metricas_ventas["hoy_neto_usd"] >= 0 else "-"
         card_kpi_5 = MobileKPICard(
             "Ventas Cobradas Hoy (Neto)",
-            f"{pref_h_bs}Bs. {abs(metricas_ventas['hoy_neto_bs']):,.2f}",
-            f"{pref_h_usd}${abs(metricas_ventas['hoy_neto_usd']):,.2f} netos · {metricas_ventas['hoy_cant_ingresos']} cobros / {metricas_ventas['hoy_cant_egresos']} egresos",
+            f"{pref_h_bs}Bs. {formatear_monto_ve(abs(metricas_ventas['hoy_neto_bs']))}",
+            f"{pref_h_usd}${formatear_monto_ve(abs(metricas_ventas['hoy_neto_usd']))} netos · {metricas_ventas['hoy_cant_ingresos']} cobros / {metricas_ventas['hoy_cant_egresos']} egresos",
             ft.Icons.INSIGHTS_ROUNDED,
             COLOR_INCOME if metricas_ventas["hoy_neto_bs"] >= 0 else COLOR_EXPENSE,
             horizontal=True,
@@ -734,43 +748,43 @@ def crear_vista_dashboard(
                 else "Registrados en Turno"
             )
             card_kpi_1.actualizar_valores(f"{res_t['total_comprobantes']}", sub_t)
-            card_kpi_2.actualizar_valores(f"Bs. {res_t['total_bs']:,.2f}", "Mi Turno")
-            card_kpi_3.actualizar_valores(f"${res_t['total_usd']:,.2f}", "Equivalente USD")
+            card_kpi_2.actualizar_valores(f"Bs. {formatear_monto_ve(res_t['total_bs'])}", "Mi Turno")
+            card_kpi_3.actualizar_valores(f"${formatear_monto_ve(res_t['total_usd'])}", "Equivalente USD")
         else:
             todas_las_transacciones = obtener_todas_las_transacciones(negocio_id)
             m_ventas = calcular_metricas_ventas(todas_las_transacciones, tasa_bcv_actual)
 
             card_kpi_1.actualizar_valores(
-                f"+ ${m_ventas['total_ingresos_usd']:,.2f}",
-                f"+ Bs. {m_ventas['total_ingresos_bs']:,.2f} · {m_ventas['cant_ingresos']} cobros",
+                f"+ ${formatear_monto_ve(m_ventas['total_ingresos_usd'])}",
+                f"+ Bs. {formatear_monto_ve(m_ventas['total_ingresos_bs'])} · {m_ventas['cant_ingresos']} cobros",
             )
             card_kpi_1.data = {"tipo": "total_cobros", "valor": m_ventas["total_ingresos_usd"]}
 
             card_kpi_2.actualizar_valores(
-                f"- ${m_ventas['total_egresos_usd']:,.2f}",
-                f"- Bs. {m_ventas['total_egresos_bs']:,.2f} · {m_ventas['cant_egresos']} salidas",
+                f"- ${formatear_monto_ve(m_ventas['total_egresos_usd'])}",
+                f"- Bs. {formatear_monto_ve(m_ventas['total_egresos_bs'])} · {m_ventas['cant_egresos']} salidas",
             )
             card_kpi_2.data = {"tipo": "total_egresos", "valor": m_ventas["total_egresos_usd"]}
 
             pref_usd = "+" if m_ventas["neto_usd"] >= 0 else "-"
             card_kpi_3.actualizar_valores(
-                f"{pref_usd}${abs(m_ventas['neto_usd']):,.2f}",
-                f"Efec: ${m_ventas['neto_cash_usd']:,.0f} · Zelle: ${m_ventas['neto_digital_usd']:,.0f}",
+                f"{pref_usd}${formatear_monto_ve(abs(m_ventas['neto_usd']))}",
+                f"Efec: ${formatear_monto_ve(m_ventas['neto_cash_usd'])} · Zelle: ${formatear_monto_ve(m_ventas['neto_digital_usd'])}",
             )
             card_kpi_3.data = {"tipo": "ventas_usd", "valor": m_ventas["neto_usd"]}
 
             pref_ves = "+" if m_ventas["neto_ves"] >= 0 else "-"
             card_kpi_4.actualizar_valores(
-                f"{pref_ves}Bs. {abs(m_ventas['neto_ves']):,.2f}",
-                f"≈ ${m_ventas['neto_ves_en_usd']:,.2f} (@ {m_ventas['tasa_bcv']:.2f})",
+                f"{pref_ves}Bs. {formatear_monto_ve(abs(m_ventas['neto_ves']))}",
+                f"≈ ${formatear_monto_ve(m_ventas['neto_ves_en_usd'])} (@ {formatear_monto_ve(m_ventas['tasa_bcv'])})",
             )
             card_kpi_4.data = {"tipo": "ventas_ves", "valor": m_ventas["neto_ves"]}
 
             pref_h_bs = "+" if m_ventas["hoy_neto_bs"] >= 0 else "-"
             pref_h_usd = "+" if m_ventas["hoy_neto_usd"] >= 0 else "-"
             card_kpi_5.actualizar_valores(
-                f"{pref_h_bs}Bs. {abs(m_ventas['hoy_neto_bs']):,.2f}",
-                f"{pref_h_usd}${abs(m_ventas['hoy_neto_usd']):,.2f} netos · {m_ventas['hoy_cant_ingresos']} cobros / {m_ventas['hoy_cant_egresos']} egresos",
+                f"{pref_h_bs}Bs. {formatear_monto_ve(abs(m_ventas['hoy_neto_bs']))}",
+                f"{pref_h_usd}${formatear_monto_ve(abs(m_ventas['hoy_neto_usd']))} netos · {m_ventas['hoy_cant_ingresos']} cobros / {m_ventas['hoy_cant_egresos']} egresos",
             )
             card_kpi_5.data = {"tipo": "ventas_hoy", "valor": m_ventas["hoy_neto_bs"]}
 

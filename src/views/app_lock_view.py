@@ -228,6 +228,8 @@ def crear_vista_app_lock(page: ft.Page, on_unlock=None, on_logout=None):
                 on_logout()
 
         modal_escape = ft.AlertDialog(
+            bgcolor=COLOR_BG,
+            shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(22)),
             title=ft.Row([ft.Icon(ft.Icons.LOCK_RESET_ROUNDED, color=COLOR_EXPENSE), ft.Text("¿Olvidaste tu PIN?")], spacing=8),
             content=ft.Text(
                 "Puedes cerrar la sesión activa y volver a ingresar con tus credenciales completas "

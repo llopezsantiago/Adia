@@ -14,7 +14,7 @@ from typing import Any
 from urllib.parse import quote
 import requests
 
-from src.api.config_remoto import obtener_url_servidor
+from src.api.config_remoto import obtener_base_url_backend
 
 _TIMEOUT_SYNC = 6.0
 
@@ -40,10 +40,7 @@ def _headers_tunel() -> dict[str, str]:
 
 def _obtener_base_url_tunel(forzar_refresco: bool = False) -> str | None:
     """Obtiene la URL raíz del servidor FastAPI a través de Cloudflare (o ADIA_BACKEND_URL)."""
-    url = obtener_url_servidor(forzar_refresco=forzar_refresco)
-    if url:
-        return url.replace("/api/escanear", "").rstrip("/")
-    return None
+    return obtener_base_url_backend(forzar_refresco=forzar_refresco)
 
 
 def _request_backend_jwt(

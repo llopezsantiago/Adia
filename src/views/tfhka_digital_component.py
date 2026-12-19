@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 import os
 from typing import Any, Callable
 import uuid
@@ -42,7 +42,7 @@ from src.theme.colors import (
     COLOR_WARN,
 )
 from src.theme.styles import gradiente_glass, gradiente_hero, gradiente_holo
-from src.utils.bcv_module import obtener_tasas_bcv_cache
+from src.utils.bcv_module import obtener_tasas_bcv_cache, tiene_tasa_bcv_valida
 from src.utils.currency_input import (
     decimal_a_mascara_ve,
     formatear_monto_ve,
@@ -149,6 +149,31 @@ def crear_modales_tfhka(
         except Exception:
             pass
 
+    def _fila_switch_notificar(sw: ft.Switch, texto: str, color: str) -> ft.Container:
+        return ft.Container(
+            bgcolor=COLOR_SURFACE_HIGH,
+            border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+            border_radius=ft.BorderRadius.all(10),
+            padding=ft.Padding.only(left=10, right=6, top=2, bottom=2),
+            content=ft.Row(
+                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                spacing=8,
+                controls=[
+                    ft.Icon(ft.Icons.MARK_EMAIL_READ_OUTLINED, size=15, color=color),
+                    ft.Text(
+                        texto,
+                        size=11,
+                        weight=ft.FontWeight.W_500,
+                        color=COLOR_TEXT_PRIMARY,
+                        expand=True,
+                        max_lines=2,
+                    ),
+                    sw,
+                ],
+            ),
+        )
+
     def _altura_modal(base: int = 460) -> int:
         try:
             h = float(getattr(page, "height", 0) or 0)
@@ -157,20 +182,6 @@ def crear_modales_tfhka(
         except Exception:
             pass
         return base
-
-    async def _abrir_url_externa(url: str):
-        if not url:
-            mostrar_snackbar(page, "⚠️ Enlace de archivo no disponible aún.", es_exito=False)
-            return
-        try:
-            if hasattr(page, "launch_url"):
-                res = page.launch_url(url)
-                if asyncio.iscoroutine(res):
-                    await res
-                return
-        except Exception:
-            pass
-        mostrar_snackbar(page, f"Enlace generado: {url[:60]}...", es_exito=True)
 
     # =========================================================================
     # MODAL: EMITIR NOTA DE CRÉDITO TFHKA — TOTAL O PARCIAL (PIN DE DUEÑO)
@@ -953,23 +964,244 @@ def crear_modales_tfhka(
 
         btn_verificar.on_click = _verificar_estado
 
-        async def _descargar_archivo(tipo: str):
+        archivos_cache: dict[str, dict[str, Any]] = {}
+
+        def _nombre_archivo_doc(tipo: str) -> str:
+            pref_map = {
+                "01": "Factura",
+                "02": "NotaCredito",
+                "03": "NotaDebito",
+                "04": "GuiaDespacho",
+                "05": "RetencionIVA",
+                "06": "RetencionISLR",
+            }
+            pref = pref_map.get(doc_type, "Documento")
+            num_limpio = str(doc.get("internal_number") or "0").strip()
+            ctrl_limpio = str(doc.get("control_number") or "").strip().replace("/", "-")
+            suf = f"_{ctrl_limpio}" if ctrl_limpio else ""
+            ext = "pdf" if tipo == "pdf" else "xml"
+            return f"{pref}_TFHKA_{num_limpio}{suf}.{ext}"
+
+        def _resolver_carpeta_descargas() -> str:
+            try:
+                plat = getattr(page, "platform", None)
+                es_android = bool(plat and "android" in str(plat).lower())
+            except Exception:
+                es_android = False
+
+            if es_android:
+                for cand in ("/storage/emulated/0/Download", "/sdcard/Download"):
+                    if os.path.isdir(cand) and os.access(cand, os.W_OK):
+                        return cand
+
+            home = os.path.expanduser("~")
+            # Respetar XDG_DOWNLOAD_DIR en Linux (ej. ~/Descargas en español)
+            xdg_cfg = os.path.join(home, ".config", "user-dirs.dirs")
+            if os.path.isfile(xdg_cfg):
+                try:
+                    with open(xdg_cfg, "r", encoding="utf-8") as fh:
+                        for line in fh:
+                            if line.strip().startswith("XDG_DOWNLOAD_DIR="):
+                                raw_val = line.split("=", 1)[1].strip().strip('"').strip("'")
+                                raw_val = raw_val.replace("$HOME", home)
+                                if raw_val and os.path.isdir(raw_val):
+                                    return raw_val
+                except Exception:
+                    pass
+
+            for cand_name in ("Descargas", "Downloads"):
+                cand_path = os.path.join(home, cand_name)
+                if os.path.isdir(cand_path):
+                    return cand_path
+
+            fallback = os.path.join(home, "Downloads")
+            os.makedirs(fallback, exist_ok=True)
+            return fallback
+
+        async def _obtener_bytes_archivo(tipo: str) -> dict[str, Any] | None:
+            cached = archivos_cache.get(tipo)
+            if cached and cached.get("bytes"):
+                return cached
+
             res = await asyncio.to_thread(fiscal_service.obtener_archivos_tfhka, str(doc["id"]))
             if not res.get("ok"):
                 mostrar_snackbar(page, f"⚠️ {res.get('error', 'Error obteniendo archivos')}", es_exito=False)
-                return
+                return None
             files = res["data"] or {}
             url = files.get("pdf_signed_url") if tipo == "pdf" else files.get("xml_signed_url")
-            if not url and tipo == "pdf" and files.get("qr_url"):
-                url = files.get("qr_url")
             if not url:
                 mostrar_snackbar(
                     page,
                     f"⚠️ El archivo {tipo.upper()} aún no está disponible en Storage.",
                     es_exito=False,
                 )
+                return None
+
+            def _bajar_bytes(u: str) -> bytes:
+                import requests as _req
+                r = _req.get(u, timeout=20)
+                r.raise_for_status()
+                return r.content
+
+            try:
+                raw_bytes = await asyncio.to_thread(_bajar_bytes, url)
+            except Exception as exc_dl:
+                mostrar_snackbar(page, f"⚠️ No se pudo descargar el {tipo.upper()}: {exc_dl}", es_exito=False)
+                return None
+
+            if not raw_bytes:
+                mostrar_snackbar(page, f"⚠️ El archivo {tipo.upper()} descargado está vacío.", es_exito=False)
+                return None
+
+            info = {
+                "bytes": raw_bytes,
+                "filename": _nombre_archivo_doc(tipo),
+                "mime": "application/pdf" if tipo == "pdf" else "application/xml",
+                "ext": "pdf" if tipo == "pdf" else "xml",
+                "url": url,
+                "saved_path": None,
+            }
+            archivos_cache[tipo] = info
+            return info
+
+        async def _guardar_en_descargas(info: dict[str, Any]) -> str | None:
+            raw_bytes: bytes = info["bytes"]
+            filename: str = info["filename"]
+            ext: str = info["ext"]
+
+            # 1. Intentar guardado directo en Descargas (Linux/Windows/macOS y Android con permiso)
+            try:
+                plat = getattr(page, "platform", None)
+                es_movil = bool(plat and hasattr(plat, "is_mobile") and plat.is_mobile())
+            except Exception:
+                es_movil = False
+
+            if not es_movil:
+                try:
+                    carpeta = _resolver_carpeta_descargas()
+                    destino = os.path.join(carpeta, filename)
+                    with open(destino, "wb") as f_out:
+                        f_out.write(raw_bytes)
+                    info["saved_path"] = destino
+                    return destino
+                except Exception:
+                    pass
+            else:
+                # Android: intentar /storage/emulated/0/Download directo primero
+                for cand in ("/storage/emulated/0/Download", "/sdcard/Download"):
+                    if os.path.isdir(cand) and os.access(cand, os.W_OK):
+                        try:
+                            destino = os.path.join(cand, filename)
+                            with open(destino, "wb") as f_out:
+                                f_out.write(raw_bytes)
+                            info["saved_path"] = destino
+                            return destino
+                        except Exception:
+                            break
+                # Android 11+ Scoped Storage: usar selector nativo de Descargas vía FilePicker
+                if file_picker is not None:
+                    try:
+                        saved = await file_picker.save_file(
+                            dialog_title=f"Guardar {ext.upper()} en Descargas",
+                            file_name=filename,
+                            src_bytes=raw_bytes,
+                            allowed_extensions=[ext],
+                        )
+                        if saved:
+                            info["saved_path"] = str(saved)
+                            return str(saved)
+                    except Exception:
+                        pass
+
+            # Último respaldo: directorio temporal de la app (siempre escribible)
+            try:
+                import tempfile
+                destino_tmp = os.path.join(tempfile.gettempdir(), filename)
+                with open(destino_tmp, "wb") as f_out:
+                    f_out.write(raw_bytes)
+                info["saved_path"] = destino_tmp
+                return destino_tmp
+            except Exception:
+                return None
+
+        async def _descargar_archivo(tipo: str):
+            mostrar_snackbar(page, f"Descargando {tipo.upper()}...", es_exito=True, tipo="info", duracion_ms=1800)
+            info = await _obtener_bytes_archivo(tipo)
+            if not info:
                 return
-            await _abrir_url_externa(url)
+            destino = await _guardar_en_descargas(info)
+            if destino:
+                nombre_ok = os.path.basename(destino)
+                mostrar_snackbar(
+                    page,
+                    f"✅ Guardado en Descargas: {nombre_ok}",
+                    es_exito=True,
+                )
+            else:
+                mostrar_snackbar(
+                    page,
+                    f"⚠️ No se pudo guardar el archivo {tipo.upper()} en el dispositivo.",
+                    es_exito=False,
+                )
+
+        async def _compartir_archivo(tipo: str = "pdf"):
+            mostrar_snackbar(page, f"Preparando {tipo.upper()} para compartir...", es_exito=True, tipo="info", duracion_ms=1800)
+            info = await _obtener_bytes_archivo(tipo)
+            if not info:
+                return
+            # Asegurar copia guardada en Descargas también
+            if not info.get("saved_path"):
+                await _guardar_en_descargas(info)
+
+            raw_bytes: bytes = info["bytes"]
+            filename: str = info["filename"]
+            mime: str = info["mime"]
+            ctrl_txt = str(doc.get("control_number") or "").strip()
+            asunto = f"Comprobante Fiscal #{doc.get('internal_number')}" + (f" · Ctrl {ctrl_txt}" if ctrl_txt else "")
+            texto_comp = f"{asunto} — {doc.get('customer_name') or ''}".strip()
+
+            # 1. Hoja nativa de compartir del SO (WhatsApp, Telegram, Gmail, Drive, etc. en Android/iOS)
+            try:
+                if hasattr(ft, "Share") and hasattr(ft, "ShareFile"):
+                    sh = ft.Share()
+                    sf = ft.ShareFile.from_bytes(data=raw_bytes, mime_type=mime, name=filename)
+                    await sh.share_files(
+                        [sf],
+                        title=asunto,
+                        subject=asunto,
+                        text=texto_comp,
+                    )
+                    mostrar_snackbar(page, f"✅ {tipo.upper()} listo en compartir ({filename})", es_exito=True)
+                    return
+            except Exception:
+                pass
+
+            # 2. En escritorio (donde el SO no tiene hoja Share nativa): abrir el archivo local descargado
+            saved_p = info.get("saved_path")
+            if saved_p and os.path.isfile(saved_p):
+                try:
+                    import subprocess
+                    import sys as _sys
+                    if _sys.platform.startswith("linux"):
+                        subprocess.Popen(["xdg-open", saved_p])
+                    elif _sys.platform == "darwin":
+                        subprocess.Popen(["open", saved_p])
+                    elif hasattr(os, "startfile"):
+                        os.startfile(saved_p)  # type: ignore[attr-defined]
+                    mostrar_snackbar(
+                        page,
+                        f"✅ Guardado en Descargas y abierto: {filename}",
+                        es_exito=True,
+                    )
+                    return
+                except Exception:
+                    pass
+
+            mostrar_snackbar(
+                page,
+                f"✅ Archivo guardado en Descargas: {filename}",
+                es_exito=True,
+            )
 
         filas_footer: list[ft.Control] = []
 
@@ -993,10 +1225,21 @@ def crear_modales_tfhka(
             filas_footer.append(ft.Row(controls=[btn_verificar]))
         elif status == "issued":
             if bal_val > Decimal("0.00") and doc_type in ("01", "03") and callable(ir_a_cobrar_fn):
+                _pref_cob = "ND" if doc_type == "03" else "FAC"
                 doc_para_cobro = {
                     "id": str(doc["id"]),
                     "_source": "tfhka",
-                    "numero_documento": f"FAC #{doc.get('internal_number')} (Ctrl {doc.get('control_number') or 'OK'})",
+                    "doc_type": doc_type,
+                    "internal_number": doc.get("internal_number"),
+                    "control_number": doc.get("control_number"),
+                    "customer_rif": doc.get("customer_rif"),
+                    "payment_status": doc.get("payment_status") or "PENDIENTE",
+                    "paid_amount_bs": str(doc.get("paid_amount_bs") or "0.00"),
+                    "bcv_rate": str(doc.get("bcv_rate") or "0"),
+                    "currency": str(doc.get("currency") or "VES"),
+                    "igtf_total": str(doc.get("igtf_total") or "0.00"),
+                    "payments_json": list(doc.get("payments_json") or []),
+                    "numero_documento": f"{_pref_cob} #{doc.get('internal_number')} (Ctrl {doc.get('control_number') or 'OK'})",
                     "cliente_razon_social_snapshot": str(doc.get("customer_name") or "Cliente"),
                     "saldo_pendiente_bs": str(bal_val),
                     "total_bs": str(doc.get("grand_total") or "0.00"),
@@ -1039,8 +1282,8 @@ def crear_modales_tfhka(
                                 spacing=5,
                                 tight=True,
                                 controls=[
-                                    ft.Icon(ft.Icons.PICTURE_AS_PDF_ROUNDED, size=15, color=COLOR_ON_ACCENT),
-                                    ft.Text("PDF / QR", size=12, weight=ft.FontWeight.BOLD, color=COLOR_ON_ACCENT),
+                                    ft.Icon(ft.Icons.DOWNLOAD_ROUNDED, size=15, color=COLOR_ON_ACCENT),
+                                    ft.Text("Guardar PDF", size=11.5, weight=ft.FontWeight.BOLD, color=COLOR_ON_ACCENT),
                                 ],
                             ),
                             expand=True,
@@ -1052,23 +1295,24 @@ def crear_modales_tfhka(
                             ),
                             on_click=lambda _: page.run_task(_descargar_archivo, "pdf"),
                         ),
-                        ft.OutlinedButton(
+                        ft.FilledButton(
                             content=ft.Row(
                                 alignment=ft.MainAxisAlignment.CENTER,
                                 spacing=5,
                                 tight=True,
                                 controls=[
-                                    ft.Icon(ft.Icons.CODE_ROUNDED, size=15, color=COLOR_INCOME),
-                                    ft.Text("XML", size=12, weight=ft.FontWeight.BOLD, color=COLOR_INCOME),
+                                    ft.Icon(ft.Icons.SHARE_ROUNDED, size=15, color=COLOR_ON_ACCENT),
+                                    ft.Text("Compartir", size=11.5, weight=ft.FontWeight.BOLD, color=COLOR_ON_ACCENT),
                                 ],
                             ),
                             expand=True,
                             height=38,
                             style=ft.ButtonStyle(
-                                side=ft.BorderSide(1, COLOR_INCOME),
+                                bgcolor=COLOR_INCOME,
+                                color=COLOR_ON_ACCENT,
                                 shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(12)),
                             ),
-                            on_click=lambda _: page.run_task(_descargar_archivo, "xml"),
+                            on_click=lambda _: page.run_task(_compartir_archivo, "pdf"),
                         ),
                     ],
                 )
@@ -1208,8 +1452,26 @@ def crear_modales_tfhka(
                                 spacing=5,
                                 tight=True,
                                 controls=[
+                                    ft.Icon(ft.Icons.CODE_ROUNDED, size=14, color=COLOR_INCOME),
+                                    ft.Text("XML", size=11, weight=ft.FontWeight.BOLD, color=COLOR_INCOME),
+                                ],
+                            ),
+                            expand=True,
+                            height=36,
+                            style=ft.ButtonStyle(
+                                side=ft.BorderSide(1, ft.Colors.with_opacity(0.50, COLOR_INCOME)),
+                                shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(12)),
+                            ),
+                            on_click=lambda _: page.run_task(_descargar_archivo, "xml"),
+                        ),
+                        ft.OutlinedButton(
+                            content=ft.Row(
+                                alignment=ft.MainAxisAlignment.CENTER,
+                                spacing=5,
+                                tight=True,
+                                controls=[
                                     ft.Icon(ft.Icons.FORWARD_TO_INBOX_ROUNDED, size=14, color=COLOR_ACCENT),
-                                    ft.Text("Reenviar correo", size=11, weight=ft.FontWeight.BOLD, color=COLOR_ACCENT),
+                                    ft.Text("Correo", size=11, weight=ft.FontWeight.BOLD, color=COLOR_ACCENT),
                                 ],
                             ),
                             expand=True,
@@ -1334,6 +1596,80 @@ def crear_modales_tfhka(
                 )
             )
 
+        _serie_det = str(doc.get("series") or "").strip()
+        _corr_det = f"{_serie_det}-{doc.get('internal_number')}" if _serie_det else str(doc.get("internal_number") or "")
+        _venc_det = ""
+        if doc.get("due_date"):
+            _raw_v = str(doc.get("due_date") or "").strip()[:10]
+            try:
+                _venc_det = datetime.strptime(_raw_v, "%Y-%m-%d").strftime("%d/%m/%Y")
+            except ValueError:
+                _venc_det = _raw_v
+
+        _pagos_decl = doc.get("payments_json") or []
+        _lbl_pago_decl = ""
+        _col_pago_decl = COLOR_TEXT_PRIMARY
+        _ico_pago_decl = ft.Icons.ACCOUNT_BALANCE_ROUNDED
+        _LABELS_DET_PAGO = {
+            "01": "Depósito (Bs.)",
+            "02": "Pago Móvil (Bs.)",
+            "03": "Punto de Venta (Bs.)",
+            "04": "Tarjeta Crédito (Bs.)",
+            "05": "Transferencia (Bs.)",
+            "08": "Efectivo Bolívares",
+            "09": "Efectivo Divisa (Físico)",
+            "10": "Divisa Digital (Zelle)",
+            "11": "Divisa Digital (Electrónico)",
+        }
+        _bcv_det = Decimal(str(doc.get("bcv_rate") or "0"))
+        _doc_curr = str(doc.get("currency") or "VES").upper()
+        _pref_div_det = "EUR €" if _doc_curr == "EUR" else "US$"
+        _filas_desglose_pago: list[ft.Control] = []
+
+        if isinstance(_pagos_decl, list) and _pagos_decl and doc_type in ("01", "03"):
+            _cods = {str(p.get("method_code") or "") for p in _pagos_decl if isinstance(p, dict)}
+            _tiene_bs = any(c in ("01", "02", "03", "04", "05", "06", "08") for c in _cods)
+            _tiene_ef_div = "09" in _cods
+            _tiene_dig_div = any(c in ("10", "11") for c in _cods)
+            if _tiene_bs and (_tiene_ef_div or _tiene_dig_div):
+                _lbl_pago_decl = "Mixto (Bs. + Divisa)"
+                _col_pago_decl = COLOR_WARN
+                _ico_pago_decl = ft.Icons.CALL_SPLIT_ROUNDED
+            elif _tiene_ef_div:
+                _lbl_pago_decl = "Efectivo Divisa"
+                _col_pago_decl = COLOR_WARN
+                _ico_pago_decl = ft.Icons.LOCAL_ATM_ROUNDED
+            elif _tiene_dig_div:
+                _lbl_pago_decl = "Divisa Digital"
+                _col_pago_decl = COLOR_ACCENT
+                _ico_pago_decl = ft.Icons.ACCOUNT_BALANCE_WALLET_ROUNDED
+            elif "08" in _cods:
+                _lbl_pago_decl = "Efectivo Bolívares"
+                _col_pago_decl = COLOR_INCOME
+                _ico_pago_decl = ft.Icons.PAYMENTS_ROUNDED
+            else:
+                _lbl_pago_decl = "Bolívares"
+                _col_pago_decl = COLOR_INCOME
+                _ico_pago_decl = ft.Icons.ACCOUNT_BALANCE_ROUNDED
+
+            for _p_item in _pagos_decl:
+                if not isinstance(_p_item, dict):
+                    continue
+                _p_cod = str(_p_item.get("method_code") or "").zfill(2)
+                _p_curr = str(_p_item.get("currency") or "VES").upper()
+                _p_amt = Decimal(str(_p_item.get("amount") or "0"))
+                _p_lbl = _LABELS_DET_PAGO.get(_p_cod) or str(_p_item.get("description") or "Pago")
+                if _p_curr in ("USD", "EUR"):
+                    _p_pref = "EUR €" if _p_curr == "EUR" else "US$"
+                    _p_col = COLOR_WARN if _p_cod == "09" else COLOR_ACCENT
+                    _p_val_str = f"{_p_pref} {formatear_monto_ve(_p_amt)}"
+                else:
+                    _p_col = COLOR_INCOME
+                    _p_val_str = f"Bs. {formatear_monto_ve(_p_amt)}"
+                _filas_desglose_pago.append(
+                    _fila_kv(f"{_p_lbl}:", _p_val_str, bold=True, color=_p_col)
+                )
+
         body_controls: list[ft.Control] = [
             ft.Container(
                 bgcolor=COLOR_SURFACE_HIGH,
@@ -1342,7 +1678,7 @@ def crear_modales_tfhka(
                 content=ft.Column(
                     spacing=3,
                     controls=[
-                        _fila_kv("Correlativo Interno:", f"{doc.get('series') or ''}-{doc.get('internal_number')}"),
+                        _fila_kv("Correlativo Interno:", _corr_det),
                         _fila_kv(
                             "N° de Control TFHKA:",
                             str(doc.get("control_number") or "Sin asignar"),
@@ -1350,10 +1686,42 @@ def crear_modales_tfhka(
                             color=COLOR_INCOME if doc.get("control_number") else COLOR_WARN,
                         ),
                         _fila_kv("Fecha emisión:", _fmt_fecha(doc.get("issued_at") or doc.get("created_at"))),
-                        *([_fila_kv("Vencimiento:", str(doc.get("due_date")))] if doc.get("due_date") else []),
-                        _fila_kv("Tasa BCV:", f"Bs. {formatear_monto_ve(doc.get('bcv_rate'))}"),
+                        *([_fila_kv("Vencimiento:", _venc_det)] if _venc_det else []),
+                        *([_fila_kv("Forma de pago:", _lbl_pago_decl, bold=True, color=_col_pago_decl)] if _lbl_pago_decl else []),
+                        *([_fila_kv("Tasa BCV:", f"Bs. {formatear_monto_ve(doc.get('bcv_rate'))}")] if doc_type not in ("05", "06") else []),
                     ],
                 ),
+            ),
+            *(
+                [
+                    ft.Container(
+                        bgcolor=ft.Colors.with_opacity(0.09, _col_pago_decl),
+                        border=ft.Border.all(1, ft.Colors.with_opacity(0.45, _col_pago_decl)),
+                        padding=ft.Padding.all(10),
+                        border_radius=ft.BorderRadius.all(10),
+                        content=ft.Column(
+                            spacing=4,
+                            controls=[
+                                ft.Row(
+                                    spacing=6,
+                                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                    controls=[
+                                        ft.Icon(_ico_pago_decl, size=14, color=_col_pago_decl),
+                                        ft.Text(
+                                            "MONTO A PAGAR POR INSTRUMENTO",
+                                            size=9,
+                                            weight=ft.FontWeight.BOLD,
+                                            color=_col_pago_decl,
+                                        ),
+                                    ],
+                                ),
+                                *_filas_desglose_pago,
+                            ],
+                        ),
+                    )
+                ]
+                if _filas_desglose_pago
+                else []
             ),
             ft.Container(
                 bgcolor=COLOR_SURFACE_HIGH,
@@ -1362,7 +1730,12 @@ def crear_modales_tfhka(
                 content=ft.Column(
                     spacing=2,
                     controls=[
-                        ft.Text("COMPRADOR", size=9, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_MUTED),
+                        ft.Text(
+                            "SUJETO RETENIDO (PROVEEDOR)" if doc_type in ("05", "06") else "COMPRADOR",
+                            size=9,
+                            weight=ft.FontWeight.BOLD,
+                            color=COLOR_TEXT_MUTED,
+                        ),
                         ft.Text(str(doc.get("customer_name") or ""), size=12, weight=ft.FontWeight.BOLD),
                         ft.Text(f"RIF: {doc.get('customer_rif') or ''}", size=11, color=ft.Colors.WHITE),
                         ft.Text(f"Correo: {doc.get('customer_email') or 'N/A'}", size=10, color=COLOR_TEXT_MUTED),
@@ -1502,6 +1875,18 @@ def crear_modales_tfhka(
                     bold=True,
                     color=COLOR_ACCENT,
                 ),
+                *(
+                    [
+                        _fila_kv(
+                            "Equiv. Divisa (BCV):",
+                            f"{_pref_div_det} {formatear_monto_ve((Decimal(str(doc.get('grand_total') or '0')) / _bcv_det).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP))}",
+                            bold=True,
+                            color=COLOR_TEXT_PRIMARY,
+                        )
+                    ]
+                    if _bcv_det > Decimal("0")
+                    else []
+                ),
             ]
             body_controls.extend([
                 ft.Text("ÍTEMS", size=10, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_MUTED),
@@ -1531,6 +1916,18 @@ def crear_modales_tfhka(
                     f"Bs. {formatear_monto_ve(bal_val)}",
                     bold=True,
                     color=COLOR_WARN if bal_val > Decimal("0") else COLOR_INCOME,
+                ),
+                *(
+                    [
+                        _fila_kv(
+                            "Saldo en Divisa (BCV):",
+                            f"{_pref_div_det} {formatear_monto_ve((bal_val / _bcv_det).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP))}",
+                            bold=True,
+                            color=COLOR_WARN,
+                        )
+                    ]
+                    if (_bcv_det > Decimal("0") and bal_val > Decimal("0"))
+                    else []
                 ),
                 lista_pagos_tfhka,
             ])
@@ -1568,9 +1965,10 @@ def crear_modales_tfhka(
     # MODAL: EMITIR FACTURA DIGITAL TFHKA (VALIDACIÓN FICHA + PAGOS + IGTF)
     # =========================================================================
     def abrir_modal_emitir_tfhka(on_emitido=None):
+        tasa_bcv_ok = tiene_tasa_bcv_valida()
         tasa_usd, tasa_eur = obtener_tasas_bcv_cache()
-        tasa_ini = tasa_usd if tasa_usd > 0 else 56.50
-        tasa_eur_ini = tasa_eur if tasa_eur > 0 else round(tasa_ini * 1.08, 2)
+        tasa_ini = tasa_usd if (tasa_bcv_ok and tasa_usd > 0) else 0.0
+        tasa_eur_ini = tasa_eur if (tasa_bcv_ok and tasa_eur > 0) else (round(tasa_ini * 1.08, 2) if tasa_ini > 0 else 0.0)
         def _es_spe_actual() -> bool:
             return bool((tfhka_state.get("config") or {}).get("is_spe", False))
         sending_lock = {"active": False}
@@ -1617,7 +2015,33 @@ def crear_modales_tfhka(
         lbl_igtf = ft.Text("Bs. 0,00", size=11, weight=ft.FontWeight.BOLD, color=COLOR_WARN)
         lbl_tot_bs = ft.Text("Bs. 0,00", size=14, weight=ft.FontWeight.W_800, color=COLOR_ACCENT)
         lbl_tot_usd = ft.Text("US$ 0,00", size=11, color=COLOR_TEXT_MUTED)
-        lbl_pago_resumen = ft.Text("100% Bolívares (Pago Móvil)", size=10, color=COLOR_TEXT_MUTED)
+        ico_pago_banner = ft.Icon(ft.Icons.ACCOUNT_BALANCE_ROUNDED, size=16, color=COLOR_INCOME)
+        lbl_pago_titulo = ft.Text(
+            "Pago en Bolívares (Pago Móvil) · Sin IGTF",
+            size=11,
+            weight=ft.FontWeight.BOLD,
+            color=COLOR_INCOME,
+            max_lines=2,
+        )
+        lbl_pago_resumen = ft.Text("Agregue ítems para calcular las formas de pago.", size=10, color=COLOR_TEXT_MUTED, max_lines=2)
+        banner_metodo_pago = ft.Container(
+            bgcolor=ft.Colors.with_opacity(0.09, COLOR_INCOME),
+            border=ft.Border.all(1, ft.Colors.with_opacity(0.42, COLOR_INCOME)),
+            border_radius=ft.BorderRadius.all(10),
+            padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+            content=ft.Row(
+                spacing=8,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[
+                    ico_pago_banner,
+                    ft.Column(
+                        expand=True,
+                        spacing=2,
+                        controls=[lbl_pago_titulo, lbl_pago_resumen],
+                    ),
+                ],
+            ),
+        )
 
         seg_moneda_doc = CyberSegmentedTabs(
             items=[
@@ -1662,9 +2086,9 @@ def crear_modales_tfhka(
             text_size=12,
         )
         sw_notificar_cli = ft.Switch(
-            label="Enviar copia al correo del cliente",
             value=True,
             active_color=COLOR_ACCENT,
+            scale=0.80,
         )
 
         btn_emitir = ft.FilledButton(
@@ -2009,6 +2433,7 @@ def crear_modales_tfhka(
         txt_tasa = vincular_mascara_moneda(
             ft.TextField(
                 label="Tasa BCV oficial (Bs/USD)",
+                helper=None if tasa_bcv_ok else "⚠️ Tasa BCV no sincronizada — ingrese la tasa oficial del día",
                 border=borde,
                 bgcolor=COLOR_SURFACE_HIGH,
                 text_size=12,
@@ -2185,12 +2610,47 @@ def crear_modales_tfhka(
             pref_ref = "EUR €" if mon_doc == "EUR" else "US$"
             lbl_tot_usd.value = f"{pref_ref} {formatear_monto_ve(prev['grand_total_usd'])}"
 
+            # Anuncio claro y destacado del tipo de pago (Bolívares / Efectivo / Divisa Digital / Mixto)
+            cod_bs_now = dd_metodo_bs.value or "02"
+            cod_div_now = dd_metodo_div.value or "09"
+            igtf_tag = "Aplica IGTF 3% (SPE)" if es_spe_now else "Sin IGTF (No SPE)"
+            if modo == "VES":
+                if cod_bs_now == "08":
+                    p_tit = "Pago en Efectivo Bolívares · Exento de IGTF (0%)"
+                    p_ico = ft.Icons.PAYMENTS_ROUNDED
+                else:
+                    p_tit = f"Pago en Bolívares ({_LABELS_METODO_PAGO.get(cod_bs_now, 'Banco')}) · Exento de IGTF (0%)"
+                    p_ico = ft.Icons.ACCOUNT_BALANCE_ROUNDED
+                p_col = COLOR_INCOME
+            elif modo == "USD":
+                if cod_div_now == "09":
+                    p_tit = f"Pago en Efectivo Divisa · {igtf_tag}"
+                    p_ico = ft.Icons.LOCAL_ATM_ROUNDED
+                    p_col = COLOR_WARN
+                else:
+                    p_tit = f"Pago en Divisa Digital ({_LABELS_METODO_PAGO.get(cod_div_now, 'Digital')}) · {igtf_tag}"
+                    p_ico = ft.Icons.ACCOUNT_BALANCE_WALLET_ROUNDED
+                    p_col = COLOR_ACCENT
+            else:
+                div_lbl_m = "Efectivo Divisa" if cod_div_now == "09" else "Divisa Digital"
+                bs_lbl_m = "Efectivo Bs." if cod_bs_now == "08" else "Bolívares"
+                p_tit = f"Pago Mixto ({bs_lbl_m} + {div_lbl_m}) · {'IGTF 3% solo sobre divisa' if es_spe_now else 'Sin IGTF'}"
+                p_ico = ft.Icons.CALL_SPLIT_ROUNDED
+                p_col = COLOR_WARN
+
+            ico_pago_banner.icon = p_ico
+            ico_pago_banner.color = p_col
+            lbl_pago_titulo.value = p_tit
+            lbl_pago_titulo.color = p_col
+            banner_metodo_pago.bgcolor = ft.Colors.with_opacity(0.09, p_col)
+            banner_metodo_pago.border = ft.Border.all(1, ft.Colors.with_opacity(0.45, p_col))
+
             if pagos_calc:
                 partes = [f"{p['description']}: {p['currency']} {formatear_monto_ve(p['amount'])}" for p in pagos_calc]
-                cond_txt = f"Crédito (Vence {txt_fecha_venc.value}) · " if es_credito else ""
+                cond_txt = f"A CRÉDITO (Vence {txt_fecha_venc.value}) · " if es_credito else "DE CONTADO · "
                 lbl_pago_resumen.value = cond_txt + " · ".join(partes)
             else:
-                lbl_pago_resumen.value = "Agregue ítems para calcular las formas de pago."
+                lbl_pago_resumen.value = "Agregue ítems para ver el monto exacto por forma de pago."
 
             btn_emitir.disabled = sending_lock["active"] or (not ficha_ok) or (len(items_agregados) == 0)
 
@@ -2215,7 +2675,7 @@ def crear_modales_tfhka(
                 lbl_igtf,
                 lbl_tot_bs,
                 lbl_tot_usd,
-                lbl_pago_resumen,
+                banner_metodo_pago,
                 btn_emitir,
             ):
                 _safe_update(c)
@@ -2226,7 +2686,7 @@ def crear_modales_tfhka(
                 txt_tasa.value = decimal_a_mascara_ve(tasa_eur_ini)
             else:
                 txt_tasa.value = decimal_a_mascara_ve(tasa_ini)
-            _refrescar_validacion_y_preview()
+            _render_items()
 
         seg_condicion_pago.on_change = _refrescar_validacion_y_preview
         seg_modo_pago.on_change = _refrescar_validacion_y_preview
@@ -2236,8 +2696,17 @@ def crear_modales_tfhka(
 
         col_items = ft.Column(spacing=6)
 
+        def _prefijo_moneda_doc() -> str:
+            m = seg_moneda_doc.value or "VES"
+            if m == "USD":
+                return "$ "
+            if m == "EUR":
+                return "€ "
+            return "Bs. "
+
         def _render_items():
             col_items.controls.clear()
+            pref_mon = _prefijo_moneda_doc()
             for idx, it in enumerate(items_agregados):
                 def _rm(_e, i=idx):
                     items_agregados.pop(i)
@@ -2257,8 +2726,8 @@ def crear_modales_tfhka(
                                     controls=[
                                         ft.Text(it["description"], size=11, weight=ft.FontWeight.W_600, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
                                         ft.Text(
-                                            f"{it['quantity']} × Bs. {formatear_monto_ve(it['unit_price'])} · [{it['tax_code']}]"
-                                            + (f" · Desc Bs. {formatear_monto_ve(it['discount'])}" if Decimal(it["discount"]) > 0 else ""),
+                                            f"{it['quantity']} × {pref_mon}{formatear_monto_ve(it['unit_price'])} · [{it['tax_code']}]"
+                                            + (f" · Desc {pref_mon}{formatear_monto_ve(it['discount'])}" if Decimal(it["discount"]) > 0 else ""),
                                             size=10,
                                             color=COLOR_TEXT_MUTED,
                                         ),
@@ -2273,6 +2742,8 @@ def crear_modales_tfhka(
             _refrescar_validacion_y_preview()
 
         def _agregar_item(_e):
+            pref_mon = _prefijo_moneda_doc()
+            mon_lbl = (seg_moneda_doc.value or "VES")
             d = (txt_desc.value or "").strip()
             try:
                 cant = Decimal(str(txt_cant.value or "0").replace(",", "."))
@@ -2281,13 +2752,13 @@ def crear_modales_tfhka(
                 if not d or cant <= 0 or pu <= 0 or disc < 0:
                     raise ValueError()
             except Exception:
-                mostrar_snackbar(page, "Complete descripción, cantidad (>0) y precio en Bs.", es_exito=False)
+                mostrar_snackbar(page, f"Complete descripción, cantidad (>0) y precio en {mon_lbl}.", es_exito=False)
                 return
             bruto_item = fiscal_service.q2(cant * pu)
             if disc > bruto_item:
                 mostrar_snackbar(
                     page,
-                    f"⚠️ El descuento (Bs. {formatear_monto_ve(disc)}) no puede superar el subtotal del ítem (Bs. {formatear_monto_ve(bruto_item)}).",
+                    f"⚠️ El descuento ({pref_mon}{formatear_monto_ve(disc)}) no puede superar el subtotal del ítem ({pref_mon}{formatear_monto_ve(bruto_item)}).",
                     es_exito=False,
                 )
                 return
@@ -2379,10 +2850,19 @@ def crear_modales_tfhka(
                 res = await asyncio.to_thread(fiscal_service.emitir_documento_tfhka, payload)
                 if res.get("ok"):
                     doc_out = res["data"]
+                    _modo_emit = seg_pago.value or "VES"
+                    _cod_bs_e = dd_metodo_bs.value or "02"
+                    _cod_div_e = dd_metodo_div.value or "09"
+                    if _modo_emit == "VES":
+                        _tag_pago_ok = "Efectivo Bs." if _cod_bs_e == "08" else f"Bolívares ({_LABELS_METODO_PAGO.get(_cod_bs_e, 'Banco')})"
+                    elif _modo_emit == "USD":
+                        _tag_pago_ok = "Efectivo Divisa" if _cod_div_e == "09" else "Divisa Digital"
+                    else:
+                        _tag_pago_ok = "Mixto (Bs. + Divisa)"
                     cerrar_dialogo(page, dlg_emit)
                     mostrar_snackbar(
                         page,
-                        f"✅ Factura emitida · N° Control: {doc_out.get('control_number')}",
+                        f"✅ Factura emitida ({_tag_pago_ok}) · N° Control: {doc_out.get('control_number')}",
                         es_exito=True,
                     )
                     if on_emitido:
@@ -2497,7 +2977,11 @@ def crear_modales_tfhka(
                                     ),
                                     btn_selector_comprador,
                                     banner_ficha,
-                                    sw_notificar_cli,
+                                    _fila_switch_notificar(
+                                        sw_notificar_cli,
+                                        "Enviar copia al correo del cliente",
+                                        COLOR_ACCENT,
+                                    ),
                                 ],
                             ),
                         ),
@@ -2558,7 +3042,7 @@ def crear_modales_tfhka(
                                     dd_metodo_bs,
                                     dd_metodo_div,
                                     wrap_monto_usd_mix,
-                                    lbl_pago_resumen,
+                                    banner_metodo_pago,
                                 ],
                             ),
                         ),
@@ -3071,9 +3555,9 @@ def crear_modales_tfhka(
             _refrescar_preview_gd()
 
         sw_notificar_gd = ft.Switch(
-            label="Enviar copia al correo del destinatario",
             value=True,
             active_color=color_gd,
+            scale=0.80,
         )
 
         async def _confirmar_gd(_e):
@@ -3194,7 +3678,11 @@ def crear_modales_tfhka(
                     ),
                     btn_selector_dest,
                     banner_dest,
-                    sw_notificar_gd,
+                    _fila_switch_notificar(
+                        sw_notificar_gd,
+                        "Enviar copia al correo del destinatario",
+                        color_gd,
+                    ),
                 ],
             ),
         )
@@ -3747,9 +4235,9 @@ def crear_modales_tfhka(
             lineas_ret: list[dict[str, Any]] = []
             col_lineas_ret = ft.Column(spacing=6)
             sw_notificar_ret = ft.Switch(
-                label="Enviar copia al correo del proveedor",
                 value=True,
                 active_color=color_tema,
+                scale=0.80,
             )
 
             def _construir_linea_ret_actual() -> tuple[dict[str, Any] | None, str | None]:
@@ -4087,7 +4575,11 @@ def crear_modales_tfhka(
                         ),
                         btn_selector_prov,
                         banner_prov,
-                        sw_notificar_ret,
+                        _fila_switch_notificar(
+                            sw_notificar_ret,
+                            "Enviar copia al correo del proveedor",
+                            color_tema,
+                        ),
                     ],
                 ),
             )

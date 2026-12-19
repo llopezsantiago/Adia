@@ -20,6 +20,7 @@ from src.services.treasury_service import (
     InvalidOperationError,
 )
 from src.utils.bcv_module import obtener_tasas_bcv_cache
+from src.utils.currency_input import formatear_monto_ve
 from src.utils.feedback import mostrar_snackbar, mostrar_alerta
 from src.theme.colors import (
     COLOR_SURFACE,
@@ -56,13 +57,52 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
     # ==========================================
     # 1. TARJETAS DE SALDOS SUPERIORES (BILLETERAS)
     # ==========================================
-    txt_bal_cash_usd = ft.Text("$ 0.00", size=17, weight=ft.FontWeight.BOLD, color=COLOR_INCOME)
-    txt_bal_digital_usd = ft.Text("$ 0.00", size=17, weight=ft.FontWeight.BOLD, color=COLOR_ACCENT)
-    txt_bal_bank_ves = ft.Text("Bs. 0.00", size=17, weight=ft.FontWeight.BOLD, color=ft.Colors.AMBER_400)
-    txt_equiv_bank_usd = ft.Text("≈ $ 0.00", size=11, color=COLOR_TEXT_MUTED)
+    txt_bal_cash_usd = ft.Text(
+        "$ 0,00", size=15, weight=ft.FontWeight.BOLD, color=COLOR_INCOME, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS
+    )
+    txt_bal_digital_usd = ft.Text(
+        "$ 0,00", size=15, weight=ft.FontWeight.BOLD, color=COLOR_ACCENT, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS
+    )
+    txt_bal_bank_ves = ft.Text(
+        "Bs. 0,00", size=15, weight=ft.FontWeight.BOLD, color=ft.Colors.AMBER_400, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS
+    )
+    txt_bal_cash_ves = ft.Text(
+        "Bs. 0,00", size=14, weight=ft.FontWeight.BOLD, color=ft.Colors.AMBER_300, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS
+    )
+    txt_equiv_bank_usd = ft.Text("≈ $ 0,00", size=11, color=COLOR_TEXT_MUTED, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS)
 
-    txt_total_usd_consolidado = ft.Text("$ 0.00", size=12, weight=ft.FontWeight.BOLD, color=COLOR_INCOME)
-    txt_total_ves_consolidado = ft.Text("Bs. 0.00", size=12, weight=ft.FontWeight.BOLD, color=ft.Colors.AMBER_400)
+    txt_total_usd_consolidado = ft.Text("$ 0,00", size=12, weight=ft.FontWeight.BOLD, color=COLOR_INCOME)
+    txt_total_ves_consolidado = ft.Text("Bs. 0,00", size=12, weight=ft.FontWeight.BOLD, color=ft.Colors.AMBER_400)
+
+    card_cash_ves = ft.Container(
+        visible=False,
+        bgcolor=COLOR_SURFACE,
+        padding=ft.Padding.symmetric(horizontal=14, vertical=10),
+        border_radius=ft.BorderRadius.all(14),
+        border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+        content=ft.Row(
+            spacing=12,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            controls=[
+                ft.Container(
+                    width=34,
+                    height=34,
+                    border_radius=ft.BorderRadius.all(10),
+                    bgcolor=ft.Colors.with_opacity(0.12, ft.Colors.AMBER_300),
+                    alignment=ft.Alignment(0, 0),
+                    content=ft.Icon(ft.Icons.LOCAL_ATM_ROUNDED, color=ft.Colors.AMBER_300, size=18),
+                ),
+                ft.Column(
+                    spacing=1,
+                    expand=True,
+                    controls=[
+                        ft.Text("Efectivo Bs. (Caja VES)", size=11, color=COLOR_TEXT_MUTED, weight=ft.FontWeight.W_500),
+                        txt_bal_cash_ves,
+                    ],
+                ),
+            ],
+        ),
+    )
 
     def refrescar_tarjetas_saldos(inicial: bool = False):
         try:
@@ -70,6 +110,7 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
             sal_cash = 0.0
             sal_dig = 0.0
             sal_ves = 0.0
+            sal_cash_ves = 0.0
 
             for w in resumen:
                 tipo = w.get("type")
@@ -80,24 +121,29 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
                     sal_dig = bal
                 elif tipo == "bank_ves":
                     sal_ves = bal
+                elif tipo == "cash_ves":
+                    sal_cash_ves = bal
 
-            txt_bal_cash_usd.value = f"$ {sal_cash:,.2f}"
-            txt_bal_digital_usd.value = f"$ {sal_dig:,.2f}"
-            txt_bal_bank_ves.value = f"Bs. {sal_ves:,.2f}"
+            txt_bal_cash_usd.value = f"$ {formatear_monto_ve(sal_cash)}"
+            txt_bal_digital_usd.value = f"$ {formatear_monto_ve(sal_dig)}"
+            txt_bal_bank_ves.value = f"Bs. {formatear_monto_ve(sal_ves)}"
+            txt_bal_cash_ves.value = f"Bs. {formatear_monto_ve(sal_cash_ves)}"
+            card_cash_ves.visible = sal_cash_ves > 0.005
 
             t_bcv, _ = obtener_tasas_bcv_cache()
             t_calc = t_bcv if t_bcv > 0 else 56.50
             equiv_usd = (sal_ves / t_calc) if t_calc > 0 else 0.0
-            txt_equiv_bank_usd.value = f"≈ ${equiv_usd:,.2f} (@ {t_calc:.2f})"
+            txt_equiv_bank_usd.value = f"≈ ${formatear_monto_ve(equiv_usd)} (@ {formatear_monto_ve(t_calc)})"
 
-            txt_total_usd_consolidado.value = f"$ {resumen.total_usd:,.2f}"
-            txt_total_ves_consolidado.value = f"Bs. {resumen.total_ves:,.2f}"
+            txt_total_usd_consolidado.value = f"$ {formatear_monto_ve(resumen.total_usd)}"
+            txt_total_ves_consolidado.value = f"Bs. {formatear_monto_ve(resumen.total_ves)}"
 
             if not inicial:
                 try:
                     txt_bal_cash_usd.update()
                     txt_bal_digital_usd.update()
                     txt_bal_bank_ves.update()
+                    card_cash_ves.update()
                     txt_equiv_bank_usd.update()
                     txt_total_usd_consolidado.update()
                     txt_total_ves_consolidado.update()
@@ -168,6 +214,7 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
                     ],
                 ),
             ),
+            card_cash_ves,
         ],
     )
 
@@ -486,16 +533,33 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
                                 ),
                                 ft.Row(
                                     alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                                    spacing=8,
                                     controls=[
-                                        ft.Text(f"${usd_fmt:,.2f}", size=14, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE),
-                                        ft.Text(f"Bs. {ves_fmt:,.2f}", size=13, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_MUTED),
+                                        ft.Text(f"${formatear_monto_ve(usd_fmt)}", size=14, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE),
+                                        ft.Text(
+                                            f"Bs. {formatear_monto_ve(ves_fmt)}",
+                                            size=13,
+                                            weight=ft.FontWeight.BOLD,
+                                            color=COLOR_TEXT_MUTED,
+                                            max_lines=1,
+                                            overflow=ft.TextOverflow.ELLIPSIS,
+                                        ),
                                     ],
                                 ),
                                 ft.Row(
                                     alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                                    spacing=8,
                                     controls=[
-                                        ft.Text(f"Tasa: Bs. {tasa_fmt:,.2f}", size=10, color=COLOR_TEXT_MUTED),
-                                        ft.Text(f"{origen_nom} ➔ {destino_nom}", size=10, color=COLOR_ACCENT),
+                                        ft.Text(f"Tasa: Bs. {formatear_monto_ve(tasa_fmt)}", size=10, color=COLOR_TEXT_MUTED, no_wrap=True),
+                                        ft.Text(
+                                            f"{origen_nom} ➔ {destino_nom}",
+                                            size=10,
+                                            color=COLOR_ACCENT,
+                                            expand=True,
+                                            text_align=ft.TextAlign.RIGHT,
+                                            max_lines=1,
+                                            overflow=ft.TextOverflow.ELLIPSIS,
+                                        ),
                                     ],
                                 ),
                                 *fila_nota,
