@@ -315,7 +315,7 @@ def main(page: ft.Page):
         elif indice == 5:
             cuerpo.content = crear_vista_gestion_personal(page, on_volver=lambda: ir_a_pestana(2, subpestana=2))
         elif indice == 6:
-            cuerpo.content = crear_vista_facturacion(page, ir_a_pestana)
+            cuerpo.content = crear_vista_facturacion(page, ir_a_pestana, file_picker=file_picker)
 
         page.update()
 

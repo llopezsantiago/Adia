@@ -575,7 +575,6 @@ def crear_vista_conciliacion(
   def on_banco_filtro_cambiado(e=None):
     page.run_task(recargar_datos_asincronos)
 
-  dropdown_banco.on_change = on_banco_filtro_cambiado
   dropdown_banco.on_select = on_banco_filtro_cambiado
 
   if file_picker is None:

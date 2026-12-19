@@ -699,11 +699,8 @@ def crear_vista_dashboard(
 
     txt_buscar.on_change = aplicar_filtros
     dropdown_filtro_tipo.on_select = on_filtro_tipo_select
-    dropdown_filtro_tipo.on_change = on_filtro_tipo_select
     dropdown_filtro_banco.on_select = on_filtro_banco_select
-    dropdown_filtro_banco.on_change = on_filtro_banco_select
     dropdown_filtro_fecha.on_select = on_filtro_fecha_select
-    dropdown_filtro_fecha.on_change = on_filtro_fecha_select
 
     def limpiar_filtros(e):
         txt_buscar.value = ""

@@ -33,11 +33,9 @@ class TestInconsistenciesFixes(unittest.TestCase):
     def setUp(self):
         self.patch_sync1 = patch("src.services.cloud_sync_service.sincronizar_transaccion_cloud", return_value=True)
         self.patch_sync2 = patch("src.services.cloud_sync_service.obtener_empleados_cloud", return_value=[])
-        self.patch_sync3 = patch("src.services.cloud_sync_service.buscar_negocio_cloud", return_value=None)
         self.patch_sync4 = patch("src.services.cloud_sync_service.sincronizar_negocio_cloud", return_value=True)
         self.patch_sync1.start()
         self.patch_sync2.start()
-        self.patch_sync3.start()
         self.patch_sync4.start()
 
         inicializar_bd(forzar=True)
@@ -58,7 +56,6 @@ class TestInconsistenciesFixes(unittest.TestCase):
     def tearDown(self):
         self.patch_sync1.stop()
         self.patch_sync2.stop()
-        self.patch_sync3.stop()
         self.patch_sync4.stop()
 
     def test_01_tipo_cobro_schema_and_persistence(self):

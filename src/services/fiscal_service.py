@@ -51,7 +51,8 @@ TAX_LABELS_TFHKA: dict[str, str] = {
 
 IGTF_RATE = Decimal("3.00")
 
-_RIF_RE = re.compile(r"^([VEJGP])[-\s]?(\d{6,10})(?:[-\s]?(\d))?$")
+_RIF_RE = re.compile(r"^([VEJGC])[-\s]?(\d{6,10})(?:[-\s]?(\d))?$")
+_PASSPORT_RE = re.compile(r"^P[-\s]?([A-Z0-9]{6,11})$")
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
@@ -66,8 +67,14 @@ def validar_ficha_comprador(cliente: dict[str, Any] | None) -> tuple[bool, list[
 
     faltantes: list[str] = []
     rif = str(cliente.get("rif") or "").strip().upper()
-    if not _RIF_RE.fullmatch(rif):
-        faltantes.append("RIF válido con prefijo V, J, G, E o P")
+    m_num = _RIF_RE.fullmatch(rif)
+    m_pas = _PASSPORT_RE.fullmatch(rif)
+    if not (m_num or m_pas):
+        faltantes.append("RIF/ID válido con prefijo V, E, J, G, P o C")
+    elif m_num and m_num.group(1) in ("J", "G", "C"):
+        digits = f"{m_num.group(2)}{m_num.group(3) or ''}"
+        if not (8 <= len(digits) <= 10):
+            faltantes.append(f"RIF {m_num.group(1)} debe tener entre 8 y 10 dígitos")
 
     razon = str(cliente.get("razon_social") or "").strip()
     if len(razon) < 2:
@@ -84,6 +91,49 @@ def validar_ficha_comprador(cliente: dict[str, Any] | None) -> tuple[bool, list[
     return (len(faltantes) == 0), faltantes
 
 
+def _prorratear_monto_en_cubetas(
+    buckets: dict[str, Decimal],
+    total_amount: Decimal,
+    *,
+    cap_to_bucket: bool = False,
+) -> dict[str, Decimal]:
+    out = {k: _CERO for k in buckets}
+    amt = q2(total_amount)
+    if amt <= _CERO:
+        return out
+    total_base = q2(sum(buckets.values(), _CERO))
+    if total_base <= _CERO:
+        return out
+    if cap_to_bucket:
+        amt = min(amt, total_base)
+    non_zero = [k for k, v in buckets.items() if v > _CERO]
+    if len(non_zero) == 1:
+        out[non_zero[0]] = amt
+        return out
+    asignado = _CERO
+    for k in non_zero:
+        parte = q2(amt * buckets[k] / total_base)
+        if cap_to_bucket:
+            parte = min(parte, buckets[k])
+        out[k] = parte
+        asignado = q2(asignado + parte)
+    residuo = q2(amt - asignado)
+    if residuo != _CERO:
+        if cap_to_bucket:
+            mayor_k = max(non_zero, key=lambda k: buckets[k] - out[k] if residuo > _CERO else out[k])
+        else:
+            mayor_k = max(non_zero, key=lambda k: buckets[k])
+        out[mayor_k] = q2(out[mayor_k] + residuo)
+    return out
+
+
+def _prorratear_descuento_global(
+    buckets: dict[str, Decimal],
+    total_discount: Decimal,
+) -> dict[str, Decimal]:
+    return _prorratear_monto_en_cubetas(buckets, total_discount, cap_to_bucket=True)
+
+
 def calcular_preview_tfhka(
     items: list[dict[str, Any]],
     *,
@@ -92,62 +142,64 @@ def calcular_preview_tfhka(
     is_spe: bool = False,
     doc_type: str = "01",
     payments: list[dict[str, Any]] | None = None,
+    global_discount: Decimal = _CERO,
+    global_surcharge: Decimal = _CERO,
 ) -> dict[str, Decimal]:
-    """Calcula en vivo con `Decimal` exacto el desglose fiscal TFHKA (IVA por alícuota + IGTF)."""
+    """Calcula en vivo con `Decimal` exacto el desglose fiscal TFHKA (IVA + Desc./Rec. Global + IGTF)."""
     tasa = Decimal(str(bcv_rate)) if Decimal(str(bcv_rate)) > _CERO else Decimal("1")
     en_divisa = str(currency or "VES").upper() in ("USD", "EUR")
 
-    exempt = _CERO
-    perceived = _CERO
-    base_g = _CERO
-    base_r = _CERO
-    base_a = _CERO
-    iva_g = _CERO
-    iva_r = _CERO
-    iva_a = _CERO
+    raw_ves = {"E": _CERO, "P": _CERO, "G": _CERO, "R": _CERO, "A": _CERO}
+    iva_line_ves = {"G": _CERO, "R": _CERO, "A": _CERO}
 
     for it in items:
         cant = Decimal(str(it.get("quantity") or "0"))
         pu = Decimal(str(it.get("unit_price") or "0"))
         disc = Decimal(str(it.get("discount") or "0"))
         tax_code = str(it.get("tax_code") or "G").upper()
+        if tax_code not in raw_ves:
+            tax_code = "G"
         rate = TAX_RATES_TFHKA.get(tax_code, TAX_RATES_TFHKA["G"])
 
         if en_divisa:
-            pu_ves = (pu * tasa).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
-            disc_ves = q2(disc * tasa)
+            bruto_doc = q2(cant * pu)
+            neto_doc = max(_CERO, q2(bruto_doc - q2(disc)))
+            neto = q2(neto_doc * tasa)
         else:
-            pu_ves = pu
-            disc_ves = q2(disc)
+            bruto = q2(cant * pu)
+            neto = max(_CERO, q2(bruto - q2(disc)))
 
-        bruto = q2(cant * pu_ves)
-        neto = max(_CERO, q2(bruto - disc_ves))
         iva = q2(neto * rate / _CIEN) if rate > _CERO else _CERO
+        raw_ves[tax_code] = q2(raw_ves[tax_code] + neto)
+        if tax_code in iva_line_ves:
+            iva_line_ves[tax_code] = q2(iva_line_ves[tax_code] + iva)
 
-        if tax_code == "E":
-            exempt += neto
-        elif tax_code == "P":
-            perceived += neto
-        elif tax_code == "R":
-            base_r += neto
-            iva_r += iva
-        elif tax_code == "A":
-            base_a += neto
-            iva_a += iva
-        else:
-            base_g += neto
-            iva_g += iva
+    subtotal_before_disc = q2(sum(raw_ves.values(), _CERO))
+    g_disc_in = max(_CERO, q2(global_discount))
+    g_disc_ves = q2(g_disc_in * tasa) if en_divisa else g_disc_in
+    g_disc_ves = min(g_disc_ves, subtotal_before_disc)
 
-    exempt = q2(exempt)
-    perceived = q2(perceived)
-    base_g = q2(base_g)
-    base_r = q2(base_r)
-    base_a = q2(base_a)
+    g_surch_in = max(_CERO, q2(global_surcharge)) if doc_type != "04" else _CERO
+    g_surch_ves = q2(g_surch_in * tasa) if en_divisa else g_surch_in
+
+    disc_map = _prorratear_descuento_global(raw_ves, g_disc_ves)
+    surch_map = _prorratear_monto_en_cubetas(raw_ves, g_surch_ves, cap_to_bucket=False)
+    exempt = q2(raw_ves["E"] - disc_map["E"] + surch_map["E"])
+    perceived = q2(raw_ves["P"] - disc_map["P"] + surch_map["P"])
+    base_g = q2(raw_ves["G"] - disc_map["G"] + surch_map["G"])
+    base_r = q2(raw_ves["R"] - disc_map["R"] + surch_map["R"])
+    base_a = q2(raw_ves["A"] - disc_map["A"] + surch_map["A"])
     subtotal = q2(exempt + perceived + base_g + base_r + base_a)
 
-    iva_g = q2(iva_g)
-    iva_r = q2(iva_r)
-    iva_a = q2(iva_a)
+    if g_disc_ves == _CERO and g_surch_ves == _CERO:
+        iva_g = iva_line_ves["G"]
+        iva_r = iva_line_ves["R"]
+        iva_a = iva_line_ves["A"]
+    else:
+        iva_g = q2(base_g * TAX_RATES_TFHKA["G"] / _CIEN) if base_g > _CERO else _CERO
+        iva_r = q2(base_r * TAX_RATES_TFHKA["R"] / _CIEN) if base_r > _CERO else _CERO
+        iva_a = q2(base_a * TAX_RATES_TFHKA["A"] / _CIEN) if base_a > _CERO else _CERO
+
     iva_total = q2(iva_g + iva_r + iva_a)
     total_con_iva = q2(subtotal + iva_total)
 
@@ -182,6 +234,9 @@ def calcular_preview_tfhka(
         "taxable_base_g": base_g,
         "taxable_base_r": base_r,
         "taxable_base_a": base_a,
+        "subtotal_before_discount": subtotal_before_disc,
+        "global_discount": g_disc_ves,
+        "global_surcharge": g_surch_ves,
         "subtotal": subtotal,
         "iva_g": iva_g,
         "iva_r": iva_r,
@@ -192,6 +247,34 @@ def calcular_preview_tfhka(
         "igtf_total": igtf_total,
         "grand_total": grand_total,
         "grand_total_usd": grand_total_usd,
+    }
+
+
+def calcular_preview_retencion(
+    *,
+    doc_type: str,
+    taxable_base: Decimal,
+    total_amount: Decimal,
+    tax_rate_pct: Decimal,
+    retention_pct: Decimal,
+    subtrahend: Decimal = _CERO,
+) -> dict[str, Decimal]:
+    """Calcula en vivo IVA/ISLR retenido y percibido con `Decimal` exacto."""
+    base = max(_CERO, q2(taxable_base))
+    total = max(_CERO, q2(total_amount))
+    if doc_type == "05":
+        iva = q2(base * q2(tax_rate_pct) / _CIEN)
+        retenido = q2(iva * q2(retention_pct) / _CIEN)
+    else:
+        iva = _CERO
+        bruto = q2(base * q2(retention_pct) / _CIEN)
+        retenido = max(_CERO, q2(bruto - max(_CERO, q2(subtrahend))))
+    percibido = max(_CERO, q2(total - retenido))
+    return {
+        "base": base,
+        "iva": iva,
+        "retenido": retenido,
+        "percibido": percibido,
     }
 
 
@@ -534,4 +617,122 @@ def obtener_archivos_tfhka(document_id: str, expires_in: int = 300) -> dict[str,
         f"/documents/{document_id}/files",
         params={"expires_in": int(expires_in)},
         allow_tunnel_retry=True,
+    )
+
+
+def listar_numeraciones_tfhka(doc_type: str = "", series: str = "") -> dict[str, Any]:
+    """Consulta rangos de numeración activos y alerta de umbral bajo en TFHKA."""
+    return _request_fiscal(
+        "GET",
+        "/numeraciones",
+        params={"doc_type": doc_type, "series": series.strip().upper()},
+        allow_tunnel_retry=True,
+    )
+
+
+def sincronizar_correlativo_tfhka(doc_type: str = "01", series: str = "") -> dict[str, Any]:
+    """Sincroniza el correlativo local con `/api/UltimoDocumento` de TFHKA para evitar choques 201."""
+    return _request_fiscal(
+        "POST",
+        "/numeraciones/sync-sequence",
+        json_body={"doc_type": doc_type, "series": series.strip().upper()},
+        allow_tunnel_retry=False,
+    )
+
+
+def reenviar_correo_tfhka(document_id: str, emails: list[str] | None = None) -> dict[str, Any]:
+    """Reenvía por correo electrónico un documento fiscal emitido vía TFHKA."""
+    return _request_fiscal(
+        "POST",
+        f"/documents/{document_id}/resend-email",
+        json_body={"emails": [e.strip() for e in (emails or []) if e and e.strip()]},
+        allow_tunnel_retry=False,
+    )
+
+
+def anular_documento_tfhka(document_id: str, reason: str) -> dict[str, Any]:
+    """Anula un documento anulable según normativa HKA/SENIAT (solo ADMIN)."""
+    return _request_fiscal(
+        "POST",
+        f"/documents/{document_id}/annul",
+        json_body={"reason": reason.strip()},
+        allow_tunnel_retry=False,
+    )
+
+
+def obtener_resumen_reportes_fiscales(
+    *, year: int, month: int, period: str = "ALL"
+) -> dict[str, Any]:
+    """Obtiene el resumen tributario del período (Libro de Ventas + Retenciones IVA/ISLR)."""
+    return _request_fiscal(
+        "GET",
+        "/reports/summary",
+        params={"year": int(year), "month": int(month), "period": period.upper()},
+        allow_tunnel_retry=True,
+    )
+
+
+def _descargar_binario_fiscal(
+    path: str,
+    *,
+    params: dict[str, Any],
+    default_filename: str,
+) -> dict[str, Any]:
+    base_url = obtener_base_url_backend(forzar_refresco=False)
+    if not base_url:
+        return {"ok": False, "error": "Gateway Fiscal no disponible."}
+    headers = _construir_headers()
+    for intento in range(2):
+        url = f"{base_url}/fiscal{path}"
+        try:
+            resp = _session.get(url, headers=headers, params=params, timeout=(5.0, 30.0))
+            if 200 <= resp.status_code < 300:
+                cd = resp.headers.get("content-disposition") or ""
+                m_fn = re.search(r'filename="?([^";]+)"?', cd)
+                fname = m_fn.group(1) if m_fn else default_filename
+                return {"ok": True, "bytes": resp.content, "filename": fname}
+            if resp.status_code in _CODIGOS_REINTENTO_LECTURA and intento == 0:
+                _cache_url["url"] = None
+                nueva = obtener_base_url_backend(forzar_refresco=True)
+                if nueva and nueva != base_url:
+                    base_url = nueva
+                    continue
+            msg, code = _extraer_error_respuesta(resp)
+            if code == "TOKEN_EXPIRED" and intento == 0:
+                from src.api import auth_client
+                if auth_client.refrescar_tokens_remoto():
+                    headers = _construir_headers()
+                    continue
+            return {"ok": False, "error": msg, "status_code": resp.status_code}
+        except Exception as exc:
+            if intento == 0:
+                _cache_url["url"] = None
+                nueva = obtener_base_url_backend(forzar_refresco=True)
+                if nueva and nueva != base_url:
+                    base_url = nueva
+                    continue
+            return {"ok": False, "error": f"Error descargando reporte fiscal: {exc}"}
+    return {"ok": False, "error": "No se pudo descargar el reporte fiscal."}
+
+
+def descargar_libro_ventas_seniat(
+    *, year: int, month: int, period: str = "ALL", fmt: str = "xlsx"
+) -> dict[str, Any]:
+    fmt_c = (fmt or "xlsx").strip().lower()
+    per_c = (period or "ALL").strip().upper()
+    return _descargar_binario_fiscal(
+        "/reports/sales-book",
+        params={"year": int(year), "month": int(month), "period": per_c, "format": fmt_c},
+        default_filename=f"Libro_Ventas_SENIAT_{int(year):04d}_{int(month):02d}_{per_c}.{fmt_c}",
+    )
+
+
+def descargar_txt_retenciones_iva(
+    *, year: int, month: int, period: str = "ALL"
+) -> dict[str, Any]:
+    per_c = (period or "ALL").strip().upper()
+    return _descargar_binario_fiscal(
+        "/reports/iva-retentions-txt",
+        params={"year": int(year), "month": int(month), "period": per_c},
+        default_filename=f"Retenciones_IVA_SENIAT_{int(year):04d}_{int(month):02d}_{per_c}.txt",
     )

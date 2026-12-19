@@ -180,7 +180,7 @@ def crear_formulario_registro(
             cli = str(doc_obj.get("cliente_razon_social_snapshot") or "Cliente")
             saldo = float(doc_obj.get("saldo_pendiente_bs") or 0)
 
-            ico_doc_sel.name = ft.Icons.CLOUD_DONE_ROUNDED if es_tf else ft.Icons.LOCAL_SHIPPING_ROUNDED
+            ico_doc_sel.icon = ft.Icons.CLOUD_DONE_ROUNDED if es_tf else ft.Icons.LOCAL_SHIPPING_ROUNDED
             ico_doc_sel.color = col_doc
             box_ico_doc_sel.bgcolor = ft.Colors.with_opacity(0.14, col_doc)
             lbl_doc_sel_titulo.value = num
@@ -189,7 +189,7 @@ def crear_formulario_registro(
             lbl_doc_sel_sub.color = col_doc
             btn_selector_doc.border = ft.Border.all(1, ft.Colors.with_opacity(0.45, col_doc))
         else:
-            ico_doc_sel.name = ft.Icons.RECEIPT_LONG_OUTLINED
+            ico_doc_sel.icon = ft.Icons.RECEIPT_LONG_OUTLINED
             ico_doc_sel.color = COLOR_TEXT_MUTED
             box_ico_doc_sel.bgcolor = ft.Colors.with_opacity(0.12, COLOR_TEXT_MUTED)
             lbl_doc_sel_titulo.value = (
@@ -534,7 +534,6 @@ def crear_formulario_registro(
         options=[],
         on_select=_al_seleccionar_doc_fiscal,
     )
-    dropdown_documento_fiscal.on_change = _al_seleccionar_doc_fiscal
 
     def actualizar_dropdown_billeteras(modo: str):
         if modo == "pago_movil":
@@ -748,7 +747,7 @@ def crear_formulario_registro(
         if nuevo_tipo == "Egreso":
             txt_btn_guardar.value = "Confirmar y Registrar Egreso"
             txt_btn_guardar.color = ft.Colors.WHITE
-            icon_btn_guardar.name = ft.Icons.REMOVE_CIRCLE_ROUNDED
+            icon_btn_guardar.icon = ft.Icons.REMOVE_CIRCLE_ROUNDED
             icon_btn_guardar.color = ft.Colors.WHITE
             btn_guardar.style = ft.ButtonStyle(bgcolor=COLOR_EXPENSE)
             txt_origen.label = "Proveedor / Beneficiario"
@@ -758,7 +757,7 @@ def crear_formulario_registro(
         else:
             txt_btn_guardar.value = "Confirmar y Guardar Cobro"
             txt_btn_guardar.color = COLOR_ON_ACCENT
-            icon_btn_guardar.name = ft.Icons.CHECK_CIRCLE_ROUNDED
+            icon_btn_guardar.icon = ft.Icons.CHECK_CIRCLE_ROUNDED
             icon_btn_guardar.color = COLOR_ON_ACCENT
             btn_guardar.style = ft.ButtonStyle(
                 bgcolor=COLOR_ACCENT,
@@ -796,7 +795,6 @@ def crear_formulario_registro(
         ],
         on_select=on_tipo_flujo_cambiado,
     )
-    dropdown_tipo.on_change = on_tipo_flujo_cambiado
 
     # --- RECALCULAR CONVERSIONES EN TIEMPO REAL ---
     def recalcular_conversion_bs(e=None):
@@ -1207,13 +1205,21 @@ def crear_formulario_registro(
                     )
                     return
                 if doc_sel_obj is not None:
-                    saldo_doc_bs = float(doc_sel_obj.get("saldo_pendiente_bs") or 0)
-                    if saldo_doc_bs > 0 and monto_bs_num > saldo_doc_bs + 0.05:
+                    from decimal import Decimal as _Dec
+                    saldo_doc_dec = _Dec(str(doc_sel_obj.get("saldo_pendiente_bs") or "0")).quantize(_Dec("0.01"))
+                    monto_bs_dec = _Dec(str(monto_bs_num)).quantize(_Dec("0.01"))
+                    tasa_tol = _Dec(str(tasa_v if tasa_v > 0 else 56.50))
+                    tol_bs = (
+                        max(_Dec("0.05"), (_Dec("0.01") * tasa_tol).quantize(_Dec("0.01")))
+                        if moneda_op in ("USD", "EUR")
+                        else _Dec("0.05")
+                    )
+                    if saldo_doc_dec > _Dec("0.00") and monto_bs_dec > saldo_doc_dec + tol_bs:
                         mostrar_alerta(
                             page,
                             "Monto Excede el Saldo del Documento",
-                            f"⚠️ El monto del cobro (Bs. {formatear_monto_ve(monto_bs_num)}) supera el saldo pendiente de "
-                            f"{doc_sel_obj.get('numero_documento', 'este documento')} (Bs. {formatear_monto_ve(saldo_doc_bs)}).",
+                            f"⚠️ El monto del cobro (Bs. {formatear_monto_ve(monto_bs_dec)}) supera el saldo pendiente de "
+                            f"{doc_sel_obj.get('numero_documento', 'este documento')} (Bs. {formatear_monto_ve(saldo_doc_dec)}).",
                         )
                         return
 
@@ -1396,12 +1402,22 @@ def crear_formulario_registro(
                             est_c = d_c.get("document_payment_status", "OK")
                             sal_c = d_c.get("document_balance_due_bs") or 0
                             det_doc = f"TFHKA {est_c} (Saldo Bs. {formatear_monto_ve(sal_c)})"
+                            if d_c.get("igtf_applicable") and float(d_c.get("igtf_amount_bs") or 0) > 0:
+                                det_doc += f" · IGTF ref. Bs. {formatear_monto_ve(d_c.get('igtf_amount_bs'))} (emitir ND si aplica)"
                         else:
                             det_doc = (
                                 f"Doc {d_c.get('documento_estado_cobro', 'OK')} "
                                 f"(Saldo Bs. {formatear_monto_ve(d_c.get('documento_saldo_pendiente_bs') or 0)})"
                             )
-                        _persistir_local_y_limpiar(detalle_doc_ok=det_doc)
+                        ok_local = _persistir_local_y_limpiar(detalle_doc_ok=det_doc)
+                        if not ok_local:
+                            mostrar_alerta(
+                                page,
+                                "Atención: Cobro Conciliado en Servidor",
+                                f"⚠️ El pago SÍ fue aplicado en el documento ({det_doc}, Ref: {ref_val}), "
+                                "pero falló el registro en la caja/billetera local.\n\n"
+                                "No vuelva a conciliar este documento; verifique su saldo en Tesorería.",
+                            )
                         try:
                             from src.views.billing_view import invalidar_cache_facturacion
                             invalidar_cache_facturacion(solo_datos=True)

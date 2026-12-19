@@ -82,7 +82,7 @@ def _request_backend_jwt(
             try:
                 from src.api import auth_client
 
-                if auth_client.refrescar_token_remoto():
+                if auth_client.refrescar_tokens_remoto():
                     r = requests.request(
                         method=method,
                         url=f"{base}{path}",
@@ -94,11 +94,6 @@ def _request_backend_jwt(
                 pass
         return r
     return None
-
-
-def esta_configurado() -> bool:
-    """Indica si el enlace con el backend remoto está disponible."""
-    return bool(_obtener_base_url_tunel(forzar_refresco=False))
 
 
 def _sanitizar_param_url(valor: str) -> str:
@@ -125,26 +120,6 @@ def sincronizar_negocio_cloud(negocio_data: dict[str, Any]) -> bool:
     }
     r = _request_backend_jwt("PUT", "/api/v1/equipo/negocio", json_body=payload)
     return bool(r is not None and r.status_code == 200)
-
-
-def buscar_negocio_cloud(codigo: str) -> dict[str, Any] | None:
-    """Obtiene los datos del negocio propio cuando hay una sesión JWT activa."""
-    cod = str(codigo).strip().upper()
-    if not cod:
-        return None
-
-    r = _request_backend_jwt("GET", "/api/v1/equipo/negocio")
-    if r is not None and r.status_code == 200:
-        try:
-            data = r.json()
-            neg = data.get("negocio") if isinstance(data, dict) else None
-            if isinstance(neg, dict):
-                cod_rem = str(neg.get("codigo_vinculacion") or "").strip().upper()
-                if not cod_rem or cod_rem == cod:
-                    return neg
-        except Exception:
-            pass
-    return None
 
 
 # ==========================================

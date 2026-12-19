@@ -161,14 +161,14 @@ def crear_vista_auth(page: ft.Page, on_login_success=None):
     # --- EVENTOS DE ACCIÓN ---
     async def procesar_login_dueno(e):
         btn_submit_dueno.disabled = True
-        btn_submit_dueno.text = "Iniciando sesión..."
+        btn_submit_dueno.content = "Iniciando sesión..."
         btn_submit_dueno.update()
 
         ok, msg, sesion = await asyncio.to_thread(
             login_dueno, txt_login_email.value, txt_login_pass.value
         )
         btn_submit_dueno.disabled = False
-        btn_submit_dueno.text = "Ingresar como Administrador"
+        btn_submit_dueno.content = "Ingresar como Administrador"
         btn_submit_dueno.update()
 
         if ok:
@@ -180,7 +180,7 @@ def crear_vista_auth(page: ft.Page, on_login_success=None):
 
     async def procesar_registro_dueno(e):
         btn_reg_dueno.disabled = True
-        btn_reg_dueno.text = "Registrando empresa..."
+        btn_reg_dueno.content = "Registrando empresa..."
         btn_reg_dueno.update()
 
         ok, msg, sesion = await asyncio.to_thread(
@@ -193,7 +193,7 @@ def crear_vista_auth(page: ft.Page, on_login_success=None):
             txt_reg_direccion.value or "",
         )
         btn_reg_dueno.disabled = False
-        btn_reg_dueno.text = "Registrar Empresa y Entrar"
+        btn_reg_dueno.content = "Registrar Empresa y Entrar"
         btn_reg_dueno.update()
 
         if ok:
@@ -205,7 +205,7 @@ def crear_vista_auth(page: ft.Page, on_login_success=None):
 
     async def procesar_login_empleado(e):
         btn_submit_empleado.disabled = True
-        btn_submit_empleado.text = "Verificando acceso..."
+        btn_submit_empleado.content = "Verificando acceso..."
         btn_submit_empleado.update()
 
         ok, msg, sesion = await asyncio.to_thread(
@@ -215,7 +215,7 @@ def crear_vista_auth(page: ft.Page, on_login_success=None):
             txt_emp_pin.value,
         )
         btn_submit_empleado.disabled = False
-        btn_submit_empleado.text = "Iniciar Turno de Trabajo"
+        btn_submit_empleado.content = "Iniciar Turno de Trabajo"
         btn_submit_empleado.update()
 
         if ok:

@@ -327,7 +327,6 @@ def crear_componente_tesoreria_fx(page: ft.Page, on_cambio_balance=None) -> ft.C
     txt_monto_usd.on_change = validar_y_recalcular
     txt_tasa_cambio.on_change = validar_y_recalcular
     dropdown_usd_wallet.on_select = validar_y_recalcular
-    dropdown_usd_wallet.on_change = validar_y_recalcular
 
     # Botones de selección de operación (Compra vs Venta)
     btn_op_compra = ft.Container(

@@ -764,7 +764,7 @@ def crear_vista_negocio(
 
         diag = await asyncio.to_thread(diagnosticar_enlace_remoto)
         if diag.get("ok"):
-            icono_enlace_c.name = ft.Icons.CLOUD_DONE_ROUNDED
+            icono_enlace_c.icon = ft.Icons.CLOUD_DONE_ROUNDED
             icono_enlace_c.color = COLOR_INCOME
             contenedor_icono_enlace.bgcolor = ft.Colors.with_opacity(0.12, COLOR_INCOME)
             badge_texto_enlace.value = "EN LÍNEA"
@@ -773,7 +773,7 @@ def crear_vista_negocio(
             txt_subtitulo_enlace.value = f"✓ {diag.get('url', '')[:30]}... ({diag.get('latencia_ms', 0)} ms)"
             mostrar_snackbar(page, "✅ Enlace OCR verificado correctamente", es_exito=True)
         else:
-            icono_enlace_c.name = ft.Icons.CLOUD_OFF_ROUNDED
+            icono_enlace_c.icon = ft.Icons.CLOUD_OFF_ROUNDED
             icono_enlace_c.color = COLOR_EXPENSE
             contenedor_icono_enlace.bgcolor = ft.Colors.with_opacity(0.12, COLOR_EXPENSE)
             badge_texto_enlace.value = "ERROR"
@@ -1028,6 +1028,223 @@ def crear_vista_negocio(
                 ),
             )
 
+            col_numeraciones = ft.Column(
+                spacing=6,
+                controls=[
+                    ft.Text("Consultando rangos de numeración...", size=10, color=COLOR_TEXT_MUTED)
+                ],
+            )
+            lbl_alerta_num = ft.Text("", size=10, weight=ft.FontWeight.BOLD, color=COLOR_WARN, visible=False)
+
+            async def _cargar_numeraciones():
+                res_n = await asyncio.to_thread(fiscal_service.listar_numeraciones_tfhka)
+                col_numeraciones.controls.clear()
+                if res_n.get("ok") and isinstance(res_n.get("data"), dict):
+                    dn = res_n["data"]
+                    entries = dn.get("entries") or []
+                    if not entries:
+                        col_numeraciones.controls.append(
+                            ft.Text("Sin rangos activos reportados por TFHKA.", size=10, color=COLOR_TEXT_MUTED)
+                        )
+                    else:
+                        for ent in entries[:4]:
+                            rem = int(ent.get("remaining") or 0)
+                            col_rem = COLOR_EXPENSE if rem <= 0 else (COLOR_WARN if rem <= 50 else COLOR_INCOME)
+                            titulo_r = str(ent.get("title") or f"Rango {ent.get('start_number')} - {ent.get('end_number')}")
+                            col_numeraciones.controls.append(
+                                ft.Container(
+                                    bgcolor=COLOR_SURFACE_HIGH,
+                                    border=ft.Border.all(1, ft.Colors.with_opacity(0.35, col_rem)),
+                                    border_radius=ft.BorderRadius.all(10),
+                                    padding=ft.Padding.symmetric(horizontal=10, vertical=7),
+                                    content=ft.Row(
+                                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                        controls=[
+                                            ft.Column(
+                                                expand=True,
+                                                spacing=1,
+                                                controls=[
+                                                    ft.Text(titulo_r, size=10, weight=ft.FontWeight.W_700, color=COLOR_TEXT_PRIMARY, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+                                                    ft.Text(
+                                                        f"Actual: {ent.get('current_number', 0)} · Hasta: {ent.get('end_number', 0)}",
+                                                        size=9,
+                                                        color=COLOR_TEXT_MUTED,
+                                                    ),
+                                                ],
+                                            ),
+                                            ft.Container(
+                                                bgcolor=ft.Colors.with_opacity(0.15, col_rem),
+                                                border_radius=ft.BorderRadius.all(8),
+                                                padding=ft.Padding.symmetric(horizontal=7, vertical=3),
+                                                content=ft.Text(f"{rem:,} disp.", size=9, weight=ft.FontWeight.BOLD, color=col_rem),
+                                            ),
+                                        ],
+                                    ),
+                                )
+                            )
+                    low = bool(dn.get("low_threshold_alert"))
+                    min_r = dn.get("min_remaining")
+                    lbl_alerta_num.visible = low
+                    if low:
+                        lbl_alerta_num.value = f"⚠️ Quedan pocos números de control ({min_r}). Asigne un nuevo rango."
+                else:
+                    col_numeraciones.controls.append(
+                        ft.Text("Guarde credenciales TFHKA para consultar rangos.", size=10, color=COLOR_TEXT_MUTED)
+                    )
+                    lbl_alerta_num.visible = False
+                for c in (col_numeraciones, lbl_alerta_num):
+                    try:
+                        c.update()
+                    except Exception:
+                        pass
+
+            def _abrir_asignar_rango(_e=None):
+                dd_tipo_r = ft.Dropdown(
+                    label="Tipo de documento",
+                    value="01",
+                    bgcolor=COLOR_SURFACE_HIGH,
+                    border=borde,
+                    text_size=12,
+                    options=[
+                        ft.dropdown.Option("01", "Factura Digital"),
+                        ft.dropdown.Option("02", "Nota de Crédito"),
+                        ft.dropdown.Option("03", "Nota de Débito"),
+                        ft.dropdown.Option("04", "Guía de Despacho / Orden"),
+                        ft.dropdown.Option("05", "Retención de IVA"),
+                        ft.dropdown.Option("06", "Retención de ISLR"),
+                    ],
+                )
+                txt_serie_r = ft.TextField(
+                    label="Serie (opcional)",
+                    value=(txt_serie.value or "").strip().upper(),
+                    border=borde,
+                    bgcolor=COLOR_SURFACE_HIGH,
+                    text_size=12,
+                )
+                txt_ini_r = ft.TextField(
+                    label="Desde N°",
+                    keyboard_type=ft.KeyboardType.NUMBER,
+                    border=borde,
+                    bgcolor=COLOR_SURFACE_HIGH,
+                    text_size=12,
+                    expand=1,
+                )
+                txt_fin_r = ft.TextField(
+                    label="Hasta N°",
+                    keyboard_type=ft.KeyboardType.NUMBER,
+                    border=borde,
+                    bgcolor=COLOR_SURFACE_HIGH,
+                    text_size=12,
+                    expand=1,
+                )
+
+                async def _confirmar_rango(_ev):
+                    try:
+                        ini_v = int((txt_ini_r.value or "").strip())
+                        fin_v = int((txt_fin_r.value or "").strip())
+                        if ini_v < 1 or fin_v < ini_v:
+                            raise ValueError()
+                    except ValueError:
+                        mostrar_snackbar(page, "Ingrese un rango numérico válido (Desde ≤ Hasta).", es_exito=False)
+                        return
+                    res_a = await asyncio.to_thread(
+                        fiscal_service.asignar_numeraciones_tfhka,
+                        doc_type=dd_tipo_r.value or "01",
+                        series=txt_serie_r.value or "",
+                        start_number=ini_v,
+                        end_number=fin_v,
+                    )
+                    if res_a.get("ok"):
+                        cerrar_dialogo(page, dlg_rango)
+                        mostrar_snackbar(page, "✅ Rango de numeración asignado en TFHKA.", es_exito=True)
+                        await _cargar_numeraciones()
+                    else:
+                        mostrar_snackbar(page, f"⚠️ {res_a.get('error', 'No se pudo asignar el rango')}", es_exito=False)
+
+                dlg_rango = ft.AlertDialog(
+                    bgcolor=COLOR_BG,
+                    shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(20)),
+                    title=ft.Text("Asignar Rango de Control", size=14, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
+                    content=ft.Container(
+                        width=310,
+                        content=ft.Column(
+                            tight=True,
+                            spacing=10,
+                            controls=[dd_tipo_r, txt_serie_r, ft.Row([txt_ini_r, txt_fin_r], spacing=8)],
+                        ),
+                    ),
+                    actions=[
+                        ft.TextButton("Cancelar", on_click=lambda _: cerrar_dialogo(page, dlg_rango)),
+                        ft.FilledButton(
+                            "Asignar",
+                            style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color=COLOR_ON_ACCENT),
+                            on_click=_confirmar_rango,
+                        ),
+                    ],
+                )
+                abrir_dialogo(page, dlg_rango)
+
+            async def _sincronizar_correlativo(_e=None):
+                res_s = await asyncio.to_thread(
+                    fiscal_service.sincronizar_correlativo_tfhka,
+                    doc_type="01",
+                    series=(txt_serie.value or "").strip().upper(),
+                )
+                if res_s.get("ok") and isinstance(res_s.get("data"), dict):
+                    ds = res_s["data"]
+                    mostrar_snackbar(
+                        page,
+                        f"✅ Correlativo sincronizado · Último en HKA: #{ds.get('provider_last_number', 0)} · Local: #{ds.get('local_sequence_after', 0)}",
+                        es_exito=True,
+                    )
+                    await _cargar_numeraciones()
+                else:
+                    mostrar_snackbar(page, f"⚠️ {res_s.get('error', 'Error sincronizando correlativo')}", es_exito=False)
+
+            card_numeraciones = ft.Container(
+                gradient=gradiente_glass(),
+                bgcolor=COLOR_SURFACE,
+                padding=ft.Padding.all(12),
+                border_radius=ft.BorderRadius.all(16),
+                border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+                content=ft.Column(
+                    spacing=8,
+                    controls=[
+                        ft.Text("CONTROL DE NUMERACIONES HKA", size=10, weight=ft.FontWeight.W_700, color=COLOR_TEXT_MUTED),
+                        lbl_alerta_num,
+                        col_numeraciones,
+                        ft.Row(
+                            spacing=8,
+                            controls=[
+                                ft.OutlinedButton(
+                                    "Asignar Rango",
+                                    icon=ft.Icons.ADD_CHART_ROUNDED,
+                                    expand=True,
+                                    style=ft.ButtonStyle(
+                                        side=ft.BorderSide(1, ft.Colors.with_opacity(0.45, COLOR_ACCENT)),
+                                        color=COLOR_ACCENT,
+                                        shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(10)),
+                                    ),
+                                    on_click=_abrir_asignar_rango,
+                                ),
+                                ft.OutlinedButton(
+                                    "Sincronizar",
+                                    icon=ft.Icons.SYNC_ROUNDED,
+                                    expand=True,
+                                    style=ft.ButtonStyle(
+                                        side=ft.BorderSide(1, ft.Colors.with_opacity(0.45, COLOR_INCOME)),
+                                        color=COLOR_INCOME,
+                                        shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(10)),
+                                    ),
+                                    on_click=_sincronizar_correlativo,
+                                ),
+                            ],
+                        ),
+                    ],
+                ),
+            )
+
             btn_probar = ft.FilledButton(
                 content=ft.Text("Probar Conexión"),
                 style=ft.ButtonStyle(
@@ -1050,23 +1267,24 @@ def crear_vista_negocio(
                     _toggle_spe()
                     lbl_estado.value = f"Configurado ({env.upper()}) · Token {'activo' if d.get('token_cached') else 'pendiente'}"
                     lbl_estado.color = COLOR_INCOME
-                    ico_estado.name = ft.Icons.CHECK_CIRCLE_OUTLINE_ROUNDED
+                    ico_estado.icon = ft.Icons.CHECK_CIRCLE_OUTLINE_ROUNDED
                     ico_estado.color = COLOR_INCOME
                 elif res.get("ok") and res.get("data") is None:
                     lbl_estado.value = "Sin credenciales TFHKA registradas aún."
                     lbl_estado.color = COLOR_TEXT_MUTED
-                    ico_estado.name = ft.Icons.INFO_OUTLINE_ROUNDED
+                    ico_estado.icon = ft.Icons.INFO_OUTLINE_ROUNDED
                     ico_estado.color = COLOR_ACCENT
                 else:
                     lbl_estado.value = f"⚠️ {res.get('error', 'Sin conexión con Gateway Fiscal')}"
                     lbl_estado.color = COLOR_EXPENSE
-                    ico_estado.name = ft.Icons.CLOUD_OFF_ROUNDED
+                    ico_estado.icon = ft.Icons.CLOUD_OFF_ROUNDED
                     ico_estado.color = COLOR_EXPENSE
                 for c in (banner_estado, card_entorno, card_creds, card_spe):
                     try:
                         c.update()
                     except Exception:
                         pass
+                await _cargar_numeraciones()
 
             async def _probar_guardar(_e):
                 user = (txt_usuario.value or "").strip()
@@ -1117,7 +1335,7 @@ def crear_vista_negocio(
                         err_msg = str(res.get("error") or "Error de autenticación en TFHKA")
                         lbl_estado.value = f"⚠️ {err_msg}"
                         lbl_estado.color = COLOR_EXPENSE
-                        ico_estado.name = ft.Icons.ERROR_OUTLINE_ROUNDED
+                        ico_estado.icon = ft.Icons.ERROR_OUTLINE_ROUNDED
                         ico_estado.color = COLOR_EXPENSE
                         mostrar_snackbar(page, f"⚠️ {err_msg}", es_exito=False)
                 finally:
@@ -1166,7 +1384,7 @@ def crear_vista_negocio(
                     content=ft.Column(
                         spacing=12,
                         scroll=ft.ScrollMode.AUTO,
-                        controls=[banner_estado, card_entorno, card_creds, card_spe, card_alicuotas_legales],
+                        controls=[banner_estado, card_entorno, card_creds, card_spe, card_numeraciones, card_alicuotas_legales],
                     ),
                 ),
                 actions_overflow_button_spacing=8,

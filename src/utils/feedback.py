@@ -268,7 +268,7 @@ def mostrar_snackbar(
         pill.width = 344
 
     # Aplicar tema semántico Obsidian Glass
-    ico_badge.name = icono_sem
+    ico_badge.icon = icono_sem
     ico_badge.color = color_sem
     box_badge.bgcolor = ft.Colors.with_opacity(0.14, color_sem)
     box_badge.border = ft.Border.all(1, ft.Colors.with_opacity(0.45, color_sem))

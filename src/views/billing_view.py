@@ -271,7 +271,7 @@ def calcular_preview_fiscal(
     }
 
 
-def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
+def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.FilePicker | None = None):
     """Construye el Hub móvil de Facturación Digital, Notas de Entrega y Clientes."""
     es_admin = SessionManager.es_admin()
     sesion = SessionManager.obtener_sesion() or {}
@@ -714,6 +714,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
         asegurar_negocio_fn=_asegurar_negocio_una_vez,
         abrir_modal_cliente_fn=abrir_modal_cliente,
         ir_a_cobrar_fn=ir_a_cobrar_documento,
+        file_picker=file_picker,
     )
 
     # =========================================================================
@@ -1672,7 +1673,11 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
             ),
         )
 
+        sending_lock_ne = {"active": False}
+
         async def _emitir_click(_ev):
+            if sending_lock_ne["active"]:
+                return
             if not dd_cliente.value:
                 mostrar_snackbar(page, "Selecciona o crea primero un cliente.", es_exito=False)
                 return
@@ -1684,6 +1689,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                 mostrar_snackbar(page, "Ingresa una tasa BCV válida mayor a 00,00.", es_exito=False)
                 return
 
+            sending_lock_ne["active"] = True
             btn_emitir_doc.disabled = True
             btn_emitir_doc.content = ft.Text("Guardando...")
             _safe_update(btn_emitir_doc)
@@ -1722,6 +1728,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                 else:
                     mostrar_snackbar(page, f"⚠️ {res.get('error', 'No se pudo emitir la Nota de Entrega')}", es_exito=False)
             finally:
+                sending_lock_ne["active"] = False
                 btn_emitir_doc.disabled = False
                 btn_emitir_doc.content = ft.Text("Guardar NE")
                 _safe_update(btn_emitir_doc)
@@ -2022,9 +2029,9 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                         expand=True,
                         spacing=2,
                         controls=[
-                            ft.Text("Nota de Entrega (Operativa)", size=13, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
+                            ft.Text("Nota de Entrega Interna (Preventa)", size=13, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
                             ft.Text(
-                                "Despacho o preventa sin crédito fiscal. Convertible en NE → Fac.",
+                                "Control interno sin N° de Control TFHKA. Convertible en NE → Fac.",
                                 size=10,
                                 color=COLOR_TEXT_MUTED,
                             ),
@@ -2034,6 +2041,82 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                 ],
             ),
         )
+
+        def _ir_guia(_e):
+            cerrar_dialogo(page, dlg_pick)
+            modales_tfhka["abrir_modal_guia_tfhka"](on_emitido=on_emitido)
+
+        def _ir_ret_iva(_e):
+            cerrar_dialogo(page, dlg_pick)
+            modales_tfhka["abrir_modal_retencion_tfhka"]("05", on_emitido=on_emitido)
+
+        def _ir_ret_islr(_e):
+            cerrar_dialogo(page, dlg_pick)
+            modales_tfhka["abrir_modal_retencion_tfhka"]("06", on_emitido=on_emitido)
+
+        def _card_opcion_doc(titulo: str, subtitulo: str, icono, color: str, handler):
+            return ft.Container(
+                gradient=gradiente_glass(),
+                bgcolor=COLOR_SURFACE,
+                padding=ft.Padding.all(12),
+                border_radius=ft.BorderRadius.all(14),
+                border=ft.Border.all(1, ft.Colors.with_opacity(0.32, color)),
+                ink=True,
+                on_click=handler,
+                content=ft.Row(
+                    spacing=10,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    controls=[
+                        ft.Container(
+                            width=36,
+                            height=36,
+                            border_radius=ft.BorderRadius.all(10),
+                            bgcolor=ft.Colors.with_opacity(0.14, color),
+                            border=ft.Border.all(1, ft.Colors.with_opacity(0.40, color)),
+                            alignment=ft.Alignment(0, 0),
+                            content=ft.Icon(icono, color=color, size=18),
+                        ),
+                        ft.Column(
+                            expand=True,
+                            spacing=1,
+                            controls=[
+                                ft.Text(titulo, size=12, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
+                                ft.Text(subtitulo, size=10, color=COLOR_TEXT_MUTED),
+                            ],
+                        ),
+                        ft.Icon(ft.Icons.CHEVRON_RIGHT_ROUNDED, color=color, size=18),
+                    ],
+                ),
+            )
+
+        opciones_nuevo: list[ft.Control] = [
+            card_op_tfhka,
+            card_op_ne,
+            _card_opcion_doc(
+                "Guía de Despacho / Orden",
+                "Respaldo SENIAT con N° de Control, QR, conductor y placa.",
+                ft.Icons.DIRECTIONS_CAR_OUTLINED,
+                COLOR_INCOME,
+                _ir_guia,
+            ),
+        ]
+        if es_admin:
+            opciones_nuevo.extend([
+                _card_opcion_doc(
+                    "Retención de IVA (75% / 100%)",
+                    "Comprobante de retención IVA a proveedores (PIN Dueño).",
+                    ft.Icons.PERCENT_ROUNDED,
+                    COLOR_ACCENT,
+                    _ir_ret_iva,
+                ),
+                _card_opcion_doc(
+                    "Retención de ISLR",
+                    "Comprobante ISLR Decreto 1808 con sustraendo (PIN Dueño).",
+                    ft.Icons.GAVEL_ROUNDED,
+                    COLOR_EXPENSE,
+                    _ir_ret_islr,
+                ),
+            ])
 
         dlg_pick = ft.AlertDialog(
             bgcolor=COLOR_BG,
@@ -2045,15 +2128,16 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                 spacing=2,
                 controls=[
                     ft.Text("¿Qué deseas emitir?", size=15, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
-                    ft.Text("Facturación Digital TFHKA y despachos operativos", size=10, color=COLOR_TEXT_MUTED),
+                    ft.Text("Suite Tributaria TFHKA · SNAT/2024/000102", size=10, color=COLOR_TEXT_MUTED),
                 ],
             ),
             content=ft.Container(
                 width=330,
+                height=_altura_modal(390),
                 content=ft.Column(
-                    tight=True,
-                    spacing=10,
-                    controls=[card_op_tfhka, card_op_ne],
+                    spacing=8,
+                    scroll=ft.ScrollMode.AUTO,
+                    controls=opciones_nuevo,
                 ),
             ),
             actions=[
@@ -2077,6 +2161,10 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                 ft.dropdown.Option("FACTURA", "Facturas TFHKA"),
                 ft.dropdown.Option("NOTA_ENTREGA", "Notas Entrega"),
                 ft.dropdown.Option("NOTA_CREDITO", "Notas Crédito"),
+                ft.dropdown.Option("NOTA_DEBITO", "Notas Débito"),
+                ft.dropdown.Option("GUIA_DESPACHO", "Guías Despacho"),
+                ft.dropdown.Option("RETENCION_IVA", "Retención IVA"),
+                ft.dropdown.Option("RETENCION_ISLR", "Retención ISLR"),
                 ft.dropdown.Option("DUDOSA", "Dudosas TFHKA"),
             ],
         )
@@ -2097,6 +2185,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
 
         _TFHKA_ESTADO_BADGE = {
             "issued": ("EMITIDA", COLOR_INCOME),
+            "annulled": ("ANULADO", COLOR_EXPENSE),
             "rejected": ("RECHAZADA", COLOR_EXPENSE),
             "doubtful": ("DUDOSA", COLOR_WARN),
             "sending": ("ENVIANDO", COLOR_ACCENT),
@@ -2107,13 +2196,33 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
             "02": "NOTA DE CRÉDITO",
             "03": "NOTA DE DÉBITO",
             "04": "GUÍA DE DESPACHO",
+            "05": "RETENCIÓN IVA",
+            "06": "RETENCIÓN ISLR",
         }
         _TFHKA_STATUS_ICON = {
             "issued": ft.Icons.VERIFIED_ROUNDED,
+            "annulled": ft.Icons.CANCEL_OUTLINED,
             "doubtful": ft.Icons.HOURGLASS_TOP_ROUNDED,
             "rejected": ft.Icons.ERROR_OUTLINE_ROUNDED,
             "sending": ft.Icons.CLOUD_SYNC_ROUNDED,
         }
+
+        lbl_alerta_num_docs = ft.Text("", size=10, weight=ft.FontWeight.BOLD, color=COLOR_WARN, expand=True)
+        banner_alerta_num = ft.Container(
+            visible=False,
+            bgcolor=ft.Colors.with_opacity(0.10, COLOR_WARN),
+            border=ft.Border.all(1, ft.Colors.with_opacity(0.45, COLOR_WARN)),
+            border_radius=ft.BorderRadius.all(12),
+            padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+            content=ft.Row(
+                spacing=8,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[
+                    ft.Icon(ft.Icons.WARNING_AMBER_ROUNDED, size=16, color=COLOR_WARN),
+                    lbl_alerta_num_docs,
+                ],
+            ),
+        )
 
         def _render_card_tfhka(d: dict[str, Any]) -> ft.Control:
             st = str(d.get("status") or "draft").lower()
@@ -2124,7 +2233,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
             igtf_val = Decimal(str(d.get("igtf_total") or "0"))
             pay_st = str(d.get("payment_status") or "PENDIENTE").upper()
             bal_val = Decimal(str(d.get("balance_due_bs") if d.get("balance_due_bs") is not None else d.get("grand_total") or "0"))
-            mostrar_cobro = (st == "issued" and dt_code != "02")
+            mostrar_cobro = (st == "issued" and dt_code in ("01", "03"))
 
             badges_row: list[ft.Control] = [_badge(b_txt, b_col)]
             if mostrar_cobro:
@@ -2493,13 +2602,24 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
             _safe_update(lista_docs)
             await _asegurar_negocio_una_vez()
 
-            pedir_tfhka = tipo_q in ("TODOS", "FACTURA", "NOTA_CREDITO", "DUDOSA")
+            pedir_tfhka = tipo_q in (
+                "TODOS",
+                "FACTURA",
+                "NOTA_CREDITO",
+                "NOTA_DEBITO",
+                "GUIA_DESPACHO",
+                "RETENCION_IVA",
+                "RETENCION_ISLR",
+                "DUDOSA",
+            )
             pedir_ne = tipo_q in ("TODOS", "NOTA_ENTREGA")
             pedir_cfg_tfhka = (not cfg_tf_vigente) or forzar
+            pedir_num_check = es_admin and pedir_cfg_tfhka
 
             res_tfhka: dict[str, Any] = {"ok": True, "data": []}
             res_ne: dict[str, Any] = {"ok": True, "data": []}
             res_cfg: dict[str, Any] | None = None
+            res_num: dict[str, Any] | None = None
 
             # Ejecutar TODAS las consultas necesarias en UNA sola ronda paralela
             tareas: list[Any] = []
@@ -2507,10 +2627,21 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
             if pedir_cfg_tfhka:
                 tareas.append(asyncio.to_thread(fiscal_service.obtener_config_tfhka))
                 etiquetas.append("cfg")
+            if pedir_num_check:
+                tareas.append(asyncio.to_thread(fiscal_service.listar_numeraciones_tfhka))
+                etiquetas.append("num")
             if pedir_tfhka:
                 st_q = "doubtful" if tipo_q == "DUDOSA" else None
-                dt_q = "01" if tipo_q == "FACTURA" else ("02" if tipo_q == "NOTA_CREDITO" else None)
-                pay_q = None if tipo_q in ("DUDOSA", "NOTA_CREDITO") else cobro_q
+                _map_dt = {
+                    "FACTURA": "01",
+                    "NOTA_CREDITO": "02",
+                    "NOTA_DEBITO": "03",
+                    "GUIA_DESPACHO": "04",
+                    "RETENCION_IVA": "05",
+                    "RETENCION_ISLR": "06",
+                }
+                dt_q = _map_dt.get(tipo_q)
+                pay_q = None if tipo_q in ("DUDOSA", "NOTA_CREDITO", "GUIA_DESPACHO", "RETENCION_IVA", "RETENCION_ISLR") else cobro_q
                 tareas.append(
                     asyncio.to_thread(
                         fiscal_service.listar_documentos_tfhka,
@@ -2518,6 +2649,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                         doc_type=dt_q,
                         payment_status=pay_q,
                         limit=40,
+                        offset=0,
                     )
                 )
                 etiquetas.append("tfhka")
@@ -2536,10 +2668,23 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
             for tag, res_item in zip(etiquetas, resultados):
                 if tag == "cfg":
                     res_cfg = res_item
+                elif tag == "num":
+                    res_num = res_item
                 elif tag == "tfhka":
                     res_tfhka = res_item
                 elif tag == "ne":
                     res_ne = res_item
+
+            if res_num and res_num.get("ok") and isinstance(res_num.get("data"), dict):
+                dn = res_num["data"]
+                alerta_baja = bool(dn.get("low_threshold_alert"))
+                banner_alerta_num.visible = alerta_baja
+                if alerta_baja:
+                    lbl_alerta_num_docs.value = (
+                        f"Quedan {dn.get('min_remaining', 0)} números de control disponibles en TFHKA. "
+                        "Asigne un nuevo rango en Negocio → Imprenta Digital."
+                    )
+                _safe_update(banner_alerta_num)
 
             if res_cfg and res_cfg.get("ok") and isinstance(res_cfg.get("data"), dict):
                 modales_tfhka["tfhka_state"]["config"] = res_cfg["data"]
@@ -2609,6 +2754,50 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                 _CACHE_FACTURACION["docs_ts"] = time.monotonic()
 
             _renderizar_feed_docs(feed)
+            if pedir_tfhka and len(tfhka_docs) >= 40:
+                offset_state = {"val": len(tfhka_docs)}
+
+                async def _cargar_mas_tfhka(_ev):
+                    st_q = "doubtful" if tipo_q == "DUDOSA" else None
+                    _map_dt = {
+                        "FACTURA": "01",
+                        "NOTA_CREDITO": "02",
+                        "NOTA_DEBITO": "03",
+                        "GUIA_DESPACHO": "04",
+                        "RETENCION_IVA": "05",
+                        "RETENCION_ISLR": "06",
+                    }
+                    dt_q = _map_dt.get(tipo_q)
+                    pay_q = None if tipo_q in ("DUDOSA", "NOTA_CREDITO", "GUIA_DESPACHO", "RETENCION_IVA", "RETENCION_ISLR") else cobro_q
+                    res_more = await asyncio.to_thread(
+                        fiscal_service.listar_documentos_tfhka,
+                        status=st_q,
+                        doc_type=dt_q,
+                        payment_status=pay_q,
+                        limit=40,
+                        offset=offset_state["val"],
+                    )
+                    mas = (res_more.get("data") or []) if res_more.get("ok") else []
+                    if not mas:
+                        mostrar_snackbar(page, "No hay más documentos fiscales por cargar.", es_exito=True)
+                        return
+                    offset_state["val"] += len(mas)
+                    for d_extra in mas:
+                        lista_docs.controls.insert(-1, _render_card_tfhka(d_extra))
+                    _safe_update(lista_docs)
+
+                lista_docs.controls.append(
+                    ft.Container(
+                        alignment=ft.Alignment(0, 0),
+                        padding=ft.Padding.symmetric(vertical=6),
+                        content=ft.OutlinedButton(
+                            "Cargar más documentos",
+                            icon=ft.Icons.EXPAND_MORE_ROUNDED,
+                            on_click=lambda _ev: page.run_task(_cargar_mas_tfhka, _ev),
+                        ),
+                    )
+                )
+                _safe_update(lista_docs)
 
         dd_filtro_tipo.on_select = lambda _: page.run_task(cargar_docs, forzar=True)
         dd_filtro_cobro.on_select = lambda _: page.run_task(cargar_docs, forzar=True)
@@ -2635,6 +2824,19 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                         ft.Row(
                             spacing=4,
                             controls=[
+                                *(
+                                    [
+                                        ft.IconButton(
+                                            ft.Icons.SUMMARIZE_ROUNDED,
+                                            tooltip="Reportes Fiscales SENIAT",
+                                            icon_size=20,
+                                            icon_color=COLOR_ACCENT,
+                                            on_click=lambda _: modales_tfhka["abrir_modal_reportes_fiscales"](),
+                                        )
+                                    ]
+                                    if es_admin
+                                    else []
+                                ),
                                 ft.IconButton(
                                     ft.Icons.REFRESH,
                                     icon_size=20,
@@ -2653,6 +2855,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                         ),
                     ],
                 ),
+                banner_alerta_num,
                 ft.Row([dd_filtro_tipo, dd_filtro_cobro], spacing=8),
                 lista_docs,
                 ft.Container(height=24),
@@ -2684,7 +2887,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
 
         def _actualizar_estado_boton():
             cant = len(estado_ui["ne_seleccionadas"])
-            btn_convertir.text = f"Facturar Seleccionadas ({cant})"
+            btn_convertir.content = f"Facturar Seleccionadas ({cant})"
             btn_convertir.disabled = cant == 0
             if cant == 0:
                 estado_ui["ne_cliente_fijado"] = None
@@ -2701,7 +2904,9 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                 return
             notas_sel = list(estado_ui["ne_seleccionadas"].values())
             tasa_usd, tasa_eur = obtener_tasas_bcv_cache()
-            tasa_def = tasa_usd if tasa_usd > 0 else 56.50
+            es_ne_eur = any(str(n.get("moneda_base") or "").upper() == "EUR" for n in notas_sel)
+            tasa_def = (tasa_eur if tasa_eur > 0 else 60.00) if es_ne_eur else (tasa_usd if tasa_usd > 0 else 56.50)
+            ref_tasa_inicial = "BCV_EUR" if es_ne_eur else "BCV_USD"
             padding_campo = ft.Padding.symmetric(horizontal=12, vertical=10)
             sending_lock_conv = {"active": False}
 
@@ -2917,7 +3122,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None):
                     ("BCV_USD", "USD BCV", None),
                     ("BCV_EUR", "EUR BCV", None),
                 ],
-                initial_value="BCV_USD",
+                initial_value=ref_tasa_inicial,
                 on_change=_al_cambiar_ref_conv,
             )
 
