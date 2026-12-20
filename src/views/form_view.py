@@ -146,25 +146,63 @@ def crear_formulario_registro(
             mon_div = "USD"
 
         if not es_tf:
+            from src.utils.nota_entrega_pdf import extraer_pago_y_obs_ne
+
+            info_ne = extraer_pago_y_obs_ne(doc_obj)
             pref_div = "EUR €" if mon_div == "EUR" else "US$"
             saldo_div = (
                 (saldo_bs / tasa_doc).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
                 if tasa_doc > Decimal("0")
-                else Decimal("0.00")
+                else info_ne["saldo_div"]
             )
+            modo_ne = info_ne["modo"]
+            if modo_ne == "BOLIVARES":
+                modos_ne = {"pago_movil"}
+                et_ne = info_ne["etiqueta"]
+                col_ne = COLOR_INCOME
+                mix_ne = False
+                t_bs_ne, t_cash_ne, t_dig_ne = saldo_bs, Decimal("0.00"), Decimal("0.00")
+            elif modo_ne == "DIVISA_EFECTIVO":
+                modos_ne = {"cash_usd"}
+                et_ne = "Efectivo Divisa"
+                col_ne = COLOR_WARN
+                mix_ne = False
+                t_bs_ne, t_cash_ne, t_dig_ne = Decimal("0.00"), saldo_div, Decimal("0.00")
+            elif modo_ne == "DIVISA_DIGITAL":
+                modos_ne = {"digital_usd"}
+                et_ne = "Divisa Digital"
+                col_ne = COLOR_ACCENT
+                mix_ne = False
+                t_bs_ne, t_cash_ne, t_dig_ne = Decimal("0.00"), Decimal("0.00"), saldo_div
+            elif modo_ne == "MIXTO":
+                es_dig_ne = "DIGITAL" in str(info_ne["inst_div"]).upper()
+                modos_ne = {"pago_movil", "digital_usd" if es_dig_ne else "cash_usd"}
+                et_ne = "Mixto (Bs + Div)"
+                col_ne = COLOR_WARN
+                mix_ne = True
+                t_bs_ne = info_ne["tramo_bs"]
+                t_cash_ne = Decimal("0.00") if es_dig_ne else info_ne["tramo_div"]
+                t_dig_ne = info_ne["tramo_div"] if es_dig_ne else Decimal("0.00")
+            else:
+                modos_ne = {"pago_movil", "cash_usd", "digital_usd"}
+                et_ne = "Nota de Entrega"
+                col_ne = COLOR_WARN
+                mix_ne = False
+                t_bs_ne, t_cash_ne, t_dig_ne = saldo_bs, saldo_div, saldo_div
+
             return {
-                "modos": {"pago_movil", "cash_usd", "digital_usd"},
-                "etiqueta": "Nota de Entrega",
-                "color": COLOR_WARN,
-                "es_mixto": False,
+                "modos": modos_ne,
+                "etiqueta": et_ne,
+                "color": col_ne,
+                "es_mixto": mix_ne,
                 "saldo_bs": saldo_bs,
                 "saldo_div": saldo_div,
                 "pref_div": pref_div,
-                "tramo_bs": saldo_bs,
-                "tramo_cash_div": saldo_div,
-                "tramo_dig_div": saldo_div,
+                "tramo_bs": t_bs_ne,
+                "tramo_cash_div": t_cash_ne,
+                "tramo_dig_div": t_dig_ne,
                 "paid_bs": paid_bs,
-                "sin_metodo": False,
+                "sin_metodo": not bool(modo_ne),
             }
 
         pagos = doc_obj.get("payments_json") or []

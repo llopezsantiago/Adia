@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime
 from decimal import Decimal, ROUND_HALF_UP
+import os
 import time
 from typing import Any
 import flet as ft
@@ -21,6 +22,12 @@ from src.api import facturacion_client as api_fact
 from src.components.segmented_tabs import CyberSegmentedTabs
 from src.core.session import SessionManager
 from src.services import fiscal_service
+from src.utils.nota_entrega_pdf import (
+    cargar_logo_empresa_bytes,
+    extraer_pago_y_obs_ne,
+    generar_pdf_nota_entrega,
+    serializar_observaciones_ne,
+)
 from src.views.tfhka_digital_component import crear_modales_tfhka
 from src.database.database import obtener_negocio_por_id
 from src.theme.colors import (
@@ -1049,9 +1056,229 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
                 )
             )
 
+        # --- GENERACIÓN, GUARDADO Y COMPARTIR PDF (NOTA DE ENTREGA) ---
+        cache_pdf_ne: dict[str, Any] = {}
+
+        def _resolver_descargas_ne() -> str:
+            home = os.path.expanduser("~")
+            for cand in (
+                os.path.join(home, "Descargas"),
+                os.path.join(home, "Downloads"),
+                "/storage/emulated/0/Download",
+                "/sdcard/Download",
+            ):
+                if os.path.isdir(cand) and os.access(cand, os.W_OK):
+                    return cand
+            fallback = os.path.join(home, "Downloads")
+            try:
+                os.makedirs(fallback, exist_ok=True)
+                if os.access(fallback, os.W_OK):
+                    return fallback
+            except Exception:
+                pass
+            import tempfile
+            return tempfile.gettempdir()
+
+        async def _preparar_pdf_ne() -> dict[str, Any] | None:
+            if cache_pdf_ne.get("bytes"):
+                return cache_pdf_ne
+            doc_pdf = dict(doc)
+            # Respaldo de datos del emisor si faltan en documentos antiguos
+            try:
+                ses = SessionManager.obtener_sesion() or {}
+                neg_loc = obtener_negocio_por_id(ses.get("negocio_id") or 1) or {}
+                if not doc_pdf.get("emisor_razon_social_snapshot"):
+                    doc_pdf["emisor_razon_social_snapshot"] = (
+                        neg_loc.get("nombre_comercio") or ses.get("nombre_negocio") or "Comercio"
+                    )
+                if not doc_pdf.get("emisor_rif_snapshot"):
+                    doc_pdf["emisor_rif_snapshot"] = neg_loc.get("rif") or "N/A"
+                if not doc_pdf.get("emisor_direccion_snapshot") and neg_loc.get("direccion"):
+                    doc_pdf["emisor_direccion_snapshot"] = neg_loc.get("direccion")
+                if not doc_pdf.get("emisor_telefono_snapshot") and neg_loc.get("telefono"):
+                    doc_pdf["emisor_telefono_snapshot"] = neg_loc.get("telefono")
+            except Exception:
+                pass
+            try:
+                ses_logo = SessionManager.obtener_sesion() or {}
+                logo_bytes = cargar_logo_empresa_bytes(ses_logo.get("negocio_id"))
+                pdf_bytes, fname = await asyncio.to_thread(
+                    generar_pdf_nota_entrega, doc_pdf, logo_empresa_bytes=logo_bytes
+                )
+                cache_pdf_ne["bytes"] = pdf_bytes
+                cache_pdf_ne["filename"] = fname
+                cache_pdf_ne["mime"] = "application/pdf"
+                return cache_pdf_ne
+            except Exception as ex:
+                mostrar_snackbar(page, f"⚠️ No se pudo generar el PDF: {ex}", es_exito=False)
+                return None
+
+        async def _guardar_pdf_ne(info: dict[str, Any]) -> str | None:
+            raw_bytes: bytes = info["bytes"]
+            filename: str = info["filename"]
+            try:
+                plat = getattr(page, "platform", None)
+                es_movil = bool(plat and hasattr(plat, "is_mobile") and plat.is_mobile())
+            except Exception:
+                es_movil = False
+
+            if not es_movil:
+                try:
+                    destino = os.path.join(_resolver_descargas_ne(), filename)
+                    with open(destino, "wb") as f_out:
+                        f_out.write(raw_bytes)
+                    info["saved_path"] = destino
+                    return destino
+                except Exception:
+                    pass
+            else:
+                for cand in ("/storage/emulated/0/Download", "/sdcard/Download"):
+                    if os.path.isdir(cand) and os.access(cand, os.W_OK):
+                        try:
+                            destino = os.path.join(cand, filename)
+                            with open(destino, "wb") as f_out:
+                                f_out.write(raw_bytes)
+                            info["saved_path"] = destino
+                            return destino
+                        except Exception:
+                            break
+                if file_picker is not None:
+                    try:
+                        saved = await file_picker.save_file(
+                            dialog_title="Guardar Nota de Entrega (PDF)",
+                            file_name=filename,
+                            src_bytes=raw_bytes,
+                            allowed_extensions=["pdf"],
+                        )
+                        if saved:
+                            info["saved_path"] = str(saved)
+                            return str(saved)
+                    except Exception:
+                        pass
+
+            try:
+                import tempfile
+                destino_tmp = os.path.join(tempfile.gettempdir(), filename)
+                with open(destino_tmp, "wb") as f_out:
+                    f_out.write(raw_bytes)
+                info["saved_path"] = destino_tmp
+                return destino_tmp
+            except Exception:
+                return None
+
+        async def _descargar_pdf_ne():
+            mostrar_snackbar(page, "Generando PDF de Nota de Entrega...", es_exito=True, tipo="info", duracion_ms=1600)
+            info = await _preparar_pdf_ne()
+            if not info:
+                return
+            destino = await _guardar_pdf_ne(info)
+            if destino:
+                mostrar_snackbar(
+                    page,
+                    f"✅ Guardado en Descargas: {os.path.basename(destino)}",
+                    es_exito=True,
+                )
+            else:
+                mostrar_snackbar(page, "⚠️ No se pudo guardar el PDF en el dispositivo.", es_exito=False)
+
+        async def _compartir_pdf_ne():
+            mostrar_snackbar(page, "Preparando Nota de Entrega para compartir...", es_exito=True, tipo="info", duracion_ms=1600)
+            info = await _preparar_pdf_ne()
+            if not info:
+                return
+            if not info.get("saved_path"):
+                await _guardar_pdf_ne(info)
+
+            raw_bytes: bytes = info["bytes"]
+            filename: str = info["filename"]
+            num_ne = str(doc.get("numero_documento") or "NE").strip()
+            cli_ne = str(doc.get("cliente_razon_social_snapshot") or "").strip()
+            asunto = f"Nota de Entrega {num_ne}"
+            texto_comp = f"{asunto} — {cli_ne} (Total Bs. {_fmt_num(doc.get('total_bs'))})".strip()
+
+            # 1. Hoja nativa de compartir del SO (WhatsApp, Telegram, Gmail, etc. en Android/iOS)
+            try:
+                if hasattr(ft, "Share") and hasattr(ft, "ShareFile"):
+                    sh = ft.Share()
+                    sf = ft.ShareFile.from_bytes(data=raw_bytes, mime_type="application/pdf", name=filename)
+                    await sh.share_files(
+                        [sf],
+                        title=asunto,
+                        subject=asunto,
+                        text=texto_comp,
+                    )
+                    mostrar_snackbar(page, f"✅ PDF listo en compartir ({filename})", es_exito=True)
+                    return
+            except Exception:
+                pass
+
+            # 2. En escritorio: abrir el archivo local descargado
+            saved_p = info.get("saved_path")
+            if saved_p and os.path.isfile(saved_p):
+                try:
+                    import subprocess
+                    import sys as _sys
+                    if _sys.platform.startswith("linux"):
+                        subprocess.Popen(["xdg-open", saved_p])
+                    elif _sys.platform == "darwin":
+                        subprocess.Popen(["open", saved_p])
+                    elif hasattr(os, "startfile"):
+                        os.startfile(saved_p)  # type: ignore[attr-defined]
+                    mostrar_snackbar(page, f"✅ Guardado en Descargas y abierto: {filename}", es_exito=True)
+                    return
+                except Exception:
+                    pass
+
+            mostrar_snackbar(page, f"✅ PDF guardado en Descargas: {filename}", es_exito=True)
+
         filas_footer: list[ft.Control] = []
         if btns_primarios:
             filas_footer.append(ft.Row(spacing=8, controls=btns_primarios))
+        filas_footer.append(
+            ft.Row(
+                spacing=8,
+                controls=[
+                    ft.FilledButton(
+                        content=ft.Row(
+                            alignment=ft.MainAxisAlignment.CENTER,
+                            spacing=5,
+                            tight=True,
+                            controls=[
+                                ft.Icon(ft.Icons.DOWNLOAD_ROUNDED, size=15, color=COLOR_ON_ACCENT),
+                                ft.Text("Guardar PDF", size=11.5, weight=ft.FontWeight.BOLD, color=COLOR_ON_ACCENT),
+                            ],
+                        ),
+                        expand=True,
+                        height=38,
+                        style=ft.ButtonStyle(
+                            bgcolor=COLOR_ACCENT,
+                            color=COLOR_ON_ACCENT,
+                            shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(12)),
+                        ),
+                        on_click=lambda _: page.run_task(_descargar_pdf_ne),
+                    ),
+                    ft.FilledButton(
+                        content=ft.Row(
+                            alignment=ft.MainAxisAlignment.CENTER,
+                            spacing=5,
+                            tight=True,
+                            controls=[
+                                ft.Icon(ft.Icons.SHARE_ROUNDED, size=15, color=COLOR_ON_ACCENT),
+                                ft.Text("Compartir", size=11.5, weight=ft.FontWeight.BOLD, color=COLOR_ON_ACCENT),
+                            ],
+                        ),
+                        expand=True,
+                        height=38,
+                        style=ft.ButtonStyle(
+                            bgcolor=COLOR_INCOME,
+                            color=COLOR_ON_ACCENT,
+                            shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(12)),
+                        ),
+                        on_click=lambda _: page.run_task(_compartir_pdf_ne),
+                    ),
+                ],
+            )
+        )
         filas_footer.append(
             ft.Row(
                 alignment=ft.MainAxisAlignment.CENTER,
@@ -1268,6 +1495,53 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
                 ),
             )
 
+        info_pago_det = extraer_pago_y_obs_ne(doc)
+        col_modo_det = (
+            COLOR_INCOME if info_pago_det["modo"] == "BOLIVARES"
+            else (COLOR_WARN if info_pago_det["modo"] in ("DIVISA_EFECTIVO", "MIXTO") else COLOR_ACCENT)
+        )
+        card_forma_pago_det = ft.Container(
+            bgcolor=COLOR_SURFACE,
+            padding=ft.Padding.all(10),
+            border_radius=ft.BorderRadius.all(10),
+            border=ft.Border.all(1, ft.Colors.with_opacity(0.35, col_modo_det)),
+            content=ft.Column(
+                spacing=4,
+                controls=[
+                    ft.Row(
+                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        controls=[
+                            ft.Text("FORMA DE PAGO", size=9, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_MUTED),
+                            _badge(info_pago_det["etiqueta"], col_modo_det),
+                        ],
+                    ),
+                    *[
+                        _fila_fiscal(lbl_p, val_p, bold=True, color=ft.Colors.WHITE, size=10.5)
+                        for lbl_p, val_p in info_pago_det["resumen_lineas"]
+                    ],
+                ],
+            ),
+        )
+
+        # Estado Operativo de Cobranza (con equivalente en dólares)
+        bloque_obs_det = (
+            [
+                ft.Container(
+                    bgcolor=COLOR_SURFACE_HIGH,
+                    padding=ft.Padding.all(8),
+                    border_radius=ft.BorderRadius.all(8),
+                    content=ft.Text(
+                        f"Observaciones: {info_pago_det['obs_limpia']}",
+                        size=10,
+                        color=COLOR_TEXT_MUTED,
+                    ),
+                )
+            ]
+            if info_pago_det["obs_limpia"]
+            else []
+        )
+
         dlg_det = ft.AlertDialog(
             bgcolor=COLOR_BG,
             shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(22)),
@@ -1355,6 +1629,8 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
                             border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
                             content=ft.Column(spacing=4, controls=filas_impuestos),
                         ),
+                        card_forma_pago_det,
+                        *bloque_obs_det,
                         pie_legal,
                         # Estado Operativo de Cobranza
                         ft.Divider(height=4, color=COLOR_BORDER_SUBTLE),
@@ -1365,10 +1641,14 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
                                 _badge(str(doc.get("estado_cobro", "")), _color_estado_cobro(doc.get("estado_cobro", ""))),
                             ],
                         ),
-                        _fila_fiscal("Monto Pagado:", f"Bs. {_fmt_num(doc.get('monto_pagado_bs'))}", color=COLOR_INCOME),
+                        _fila_fiscal(
+                            "Monto Pagado:",
+                            f"Bs. {_fmt_num(info_pago_det['pagado_bs'])} · US$ {_fmt_num(info_pago_det['pagado_div'])}",
+                            color=COLOR_INCOME,
+                        ),
                         _fila_fiscal(
                             "Saldo Pendiente:",
-                            f"Bs. {_fmt_num(doc.get('saldo_pendiente_bs'))}",
+                            f"Bs. {_fmt_num(info_pago_det['saldo_bs'])} · US$ {_fmt_num(info_pago_det['saldo_div'])}",
                             bold=True,
                             color=COLOR_WARN if saldo_val > 0 else COLOR_INCOME,
                         ),
@@ -1704,6 +1984,154 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
         col_items = ft.Column(spacing=6)
 
         sw_iva_ne = ft.Switch(value=True, active_color=COLOR_ACCENT)
+        ultimo_prev_ne: dict[str, Any] = {"total_bs": Decimal("0.00"), "total_div": Decimal("0.00"), "tasa": Decimal("1")}
+
+        seg_pago_ne = CyberSegmentedTabs(
+            items=[
+                ("BOLIVARES", "Bolívares"),
+                ("DIVISA", "Divisa"),
+                ("MIXTO", "Mixto"),
+            ],
+            initial_value="BOLIVARES",
+        )
+        dd_inst_bs_ne = ft.Dropdown(
+            label="Instrumento en Bolívares",
+            value="Pago Móvil",
+            border=borde_campo,
+            bgcolor=COLOR_SURFACE_HIGH,
+            text_size=12,
+            expand=True,
+            options=[
+                ft.dropdown.Option("Pago Móvil", "Pago Móvil"),
+                ft.dropdown.Option("Transferencia", "Transferencia Bancaria"),
+                ft.dropdown.Option("Efectivo Bs.", "Efectivo Bs."),
+                ft.dropdown.Option("Punto de Venta", "Punto de Venta"),
+            ],
+        )
+        dd_inst_div_ne = ft.Dropdown(
+            label="Instrumento en Divisas",
+            value="Efectivo Divisa",
+            border=borde_campo,
+            bgcolor=COLOR_SURFACE_HIGH,
+            text_size=12,
+            expand=True,
+            visible=False,
+            options=[
+                ft.dropdown.Option("Efectivo Divisa", "Efectivo Divisa ($)"),
+                ft.dropdown.Option("Divisa Digital", "Divisa Digital (Zelle / Electrónico)"),
+            ],
+        )
+        txt_mixto_bs_ne = ft.TextField(
+            label="Monto en Bolívares (Mixto)",
+            border=borde_campo,
+            bgcolor=COLOR_SURFACE_HIGH,
+            text_size=12,
+            visible=False,
+        )
+        lbl_banner_pago_ne_tit = ft.Text(
+            "Pago en Bolívares (Pago Móvil)",
+            size=11,
+            weight=ft.FontWeight.BOLD,
+            color=COLOR_INCOME,
+        )
+        lbl_banner_pago_ne_sub = ft.Text(
+            "Agrega ítems para ver el monto en Bs. y su equivalente en US$.",
+            size=10,
+            color=COLOR_TEXT_MUTED,
+        )
+        ico_banner_pago_ne = ft.Icon(ft.Icons.ACCOUNT_BALANCE_ROUNDED, size=17, color=COLOR_INCOME)
+        banner_pago_ne = ft.Container(
+            bgcolor=ft.Colors.with_opacity(0.08, COLOR_INCOME),
+            border=ft.Border.all(1, ft.Colors.with_opacity(0.32, COLOR_INCOME)),
+            border_radius=ft.BorderRadius.all(12),
+            padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+            content=ft.Row(
+                spacing=8,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[
+                    ico_banner_pago_ne,
+                    ft.Column(
+                        expand=True,
+                        spacing=2,
+                        controls=[lbl_banner_pago_ne_tit, lbl_banner_pago_ne_sub],
+                    ),
+                ],
+            ),
+        )
+
+        def _actualizar_banner_pago_ne(_ev=None):
+            modo_p = seg_pago_ne.value or "BOLIVARES"
+            inst_bs = dd_inst_bs_ne.value or "Pago Móvil"
+            inst_div = dd_inst_div_ne.value or "Efectivo Divisa"
+
+            dd_inst_bs_ne.visible = modo_p in ("BOLIVARES", "MIXTO")
+            dd_inst_div_ne.visible = modo_p in ("DIVISA", "MIXTO")
+            txt_mixto_bs_ne.visible = modo_p == "MIXTO"
+
+            tot_bs: Decimal = ultimo_prev_ne["total_bs"]
+            tot_div: Decimal = ultimo_prev_ne["total_div"]
+            tasa_d: Decimal = ultimo_prev_ne["tasa"]
+
+            if modo_p == "BOLIVARES":
+                col_b = COLOR_INCOME
+                ico_banner_pago_ne.icon = ft.Icons.ACCOUNT_BALANCE_ROUNDED
+                lbl_banner_pago_ne_tit.value = f"Pago en Bolívares ({inst_bs})"
+                lbl_banner_pago_ne_sub.value = (
+                    f"Total: Bs. {_fmt_num(tot_bs)} · Equivalente Ref.: US$ {_fmt_num(tot_div)}"
+                    if tot_bs > Decimal("0")
+                    else "Agrega ítems para ver el monto en Bs. y su equivalente en US$."
+                )
+            elif modo_p == "DIVISA":
+                es_dig = inst_div == "Divisa Digital"
+                col_b = COLOR_ACCENT if es_dig else COLOR_WARN
+                ico_banner_pago_ne.icon = ft.Icons.SEND_TO_MOBILE_ROUNDED if es_dig else ft.Icons.PAYMENTS_ROUNDED
+                lbl_banner_pago_ne_tit.value = (
+                    "Pago en Divisa Digital (Zelle / Electrónico)" if es_dig else "Pago en Efectivo Divisa (US$)"
+                )
+                lbl_banner_pago_ne_sub.value = (
+                    f"Total a pagar: US$ {_fmt_num(tot_div)} · Equiv.: Bs. {_fmt_num(tot_bs)}"
+                    if tot_bs > Decimal("0")
+                    else "Agrega ítems para ver el monto exacto en US$ y Bs."
+                )
+            else:
+                col_b = COLOR_WARN
+                ico_banner_pago_ne.icon = ft.Icons.CALL_SPLIT_ROUNDED
+                lbl_banner_pago_ne_tit.value = f"Pago Mixto ({inst_bs} + {inst_div})"
+                bs_m = parsear_monto_ve(txt_mixto_bs_ne.value)
+                if bs_m > tot_bs:
+                    bs_m = tot_bs
+                bs_m_usd = (
+                    (bs_m / tasa_d).quantize(_Q2, rounding=ROUND_HALF_UP)
+                    if tasa_d > Decimal("0")
+                    else Decimal("0.00")
+                )
+                rem_bs = max(Decimal("0.00"), tot_bs - bs_m)
+                rem_div = (
+                    max(Decimal("0.00"), (tot_div - bs_m_usd).quantize(_Q2, rounding=ROUND_HALF_UP))
+                    if tot_div > Decimal("0")
+                    else (
+                        (rem_bs / tasa_d).quantize(_Q2, rounding=ROUND_HALF_UP)
+                        if tasa_d > Decimal("0")
+                        else Decimal("0.00")
+                    )
+                )
+                lbl_banner_pago_ne_sub.value = (
+                    f"Bs. {_fmt_num(bs_m)} en {inst_bs} + US$ {_fmt_num(rem_div)} en {inst_div}"
+                    if tot_bs > Decimal("0")
+                    else "Indica cuánto se paga en Bs.; el saldo restante se calcula en US$."
+                )
+
+            ico_banner_pago_ne.color = col_b
+            lbl_banner_pago_ne_tit.color = col_b
+            banner_pago_ne.bgcolor = ft.Colors.with_opacity(0.08, col_b)
+            banner_pago_ne.border = ft.Border.all(1, ft.Colors.with_opacity(0.32, col_b))
+            for ctrl in (dd_inst_bs_ne, dd_inst_div_ne, txt_mixto_bs_ne, banner_pago_ne):
+                _safe_update(ctrl)
+
+        seg_pago_ne.on_change = _actualizar_banner_pago_ne
+        dd_inst_bs_ne.on_select = _actualizar_banner_pago_ne
+        dd_inst_div_ne.on_select = _actualizar_banner_pago_ne
+        vincular_mascara_moneda(txt_mixto_bs_ne, valor_inicial=0, on_valor_cambiado=_actualizar_banner_pago_ne)
 
         def _actualizar_preview(_val=None):
             tasa_dec = parsear_monto_ve(txt_tasa.value)
@@ -1717,6 +2145,10 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
                 aplicar_igtf_auto=False,
                 calcular_iva=bool(sw_iva_ne.value),
             )
+            ultimo_prev_ne["total_bs"] = prev["total_bs"]
+            ultimo_prev_ne["total_div"] = prev["total_divisa"]
+            ultimo_prev_ne["tasa"] = tasa_dec if tasa_dec > Decimal("0") else Decimal("1")
+
             lbl_val_base.value = f"Bs. {_fmt_num(prev['base_gravada_bs'])}"
             lbl_val_exento.value = f"Bs. {_fmt_num(prev['exento_bs'])}"
             lbl_val_iva.value = (
@@ -1735,6 +2167,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
                 lbl_val_total_usd,
             ):
                 _safe_update(c)
+            _actualizar_banner_pago_ne()
 
         sw_iva_ne.on_change = _actualizar_preview
 
@@ -1972,6 +2405,45 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
                 await _asegurar_negocio_una_vez(notificar_error=True)
                 fuente = seg_ref_tasa.value or "BCV_USD"
                 mon_sel = seg_moneda.value or "USD"
+                modo_p_sel = seg_pago_ne.value or "BOLIVARES"
+                inst_bs_sel = dd_inst_bs_ne.value or "Pago Móvil"
+                inst_div_sel = dd_inst_div_ne.value or "Efectivo Divisa"
+
+                tot_bs_cur: Decimal = ultimo_prev_ne["total_bs"]
+                tot_div_cur: Decimal = ultimo_prev_ne["total_div"]
+                if modo_p_sel == "DIVISA":
+                    modo_meta = "DIVISA_DIGITAL" if inst_div_sel == "Divisa Digital" else "DIVISA_EFECTIVO"
+                    bs_meta = Decimal("0.00")
+                    div_meta = tot_div_cur
+                elif modo_p_sel == "MIXTO":
+                    modo_meta = "MIXTO"
+                    bs_meta = parsear_monto_ve(txt_mixto_bs_ne.value)
+                    if bs_meta <= Decimal("0") or bs_meta >= tot_bs_cur:
+                        mostrar_snackbar(
+                            page,
+                            "En Pago Mixto, ingresa un monto en Bs. mayor a 0 y menor al total.",
+                            es_exito=False,
+                        )
+                        return
+                    bs_meta_usd = (bs_meta / tasa_dec).quantize(_Q2, rounding=ROUND_HALF_UP)
+                    div_meta = (
+                        max(Decimal("0.00"), (tot_div_cur - bs_meta_usd).quantize(_Q2, rounding=ROUND_HALF_UP))
+                        if tot_div_cur > Decimal("0")
+                        else ((tot_bs_cur - bs_meta) / tasa_dec).quantize(_Q2, rounding=ROUND_HALF_UP)
+                    )
+                else:
+                    modo_meta = "BOLIVARES"
+                    bs_meta = tot_bs_cur
+                    div_meta = Decimal("0.00")
+
+                obs_final = serializar_observaciones_ne(
+                    txt_obs.value or "",
+                    modo_pago=modo_meta,
+                    inst_bs=inst_bs_sel,
+                    inst_div=inst_div_sel,
+                    monto_bs=bs_meta,
+                    monto_div=div_meta,
+                )
 
                 payload_doc: dict[str, Any] = {
                     "tipo_documento": "NOTA_ENTREGA",
@@ -1981,7 +2453,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
                     "fuente_tasa": fuente,
                     "emitir_inmediatamente": True,
                     "calcular_iva_en_ne": bool(sw_iva_ne.value),
-                    "observaciones": (txt_obs.value or "").strip(),
+                    "observaciones": obs_final,
                     "items": items_agregados,
                 }
 
@@ -2109,6 +2581,25 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
             ),
         )
 
+        card_forma_pago_ne = ft.Container(
+            gradient=gradiente_glass(),
+            bgcolor=COLOR_SURFACE,
+            padding=ft.Padding.all(12),
+            border_radius=ft.BorderRadius.all(16),
+            border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+            content=ft.Column(
+                spacing=10,
+                controls=[
+                    ft.Text("FORMA DE PAGO REFERENCIAL", size=10, weight=ft.FontWeight.W_700, color=COLOR_TEXT_MUTED),
+                    seg_pago_ne,
+                    dd_inst_bs_ne,
+                    dd_inst_div_ne,
+                    txt_mixto_bs_ne,
+                    banner_pago_ne,
+                ],
+            ),
+        )
+
         card_resumen_fiscal = ft.Container(
             gradient=gradiente_hero(),
             padding=ft.Padding.all(12),
@@ -2215,6 +2706,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
                         card_moneda_tasa,
                         card_iva_ne,
                         card_items_builder,
+                        card_forma_pago_ne,
                         card_resumen_fiscal,
                         panel_extra_doc,
                     ],
@@ -2710,11 +3202,21 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
         def _render_card_ne(d: dict[str, Any]) -> ft.Control:
             mon_doc = str(d.get("moneda_base") or "USD").upper()
             simb_doc = "€" if mon_doc == "EUR" else "$"
+            info_p_card = extraer_pago_y_obs_ne(d)
             saldo_doc = float(d.get("saldo_pendiente_bs") or 0)
             es_facturada = bool(d.get("facturada_tfhka"))
             fac_num = d.get("factura_tfhka_numero")
             fac_ctrl = str(d.get("factura_tfhka_control") or "").strip()
             col_ne = COLOR_ACCENT if es_facturada else COLOR_WARN
+            col_chip_p = (
+                COLOR_INCOME if info_p_card["modo"] == "BOLIVARES"
+                else (COLOR_WARN if info_p_card["modo"] in ("DIVISA_EFECTIVO", "MIXTO") else COLOR_ACCENT)
+            )
+            chip_pago_ne = (
+                [_badge(info_p_card["etiqueta_corta"], col_chip_p)]
+                if info_p_card["modo"]
+                else []
+            )
             subtitulo_ne = (
                 f"Facturada → TFHKA #{fac_num}" if (es_facturada and fac_num) else (
                     "Facturada en TFHKA" if es_facturada else "Nota de Entrega · Operativa"
@@ -2758,7 +3260,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
                             color=COLOR_TEXT_MUTED,
                         ),
                         ft.Text(
-                            f"Bs. {_fmt_num(d.get('saldo_pendiente_bs'))}",
+                            f"Bs. {_fmt_num(info_p_card['saldo_bs'])} · US$ {_fmt_num(info_p_card['saldo_div'])}",
                             size=11,
                             weight=ft.FontWeight.W_600,
                             color=COLOR_WARN if saldo_doc > 0 else COLOR_INCOME,
@@ -2854,6 +3356,11 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
                                     color=COLOR_TEXT_MUTED,
                                 ),
                             ],
+                        ),
+                        *(
+                            [ft.Row(spacing=6, wrap=True, controls=chip_pago_ne)]
+                            if chip_pago_ne
+                            else []
                         ),
                         fila_inferior_ne,
                     ],

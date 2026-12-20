@@ -210,6 +210,164 @@ def crear_vista_negocio(
             ),
         )
 
+        # Tarjeta 3: Logo propio del comercio para Notas de Entrega PDF
+        from src.utils.nota_entrega_pdf import (
+            cargar_logo_empresa_bytes,
+            eliminar_logo_empresa,
+            guardar_logo_empresa_bytes,
+            validar_imagen_logo,
+        )
+
+        logo_estado = {"bytes": cargar_logo_empresa_bytes(negocio_id), "modificado": False}
+
+        def _construir_preview_logo() -> ft.Control:
+            if logo_estado["bytes"]:
+                return ft.Container(
+                    width=52,
+                    height=52,
+                    border_radius=ft.BorderRadius.all(10),
+                    bgcolor=ft.Colors.WHITE,
+                    padding=ft.Padding.all(4),
+                    border=ft.Border.all(1, ft.Colors.with_opacity(0.45, COLOR_ACCENT)),
+                    alignment=ft.Alignment(0, 0),
+                    content=ft.Image(
+                        src=logo_estado["bytes"],
+                        width=44,
+                        height=44,
+                        fit=ft.BoxFit.CONTAIN,
+                    ),
+                )
+            return ft.Container(
+                width=52,
+                height=52,
+                border_radius=ft.BorderRadius.all(10),
+                bgcolor=COLOR_SURFACE_HIGH,
+                border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+                alignment=ft.Alignment(0, 0),
+                content=ft.Icon(ft.Icons.ADD_PHOTO_ALTERNATE_OUTLINED, color=COLOR_TEXT_MUTED, size=22),
+            )
+
+        preview_logo_box = ft.Container(content=_construir_preview_logo())
+        lbl_logo_estado = ft.Text(
+            "Logo propio activo en tus PDFs" if logo_estado["bytes"] else "Sin logo cargado (se usan las iniciales del comercio)",
+            size=10,
+            color=COLOR_INCOME if logo_estado["bytes"] else COLOR_TEXT_MUTED,
+        )
+        btn_quitar_logo = ft.IconButton(
+            ft.Icons.DELETE_OUTLINE_ROUNDED,
+            icon_color=COLOR_EXPENSE,
+            icon_size=18,
+            tooltip="Quitar logo",
+            visible=bool(logo_estado["bytes"]),
+        )
+
+        def _refrescar_preview_logo():
+            preview_logo_box.content = _construir_preview_logo()
+            tiene = bool(logo_estado["bytes"])
+            lbl_logo_estado.value = (
+                "Logo propio activo en tus PDFs"
+                if tiene
+                else "Sin logo cargado (se usan las iniciales del comercio)"
+            )
+            lbl_logo_estado.color = COLOR_INCOME if tiene else COLOR_TEXT_MUTED
+            btn_quitar_logo.visible = tiene
+            try:
+                card_logo_empresa.update()
+            except Exception:
+                pass
+
+        def _quitar_logo(_ev):
+            logo_estado["bytes"] = None
+            logo_estado["modificado"] = True
+            _refrescar_preview_logo()
+
+        btn_quitar_logo.on_click = _quitar_logo
+
+        async def _subir_logo(_ev):
+            if not file_picker:
+                mostrar_snackbar(page, "⚠️ Selector de imágenes no disponible.", es_exito=False)
+                return
+            try:
+                archivos = await file_picker.pick_files(
+                    dialog_title="Seleccionar logo de tu empresa (PNG o JPG)",
+                    file_type=ft.FilePickerFileType.IMAGE,
+                    allow_multiple=False,
+                    with_data=True,
+                )
+                if not archivos:
+                    return
+                f_sel = archivos[0]
+                raw = getattr(f_sel, "bytes", None)
+                if not raw and getattr(f_sel, "path", None):
+                    with open(f_sel.path, "rb") as fh:
+                        raw = fh.read()
+                if not raw:
+                    mostrar_snackbar(page, "⚠️ No se pudo leer la imagen seleccionada.", es_exito=False)
+                    return
+                ok_v, msg_v = validar_imagen_logo(raw)
+                if not ok_v:
+                    mostrar_snackbar(page, f"⚠️ {msg_v}", es_exito=False)
+                    return
+                logo_estado["bytes"] = raw
+                logo_estado["modificado"] = True
+                _refrescar_preview_logo()
+                mostrar_snackbar(page, "✅ Logo cargado. Pulsa Guardar para aplicarlo.", es_exito=True)
+            except Exception as ex_l:
+                mostrar_snackbar(page, f"⚠️ Error al cargar logo: {ex_l}", es_exito=False)
+
+        card_logo_empresa = ft.Container(
+            gradient=gradiente_glass(),
+            bgcolor=COLOR_SURFACE,
+            padding=ft.Padding.all(12),
+            border_radius=ft.BorderRadius.all(16),
+            border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+            content=ft.Column(
+                spacing=8,
+                controls=[
+                    ft.Text("LOGO DEL COMERCIO (NOTAS DE ENTREGA PDF)", size=10, weight=ft.FontWeight.W_700, color=COLOR_TEXT_MUTED),
+                    ft.Row(
+                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        spacing=10,
+                        controls=[
+                            preview_logo_box,
+                            ft.Column(
+                                expand=True,
+                                spacing=4,
+                                controls=[
+                                    lbl_logo_estado,
+                                    ft.Row(
+                                        spacing=4,
+                                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                        controls=[
+                                            ft.OutlinedButton(
+                                                content=ft.Row(
+                                                    spacing=5,
+                                                    tight=True,
+                                                    controls=[
+                                                        ft.Icon(ft.Icons.UPLOAD_ROUNDED, size=14, color=COLOR_ACCENT),
+                                                        ft.Text("Subir logo", size=11, weight=ft.FontWeight.BOLD, color=COLOR_ACCENT),
+                                                    ],
+                                                ),
+                                                height=32,
+                                                style=ft.ButtonStyle(
+                                                    side=ft.BorderSide(1, ft.Colors.with_opacity(0.45, COLOR_ACCENT)),
+                                                    shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(10)),
+                                                    padding=ft.Padding.symmetric(horizontal=10, vertical=0),
+                                                ),
+                                                on_click=lambda ev: page.run_task(_subir_logo, ev),
+                                            ),
+                                            btn_quitar_logo,
+                                        ],
+                                    ),
+                                ],
+                            ),
+                        ],
+                    ),
+                ],
+            ),
+        )
+
         def guardar_empresa(ev):
             nuevo_n = (input_nombre.value or "").strip() or "Comercializadora Central"
             nuevo_r = (input_rif.value or "").strip().upper() or "J-50123456-0"
@@ -223,6 +381,11 @@ def crear_vista_negocio(
                 direccion=nueva_dir,
                 telefono=nuevo_tel,
             )
+            if logo_estado["modificado"]:
+                if logo_estado["bytes"]:
+                    guardar_logo_empresa_bytes(negocio_id, logo_estado["bytes"])
+                else:
+                    eliminar_logo_empresa(negocio_id)
             estado_empresa["nombre"] = nuevo_n
             estado_empresa["rif"] = nuevo_r
 
@@ -307,12 +470,12 @@ def crear_vista_negocio(
             ),
             content=ft.Container(
                 width=330,
-                height=_altura_modal(360),
+                height=_altura_modal(420),
                 padding=ft.Padding.only(top=6, right=6),
                 content=ft.Column(
                     spacing=12,
                     scroll=ft.ScrollMode.AUTO,
-                    controls=[card_identidad, card_contacto],
+                    controls=[card_identidad, card_contacto, card_logo_empresa],
                 ),
             ),
             actions_overflow_button_spacing=8,
