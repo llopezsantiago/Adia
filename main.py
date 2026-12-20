@@ -86,7 +86,7 @@ def main(page: ft.Page):
         bgcolor=COLOR_BG,
         alignment=ft.Alignment(0, 0),
         opacity=1.0,
-        animate_opacity=ft.Animation(260, ft.AnimationCurve.EASE_OUT),
+        animate_opacity=ft.Animation(180, ft.AnimationCurve.EASE_OUT),
         content=ft.Column(
             alignment=ft.MainAxisAlignment.CENTER,
             horizontal_alignment=ft.CrossAxisAlignment.CENTER,
@@ -231,11 +231,28 @@ def main(page: ft.Page):
         montar_interfaz()
 
     def al_desbloquear_app():
+        SessionManager.desbloquear()
         montar_interfaz()
 
     def bloquear_pantalla(e=None):
         SessionManager.bloquear()
         montar_interfaz()
+
+    btn_bloquear_header = ft.IconButton(
+        ft.Icons.LOCK_OUTLINE_ROUNDED,
+        icon_color=COLOR_TEXT_MUTED,
+        icon_size=20,
+        tooltip="Bloquear Pantalla Ahora",
+        on_click=bloquear_pantalla,
+        visible=False,
+    )
+
+    def refrescar_boton_bloqueo():
+        btn_bloquear_header.visible = SessionManager.es_bloqueo_habilitado()
+        try:
+            btn_bloquear_header.update()
+        except Exception:
+            pass
 
     def confirmar_logout_rapido(e):
         sesion = SessionManager.obtener_sesion() or {}
@@ -340,7 +357,12 @@ def main(page: ft.Page):
             )
         elif indice == 2:
             cuerpo.content = crear_vista_negocio(
-                page, file_picker, ir_a_pestana, on_logout=al_cerrar_sesion, subpestana_inicial=subpestana
+                page,
+                file_picker,
+                ir_a_pestana,
+                on_logout=al_cerrar_sesion,
+                subpestana_inicial=subpestana,
+                on_cambio_seguridad=refrescar_boton_bloqueo,
             )
         elif indice == 4:
             cuerpo.content = crear_vista_conciliacion(page, file_picker, ir_a_pestana)
@@ -384,12 +406,35 @@ def main(page: ft.Page):
                 text_align=ft.TextAlign.CENTER,
                 border=ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10)),
             )
+            from src.services.biometrics_service import verificar_soporte_biometria_async
+
+            estado_bio_op = {"soportada": False}
+            lbl_bio_op = ft.Text(
+                "Verificando sensor biométrico...",
+                size=11,
+                color=COLOR_TEXT_MUTED,
+            )
             switch_huella_op = ft.Switch(
-                label="Huella dactilar (Próximamente)",
-                value=False,
+                label="Desbloqueo con huella",
+                value=SessionManager.es_huella_habilitada(),
                 disabled=True,
                 active_color=COLOR_ACCENT,
             )
+
+            async def _cargar_bio_op():
+                ok_b, msg_b = await verificar_soporte_biometria_async(page)
+                estado_bio_op["soportada"] = ok_b
+                switch_huella_op.disabled = not ok_b
+                lbl_bio_op.value = (
+                    "Sensor de huella listo (PIN siempre disponible como respaldo)."
+                    if ok_b
+                    else msg_b
+                )
+                try:
+                    switch_huella_op.update()
+                    lbl_bio_op.update()
+                except Exception:
+                    pass
 
             def guardar_ajustes_operador(ev):
                 if txt_pin_act.value or txt_pin_nue.value:
@@ -397,7 +442,8 @@ def main(page: ft.Page):
                     if not ok:
                         mostrar_snackbar(page, msg, es_exito=False)
                         return
-                SessionManager.establecer_huella_habilitada(switch_huella_op.value)
+                if estado_bio_op["soportada"]:
+                    SessionManager.establecer_huella_habilitada(bool(switch_huella_op.value))
                 cerrar_dialogo(page, modal_op)
                 mostrar_snackbar(page, "✅ Seguridad de turno actualizada con éxito", es_exito=True)
 
@@ -411,6 +457,7 @@ def main(page: ft.Page):
                         txt_pin_nue,
                         ft.Divider(height=1),
                         switch_huella_op,
+                        lbl_bio_op,
                     ],
                     tight=True,
                     spacing=10,
@@ -425,19 +472,12 @@ def main(page: ft.Page):
                 ],
             )
             abrir_dialogo(page, modal_op)
+            if page and hasattr(page, "run_task"):
+                page.run_task(_cargar_bio_op)
 
-        iconos_header = []
-        if SessionManager.es_bloqueo_habilitado():
-            iconos_header.append(
-                ft.IconButton(
-                    ft.Icons.LOCK_OUTLINE_ROUNDED,
-                    icon_color=COLOR_TEXT_MUTED,
-                    icon_size=20,
-                    tooltip="Bloquear Pantalla Ahora",
-                    on_click=bloquear_pantalla,
-                )
-            )
-        iconos_header.extend([
+        btn_bloquear_header.visible = SessionManager.es_bloqueo_habilitado()
+        iconos_header = [
+            btn_bloquear_header,
             ft.IconButton(
                 ft.Icons.NOTIFICATIONS_OUTLINED,
                 icon_color=COLOR_TEXT_MUTED,
@@ -452,7 +492,7 @@ def main(page: ft.Page):
                 tooltip="Cerrar Sesión",
                 on_click=confirmar_logout_rapido,
             ),
-        ])
+        ]
 
         badge_rol = ft.Container(
             content=ft.Text(rol_tag[:16], size=9, weight=ft.FontWeight.BOLD, color=color_badge),
@@ -466,18 +506,22 @@ def main(page: ft.Page):
         )
 
         emblema_adia = ft.Container(
-            width=36,
-            height=36,
-            border_radius=ft.BorderRadius.all(18),
-            bgcolor=COLOR_BG,
+            width=38,
+            height=38,
+            border_radius=ft.BorderRadius.all(12),
+            gradient=gradiente_holo(),
+            bgcolor=COLOR_SURFACE,
+            border=ft.Border.all(1.2, ft.Colors.with_opacity(0.52, COLOR_ACCENT)),
             shadow=sombra_glow(COLOR_ACCENT, blur=12, opacity=0.22),
             alignment=ft.Alignment(0, 0),
-            clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
+            padding=ft.Padding.all(6),
             content=ft.Image(
-                src="icon.png",
-                width=36,
-                height=36,
-                fit=ft.BoxFit.COVER,
+                src="isotipo.png",
+                width=24,
+                height=18,
+                fit=ft.BoxFit.CONTAIN,
+                filter_quality=ft.FilterQuality.HIGH,
+                anti_alias=True,
             ),
         )
 
@@ -616,14 +660,14 @@ def main(page: ft.Page):
                 inicializar_bd()
             # Precarga no bloqueante de tasas oficiales BCV una vez creada la BD local
             page.run_task(_precargar_tasas_bcv)
-            # Mantener el splash visible brevemente para una apertura suave y sin parpadeos
-            restante = max(0.0, 0.55 - (asyncio.get_running_loop().time() - t0))
+            # Mantener el splash interno lo justo para una transición limpia sin doble espera en Android
+            restante = max(0.0, 0.25 - (asyncio.get_running_loop().time() - t0))
             if restante > 0:
                 await asyncio.sleep(restante)
             try:
                 splash_inicio.opacity = 0.0
                 splash_inicio.update()
-                await asyncio.sleep(0.24)
+                await asyncio.sleep(0.18)
             except Exception:
                 pass
             iniciar_vigilante_sesion()

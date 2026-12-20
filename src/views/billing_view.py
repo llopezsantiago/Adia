@@ -1392,19 +1392,307 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
         tasa_ini = tasa_usd if tasa_usd > 0 else 56.50
         ikey_doc = {"val": api_fact.generar_idempotency_key()}
 
-        dd_cliente = ft.Dropdown(
-            label="Cliente",
-            expand=True,
-            border=borde_campo,
-            bgcolor=COLOR_SURFACE_HIGH,
-            text_size=13,
-            options=[
-                ft.dropdown.Option(str(c["id"]), f"{c['razon_social']} ({c['rif']})")
-                for c in estado_ui["clientes_cache"]
-            ],
+        cliente_sel_id: dict[str, str] = {
+            "val": str(estado_ui["clientes_cache"][0]["id"]) if estado_ui["clientes_cache"] else ""
+        }
+        lbl_cli_ne_nombre = ft.Text(
+            "Seleccionar cliente...",
+            size=12,
+            weight=ft.FontWeight.BOLD,
+            color=COLOR_TEXT_MUTED,
+            max_lines=1,
+            overflow=ft.TextOverflow.ELLIPSIS,
         )
-        if estado_ui["clientes_cache"]:
-            dd_cliente.value = str(estado_ui["clientes_cache"][0]["id"])
+        lbl_cli_ne_rif = ft.Text(
+            "Toca para abrir el directorio",
+            size=10,
+            color=COLOR_TEXT_MUTED,
+            max_lines=1,
+            overflow=ft.TextOverflow.ELLIPSIS,
+        )
+
+        def _cliente_ne_actual() -> dict[str, Any] | None:
+            cid = str(cliente_sel_id["val"] or "").strip()
+            for c in (estado_ui.get("clientes_cache") or []):
+                if str(c.get("id")) == cid:
+                    return c
+            return None
+
+        def _sincronizar_tarjeta_cliente_ne():
+            cli = _cliente_ne_actual()
+            if cli:
+                lbl_cli_ne_nombre.value = str(cli.get("razon_social") or "Cliente")
+                lbl_cli_ne_nombre.color = COLOR_TEXT_PRIMARY
+                lbl_cli_ne_rif.value = f"{cli.get('rif', '')} · {cli.get('tipo_contribuyente', 'ORDINARIO')}"
+            else:
+                lbl_cli_ne_nombre.value = "Seleccionar cliente..."
+                lbl_cli_ne_nombre.color = COLOR_TEXT_MUTED
+                lbl_cli_ne_rif.value = "Toca para abrir el directorio"
+            _safe_update(lbl_cli_ne_nombre)
+            _safe_update(lbl_cli_ne_rif)
+
+        async def _recargar_clientes_ne(forzar: bool = False):
+            await _asegurar_negocio_una_vez(cargar_config_v1=True)
+            _actualizar_preview()
+            if not forzar and estado_ui["clientes_cache"]:
+                if not cliente_sel_id["val"]:
+                    cliente_sel_id["val"] = str(estado_ui["clientes_cache"][0]["id"])
+                _sincronizar_tarjeta_cliente_ne()
+                return
+            res_c = await asyncio.to_thread(api_fact.listar_clientes)
+            if res_c.get("ok"):
+                estado_ui["clientes_cache"] = res_c.get("data") or []
+                if estado_ui["clientes_cache"]:
+                    ids_ok = {str(c["id"]) for c in estado_ui["clientes_cache"]}
+                    if not cliente_sel_id["val"] or cliente_sel_id["val"] not in ids_ok:
+                        cliente_sel_id["val"] = str(estado_ui["clientes_cache"][0]["id"])
+                else:
+                    cliente_sel_id["val"] = ""
+                _sincronizar_tarjeta_cliente_ne()
+
+        def _abrir_selector_cliente_ne(_ev=None):
+            txt_filtro_cli = ft.TextField(
+                hint_text="Buscar por nombre o RIF...",
+                prefix_icon=ft.Icons.SEARCH_ROUNDED,
+                border=borde_campo,
+                bgcolor=COLOR_SURFACE_HIGH,
+                text_size=12,
+                dense=True,
+                content_padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+            )
+            col_opciones = ft.Column(spacing=8, scroll=ft.ScrollMode.AUTO)
+
+            def _render_opciones(_e=None):
+                q = (txt_filtro_cli.value or "").strip().lower()
+                clientes = estado_ui.get("clientes_cache") or []
+                filtrados = [
+                    c for c in clientes
+                    if not q
+                    or q in str(c.get("razon_social") or "").lower()
+                    or q in str(c.get("rif") or "").lower()
+                ]
+                col_opciones.controls.clear()
+                if not filtrados:
+                    col_opciones.controls.append(
+                        ft.Container(
+                            padding=ft.Padding.symmetric(vertical=24),
+                            alignment=ft.Alignment(0, 0),
+                            content=ft.Text(
+                                "No se encontraron clientes con ese criterio.",
+                                size=11,
+                                color=COLOR_TEXT_MUTED,
+                            ),
+                        )
+                    )
+                for c in filtrados:
+                    es_sel = str(c.get("id")) == str(cliente_sel_id["val"])
+                    tipo_c = str(c.get("tipo_contribuyente") or "ORDINARIO").upper()
+
+                    def _elegir(_ev_click, cid=str(c["id"])):
+                        cliente_sel_id["val"] = cid
+                        cerrar_dialogo(page, dlg_picker_ne)
+                        _sincronizar_tarjeta_cliente_ne()
+
+                    col_opciones.controls.append(
+                        ft.Container(
+                            gradient=gradiente_holo() if es_sel else gradiente_glass(),
+                            bgcolor=COLOR_SURFACE,
+                            padding=ft.Padding.symmetric(horizontal=12, vertical=10),
+                            border_radius=ft.BorderRadius.all(14),
+                            border=ft.Border.all(
+                                1.2 if es_sel else 1,
+                                COLOR_ACCENT if es_sel else COLOR_BORDER_SUBTLE,
+                            ),
+                            ink=True,
+                            on_click=_elegir,
+                            content=ft.Row(
+                                spacing=10,
+                                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                controls=[
+                                    ft.Container(
+                                        width=32,
+                                        height=32,
+                                        border_radius=ft.BorderRadius.all(10),
+                                        bgcolor=ft.Colors.with_opacity(0.16 if es_sel else 0.10, COLOR_ACCENT),
+                                        alignment=ft.Alignment(0, 0),
+                                        content=ft.Icon(
+                                            ft.Icons.CHECK_CIRCLE_ROUNDED if es_sel else ft.Icons.BUSINESS_OUTLINED,
+                                            size=17,
+                                            color=COLOR_ACCENT,
+                                        ),
+                                    ),
+                                    ft.Column(
+                                        expand=True,
+                                        spacing=2,
+                                        controls=[
+                                            ft.Row(
+                                                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                                                spacing=6,
+                                                controls=[
+                                                    ft.Text(
+                                                        str(c.get("razon_social") or ""),
+                                                        size=12,
+                                                        weight=ft.FontWeight.BOLD,
+                                                        color=COLOR_TEXT_PRIMARY,
+                                                        expand=True,
+                                                        max_lines=1,
+                                                        overflow=ft.TextOverflow.ELLIPSIS,
+                                                    ),
+                                                    _badge(
+                                                        "SPE" if "ESPECIAL" in tipo_c else "ORD",
+                                                        COLOR_WARN if "ESPECIAL" in tipo_c else COLOR_INCOME,
+                                                    ),
+                                                ],
+                                            ),
+                                            ft.Text(
+                                                f"{c.get('rif', '')} · {c.get('email') or 'Sin correo'}",
+                                                size=10,
+                                                color=COLOR_TEXT_MUTED,
+                                                max_lines=1,
+                                                overflow=ft.TextOverflow.ELLIPSIS,
+                                            ),
+                                        ],
+                                    ),
+                                ],
+                            ),
+                        )
+                    )
+                _safe_update(col_opciones)
+
+            txt_filtro_cli.on_change = _render_opciones
+            _render_opciones()
+
+            dlg_picker_ne = ft.AlertDialog(
+                bgcolor=COLOR_BG,
+                shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(22)),
+                title_padding=ft.Padding.only(left=18, right=18, top=16, bottom=6),
+                content_padding=ft.Padding.only(left=16, right=12, top=6, bottom=8),
+                actions_padding=ft.Padding.only(left=16, right=16, bottom=14, top=4),
+                title=ft.Row(
+                    spacing=10,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    controls=[
+                        ft.Container(
+                            width=34,
+                            height=34,
+                            border_radius=ft.BorderRadius.all(10),
+                            gradient=gradiente_holo(),
+                            border=ft.Border.all(1, ft.Colors.with_opacity(0.45, COLOR_ACCENT)),
+                            alignment=ft.Alignment(0, 0),
+                            content=ft.Icon(ft.Icons.PEOPLE_ALT_ROUNDED, color=COLOR_ACCENT, size=18),
+                        ),
+                        ft.Column(
+                            spacing=1,
+                            controls=[
+                                ft.Text("Seleccionar Cliente", size=14, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
+                                ft.Text("Directorio · Nota de Entrega", size=10, color=COLOR_TEXT_MUTED),
+                            ],
+                        ),
+                    ],
+                ),
+                content=ft.Container(
+                    width=325,
+                    height=_altura_modal(360),
+                    padding=ft.Padding.only(right=4),
+                    content=ft.Column(
+                        spacing=10,
+                        controls=[
+                            txt_filtro_cli,
+                            ft.Container(expand=True, content=col_opciones),
+                        ],
+                    ),
+                ),
+                actions=[
+                    ft.TextButton("Cerrar", on_click=lambda _: cerrar_dialogo(page, dlg_picker_ne)),
+                    ft.FilledButton(
+                        "+ Nuevo",
+                        style=ft.ButtonStyle(
+                            bgcolor=COLOR_ACCENT,
+                            color=COLOR_ON_ACCENT,
+                            shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(12)),
+                        ),
+                        on_click=lambda _: (
+                            cerrar_dialogo(page, dlg_picker_ne),
+                            abrir_modal_cliente(
+                                cliente_edit=None,
+                                on_guardado=lambda: page.run_task(_recargar_clientes_ne, True),
+                            ),
+                        ),
+                    ),
+                ],
+            )
+            abrir_dialogo(page, dlg_picker_ne)
+
+        btn_selector_cliente_ne = ft.Container(
+            bgcolor=COLOR_SURFACE_HIGH,
+            border_radius=ft.BorderRadius.all(12),
+            border=ft.Border.all(1, ft.Colors.with_opacity(0.32, COLOR_ACCENT)),
+            padding=ft.Padding.symmetric(horizontal=10, vertical=9),
+            ink=True,
+            on_click=_abrir_selector_cliente_ne,
+            content=ft.Row(
+                spacing=10,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[
+                    ft.Container(
+                        width=30,
+                        height=30,
+                        border_radius=ft.BorderRadius.all(8),
+                        bgcolor=ft.Colors.with_opacity(0.14, COLOR_ACCENT),
+                        alignment=ft.Alignment(0, 0),
+                        content=ft.Icon(ft.Icons.BUSINESS_OUTLINED, size=16, color=COLOR_ACCENT),
+                    ),
+                    ft.Column(
+                        expand=True,
+                        spacing=1,
+                        controls=[lbl_cli_ne_nombre, lbl_cli_ne_rif],
+                    ),
+                    ft.Icon(ft.Icons.UNFOLD_MORE_ROUNDED, size=18, color=COLOR_TEXT_MUTED),
+                ],
+            ),
+        )
+        _sincronizar_tarjeta_cliente_ne()
+
+        card_cliente_ne = ft.Container(
+            gradient=gradiente_glass(),
+            bgcolor=COLOR_SURFACE,
+            padding=ft.Padding.all(12),
+            border_radius=ft.BorderRadius.all(16),
+            border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+            content=ft.Column(
+                spacing=8,
+                controls=[
+                    ft.Row(
+                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        controls=[
+                            ft.Text("CLIENTE · DESTINATARIO", size=10, weight=ft.FontWeight.W_700, color=COLOR_TEXT_MUTED),
+                            ft.Container(
+                                bgcolor=ft.Colors.with_opacity(0.12, COLOR_ACCENT),
+                                border=ft.Border.all(1, ft.Colors.with_opacity(0.40, COLOR_ACCENT)),
+                                border_radius=ft.BorderRadius.all(8),
+                                padding=ft.Padding.symmetric(horizontal=8, vertical=3),
+                                ink=True,
+                                on_click=lambda _: abrir_modal_cliente(
+                                    cliente_edit=_cliente_ne_actual(),
+                                    on_guardado=lambda: page.run_task(_recargar_clientes_ne, True),
+                                ),
+                                content=ft.Row(
+                                    spacing=4,
+                                    tight=True,
+                                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                    controls=[
+                                        ft.Icon(ft.Icons.EDIT_OUTLINED, size=12, color=COLOR_ACCENT),
+                                        ft.Text("Editar", size=10, weight=ft.FontWeight.BOLD, color=COLOR_ACCENT),
+                                    ],
+                                ),
+                            ),
+                        ],
+                    ),
+                    btn_selector_cliente_ne,
+                ],
+            ),
+        )
 
         lbl_val_base = ft.Text("Bs. 0,00", size=11, weight=ft.FontWeight.W_600, color=COLOR_TEXT_PRIMARY)
         lbl_val_exento = ft.Text("Bs. 0,00", size=11, weight=ft.FontWeight.W_600, color=COLOR_TEXT_PRIMARY)
@@ -1470,7 +1758,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
                 spacing=8,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 controls=[
-                    ft.Icon(ft.Icons.LOCAL_SHIPPING_ROUNDED, color=COLOR_WARN, size=16),
+                    ft.Icon(ft.Icons.WARNING_AMBER_ROUNDED, color=COLOR_WARN, size=18),
                     ft.Text(
                         "Documento operativo sin crédito fiscal. Puedes convertirlo a Factura Digital TFHKA en 'NE → Fac'.",
                         size=10,
@@ -1649,20 +1937,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
         )
 
         async def _cargar_clientes_si_vacio():
-            await _asegurar_negocio_una_vez(cargar_config_v1=True)
-            _actualizar_preview()
-            if estado_ui["clientes_cache"]:
-                return
-            res_c = await asyncio.to_thread(api_fact.listar_clientes)
-            if res_c.get("ok"):
-                estado_ui["clientes_cache"] = res_c.get("data") or []
-                dd_cliente.options = [
-                    ft.dropdown.Option(str(c["id"]), f"{c['razon_social']} ({c['rif']})")
-                    for c in estado_ui["clientes_cache"]
-                ]
-                if estado_ui["clientes_cache"]:
-                    dd_cliente.value = str(estado_ui["clientes_cache"][0]["id"])
-                _safe_update(dd_cliente)
+            await _recargar_clientes_ne(forzar=False)
 
         btn_emitir_doc = ft.FilledButton(
             content=ft.Text("Guardar NE"),
@@ -1678,7 +1953,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
         async def _emitir_click(_ev):
             if sending_lock_ne["active"]:
                 return
-            if not dd_cliente.value:
+            if not cliente_sel_id["val"]:
                 mostrar_snackbar(page, "Selecciona o crea primero un cliente.", es_exito=False)
                 return
             if not items_agregados:
@@ -1700,7 +1975,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
 
                 payload_doc: dict[str, Any] = {
                     "tipo_documento": "NOTA_ENTREGA",
-                    "cliente_id": int(dd_cliente.value),
+                    "cliente_id": int(cliente_sel_id["val"]),
                     "moneda_base": mon_sel,
                     "tasa_cambio": f"{tasa_dec:.4f}",
                     "fuente_tasa": fuente,
@@ -1936,7 +2211,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
                     scroll=ft.ScrollMode.AUTO,
                     controls=[
                         banner_ne_info,
-                        ft.Row([dd_cliente]),
+                        card_cliente_ne,
                         card_moneda_tasa,
                         card_iva_ne,
                         card_items_builder,
@@ -2862,40 +3137,80 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
             controls=[
                 ft.Row(
                     alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    spacing=8,
                     controls=[
                         ft.Column(
+                            expand=True,
                             spacing=1,
                             controls=[
-                                ft.Text("Documentos Emitidos", size=14, weight=ft.FontWeight.BOLD),
-                                ft.Text("TFHKA Digital + Notas de Entrega", size=10, color=COLOR_TEXT_MUTED),
+                                ft.Text(
+                                    "Documentos Emitidos",
+                                    size=14,
+                                    weight=ft.FontWeight.BOLD,
+                                    max_lines=1,
+                                    overflow=ft.TextOverflow.ELLIPSIS,
+                                ),
+                                ft.Text(
+                                    "TFHKA Digital + Notas de Entrega",
+                                    size=10,
+                                    color=COLOR_TEXT_MUTED,
+                                    max_lines=1,
+                                    overflow=ft.TextOverflow.ELLIPSIS,
+                                ),
                             ],
                         ),
                         ft.Row(
-                            spacing=4,
+                            spacing=6,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
                             controls=[
                                 *(
                                     [
-                                        ft.IconButton(
-                                            ft.Icons.SUMMARIZE_ROUNDED,
+                                        ft.Container(
+                                            width=34,
+                                            height=34,
+                                            border_radius=ft.BorderRadius.all(10),
+                                            bgcolor=COLOR_SURFACE_HIGH,
+                                            border=ft.Border.all(1, ft.Colors.with_opacity(0.32, COLOR_ACCENT)),
+                                            alignment=ft.Alignment(0, 0),
+                                            ink=True,
                                             tooltip="Reportes Fiscales SENIAT",
-                                            icon_size=20,
-                                            icon_color=COLOR_ACCENT,
                                             on_click=lambda _: modales_tfhka["abrir_modal_reportes_fiscales"](),
+                                            content=ft.Icon(ft.Icons.SUMMARIZE_ROUNDED, size=18, color=COLOR_ACCENT),
                                         )
                                     ]
                                     if es_admin
                                     else []
                                 ),
-                                ft.IconButton(
-                                    ft.Icons.REFRESH,
-                                    icon_size=20,
-                                    icon_color=COLOR_TEXT_MUTED,
+                                ft.Container(
+                                    width=34,
+                                    height=34,
+                                    border_radius=ft.BorderRadius.all(10),
+                                    bgcolor=COLOR_SURFACE_HIGH,
+                                    border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
+                                    alignment=ft.Alignment(0, 0),
+                                    ink=True,
+                                    tooltip="Actualizar documentos",
                                     on_click=lambda _: page.run_task(cargar_docs, forzar=True),
+                                    content=ft.Icon(ft.Icons.REFRESH_ROUNDED, size=18, color=COLOR_TEXT_MUTED),
                                 ),
                                 ft.FilledButton(
-                                    "Nuevo",
-                                    icon=ft.Icons.ADD,
-                                    style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color=COLOR_ON_ACCENT),
+                                    content=ft.Row(
+                                        spacing=4,
+                                        tight=True,
+                                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                        controls=[
+                                            ft.Icon(ft.Icons.ADD_ROUNDED, size=16, color=COLOR_ON_ACCENT),
+                                            ft.Text("Nuevo", size=12, weight=ft.FontWeight.BOLD, color=COLOR_ON_ACCENT, no_wrap=True),
+                                        ],
+                                    ),
+                                    height=34,
+                                    style=ft.ButtonStyle(
+                                        bgcolor=COLOR_ACCENT,
+                                        color=COLOR_ON_ACCENT,
+                                        padding=ft.Padding.symmetric(horizontal=12, vertical=0),
+                                        shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(11)),
+                                    ),
                                     on_click=lambda _: abrir_modal_elegir_nuevo_doc(
                                         on_emitido=_recargar_docs_forzado
                                     ),
@@ -3258,7 +3573,6 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
             )
             box_usd_mixto = ft.Container(
                 visible=(pago_inicial_modo == "MIXTO"),
-                padding=ft.Padding.only(top=4),
                 content=txt_usd_mixto,
             )
 
@@ -3301,19 +3615,11 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
                 border_radius=ft.BorderRadius.all(16),
                 border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
                 content=ft.Column(
-                    spacing=10,
+                    spacing=12,
                     controls=[
-                        ft.Column(
-                            spacing=6,
-                            controls=[
-                                ft.Text("TASA DE REFERENCIA BCV", size=10, weight=ft.FontWeight.W_700, color=COLOR_TEXT_MUTED),
-                                seg_ref_conv,
-                            ],
-                        ),
-                        ft.Container(
-                            padding=ft.Padding.only(top=2),
-                            content=txt_tasa_conv,
-                        ),
+                        ft.Text("TASA DE REFERENCIA BCV", size=10, weight=ft.FontWeight.W_700, color=COLOR_TEXT_MUTED),
+                        seg_ref_conv,
+                        txt_tasa_conv,
                     ],
                 ),
             )
@@ -3333,7 +3639,7 @@ def crear_vista_facturacion(page: ft.Page, ir_a_pestana=None, file_picker: ft.Fi
                 border_radius=ft.BorderRadius.all(16),
                 border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
                 content=ft.Column(
-                    spacing=8,
+                    spacing=12,
                     controls=[
                         ft.Text("FORMA DE PAGO (IGTF 3% SPE)", size=10, weight=ft.FontWeight.W_700, color=COLOR_TEXT_MUTED),
                         seg_pago_conv,

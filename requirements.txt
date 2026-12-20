@@ -8,6 +8,7 @@
 
 # --- Framework UI (el código usa APIs de Flet 1.x: ft.run, OutlineInputBorder, FilePicker async) ---
 flet>=1.0.0,<2.0.0
+flet-local-auth>=1.1.0,<2.0.0
 
 # --- Herramientas de ejecución local y compilación .apk (solo host, excluidas del APK) ---
 flet-cli>=1.0.0,<2.0.0; platform_system != "Android" and platform_system != "iOS" and platform_system != "Emscripten" and sys_platform != "android" and sys_platform != "ios"

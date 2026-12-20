@@ -58,6 +58,7 @@ def crear_vista_negocio(
     on_logout=None,
     on_cambio_balance=None,
     subpestana_inicial: int = 0,
+    on_cambio_seguridad=None,
 ):
     """Vista principal de Administración y Negocio estructurada como Hub Modular."""
 
@@ -462,9 +463,18 @@ def crear_vista_negocio(
         value=SessionManager.es_bloqueo_habilitado(),
         active_color=COLOR_ACCENT,
     )
+    ico_tile_lock = ft.Icon(
+        ft.Icons.LOCK_ROUNDED,
+        color=COLOR_ACCENT if SessionManager.es_bloqueo_habilitado() else COLOR_TEXT_MUTED,
+        size=22,
+    )
 
-    def modal_configurar_app_lock(e=None):
-        esta_activo = SessionManager.es_bloqueo_habilitado()
+    def modal_configurar_app_lock(e=None, estado_deseado: bool | None = None):
+        esta_activo = (
+            bool(estado_deseado)
+            if estado_deseado is not None
+            else SessionManager.es_bloqueo_habilitado()
+        )
         tiene_pin_guardado = bool(SessionManager.obtener_pin_admin_hash())
         borde_campo = ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10))
         padding_campo = ft.Padding.symmetric(horizontal=12, vertical=10)
@@ -538,6 +548,30 @@ def crear_vista_negocio(
             ),
         )
 
+        def _sincronizar_ui_biometria_modal():
+            act = bool(switch_lock_activo.value)
+            ok_bio = estado_bio_cfg["soportada"]
+            if ok_bio:
+                sw_huella_lock.disabled = not act
+                if not act:
+                    sw_huella_lock.value = False
+                ico_huella_cfg.color = COLOR_ACCENT if act else COLOR_TEXT_MUTED
+                lbl_huella_sub.value = (
+                    "Desbloqueo rápido con sensor biométrico (PIN como respaldo)"
+                    if act
+                    else "Activa primero el bloqueo de aplicación para usar tu huella"
+                )
+                card_biometria.border = ft.Border.all(
+                    1,
+                    ft.Colors.with_opacity(0.32, COLOR_ACCENT) if act else COLOR_BORDER_SUBTLE,
+                )
+            else:
+                sw_huella_lock.disabled = True
+            try:
+                card_biometria.update()
+            except Exception:
+                pass
+
         def _on_toggle_lock(_ev):
             act = bool(switch_lock_activo.value)
             lbl_estado_lock.value = (
@@ -552,6 +586,7 @@ def crear_vista_negocio(
                 card_estado_lock.update()
             except Exception:
                 pass
+            _sincronizar_ui_biometria_modal()
 
         switch_lock_activo.on_change = _on_toggle_lock
 
@@ -604,6 +639,23 @@ def crear_vista_negocio(
             ),
         )
 
+        from src.services.biometrics_service import verificar_soporte_biometria_async
+
+        ico_huella_cfg = ft.Icon(ft.Icons.FINGERPRINT_ROUNDED, size=18, color=COLOR_TEXT_MUTED)
+        lbl_huella_sub = ft.Text(
+            "Verificando sensor biométrico...",
+            size=10,
+            color=COLOR_TEXT_MUTED,
+            max_lines=2,
+        )
+        sw_huella_lock = ft.Switch(
+            value=SessionManager.es_huella_habilitada(),
+            active_color=COLOR_ACCENT,
+            disabled=True,
+            scale=0.82,
+        )
+        estado_bio_cfg = {"soportada": False}
+
         card_biometria = ft.Container(
             bgcolor=COLOR_SURFACE,
             padding=ft.Padding.symmetric(horizontal=12, vertical=10),
@@ -612,32 +664,62 @@ def crear_vista_negocio(
             content=ft.Row(
                 alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                spacing=8,
                 controls=[
                     ft.Row(
-                        spacing=8,
+                        expand=True,
+                        spacing=10,
                         vertical_alignment=ft.CrossAxisAlignment.CENTER,
                         controls=[
-                            ft.Icon(ft.Icons.FINGERPRINT_ROUNDED, size=18, color=COLOR_TEXT_MUTED),
-                            ft.Text("Huella dactilar", size=12, color=COLOR_TEXT_MUTED),
+                            ico_huella_cfg,
+                            ft.Column(
+                                expand=True,
+                                spacing=1,
+                                controls=[
+                                    ft.Text(
+                                        "Desbloqueo con huella",
+                                        size=12,
+                                        weight=ft.FontWeight.W_600,
+                                        color=COLOR_TEXT_PRIMARY,
+                                    ),
+                                    lbl_huella_sub,
+                                ],
+                            ),
                         ],
                     ),
-                    ft.Container(
-                        bgcolor=COLOR_SURFACE_HIGH,
-                        border_radius=ft.BorderRadius.all(8),
-                        padding=ft.Padding.symmetric(horizontal=8, vertical=3),
-                        content=ft.Text("PRÓXIMAMENTE", size=9, weight=ft.FontWeight.W_600, color=COLOR_TEXT_MUTED),
-                    ),
+                    sw_huella_lock,
                 ],
             ),
         )
 
-        def cancelar_config_lock(ev):
-            cerrar_dialogo(page, modal_lock)
-            switch_tile_lock.value = SessionManager.es_bloqueo_habilitado()
+        async def _cargar_estado_biometria():
+            ok_bio, msg_bio = await verificar_soporte_biometria_async(page)
+            estado_bio_cfg["soportada"] = ok_bio
+            if ok_bio:
+                _sincronizar_ui_biometria_modal()
+            else:
+                ico_huella_cfg.color = COLOR_TEXT_MUTED
+                lbl_huella_sub.value = msg_bio
+                lbl_huella_sub.color = COLOR_TEXT_MUTED
+                sw_huella_lock.disabled = True
+                try:
+                    card_biometria.update()
+                except Exception:
+                    pass
+
+        def _sincronizar_tile_lock():
+            hab_actual = SessionManager.es_bloqueo_habilitado()
+            switch_tile_lock.value = hab_actual
+            ico_tile_lock.color = COLOR_ACCENT if hab_actual else COLOR_TEXT_MUTED
             try:
                 switch_tile_lock.update()
+                ico_tile_lock.update()
             except Exception:
                 pass
+
+        def cancelar_config_lock(ev):
+            cerrar_dialogo(page, modal_lock)
+            _sincronizar_tile_lock()
 
         def guardar_config_lock(ev):
             activo = bool(switch_lock_activo.value)
@@ -653,18 +735,23 @@ def crear_vista_negocio(
                     return
 
             SessionManager.establecer_bloqueo_habilitado(activo, p1 if p1 else None)
-            SessionManager.establecer_huella_habilitada(False)
+            if estado_bio_cfg["soportada"]:
+                SessionManager.establecer_huella_habilitada(bool(sw_huella_lock.value) and activo)
+            elif not activo:
+                SessionManager.establecer_huella_habilitada(False)
             cerrar_dialogo(page, modal_lock)
-            switch_tile_lock.value = SessionManager.es_bloqueo_habilitado()
-            try:
-                switch_tile_lock.update()
-            except Exception:
-                pass
+            _sincronizar_tile_lock()
+            if callable(on_cambio_seguridad):
+                try:
+                    on_cambio_seguridad()
+                except Exception:
+                    pass
             mostrar_snackbar(page, "✅ Seguridad de App Lock actualizada correctamente", es_exito=True)
 
         modal_lock = ft.AlertDialog(
             bgcolor=COLOR_BG,
             shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(22)),
+            on_dismiss=lambda _: _sincronizar_tile_lock(),
             title_padding=ft.Padding.only(left=18, right=18, top=16, bottom=6),
             content_padding=ft.Padding.only(left=16, right=12, top=4, bottom=8),
             actions_padding=ft.Padding.only(left=16, right=16, bottom=14, top=4),
@@ -685,14 +772,14 @@ def crear_vista_negocio(
                         spacing=1,
                         controls=[
                             ft.Text("Bloqueo de Aplicación", size=15, weight=ft.FontWeight.BOLD, color=COLOR_TEXT_PRIMARY),
-                            ft.Text("Protección con PIN al abrir la app", size=10, color=COLOR_TEXT_MUTED),
+                            ft.Text("Protección con PIN y Huella al abrir la app", size=10, color=COLOR_TEXT_MUTED),
                         ],
                     ),
                 ],
             ),
             content=ft.Container(
                 width=340,
-                height=_altura_modal(385),
+                height=_altura_modal(395),
                 padding=ft.Padding.only(top=6, right=6),
                 content=ft.Column(
                     scroll=ft.ScrollMode.ADAPTIVE,
@@ -720,8 +807,12 @@ def crear_vista_negocio(
             ],
         )
         abrir_dialogo(page, modal_lock)
+        if page and hasattr(page, "run_task"):
+            page.run_task(_cargar_estado_biometria)
 
-    switch_tile_lock.on_change = lambda _: modal_configurar_app_lock()
+    switch_tile_lock.on_change = lambda ev: modal_configurar_app_lock(
+        ev, estado_deseado=bool(switch_tile_lock.value)
+    )
 
     # Diagnóstico de enlace OCR Supabase
     url_inicial = obtener_url_en_cache()
@@ -1100,6 +1191,7 @@ def crear_vista_negocio(
                         pass
 
             def _abrir_asignar_rango(_e=None):
+                borde = ft.OutlineInputBorder(border_radius=ft.BorderRadius.all(10))
                 dd_tipo_r = ft.Dropdown(
                     label="Tipo de documento",
                     value="01",
@@ -1222,6 +1314,7 @@ def crear_vista_negocio(
                                     icon=ft.Icons.ADD_CHART_ROUNDED,
                                     expand=True,
                                     style=ft.ButtonStyle(
+                                        padding=ft.Padding.symmetric(horizontal=8),
                                         side=ft.BorderSide(1, ft.Colors.with_opacity(0.45, COLOR_ACCENT)),
                                         color=COLOR_ACCENT,
                                         shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(10)),
@@ -1233,6 +1326,7 @@ def crear_vista_negocio(
                                     icon=ft.Icons.SYNC_ROUNDED,
                                     expand=True,
                                     style=ft.ButtonStyle(
+                                        padding=ft.Padding.symmetric(horizontal=8),
                                         side=ft.BorderSide(1, ft.Colors.with_opacity(0.45, COLOR_INCOME)),
                                         color=COLOR_INCOME,
                                         shape=ft.RoundedRectangleBorder(radius=ft.BorderRadius.all(10)),
@@ -1828,7 +1922,7 @@ def crear_vista_negocio(
                             ft.Divider(color=COLOR_BORDER_SUBTLE, height=1),
                             ft.ListTile(
                                 content_padding=0,
-                                leading=ft.Icon(ft.Icons.LOCK_ROUNDED, color=COLOR_ACCENT if SessionManager.es_bloqueo_habilitado() else COLOR_TEXT_MUTED, size=22),
+                                leading=ico_tile_lock,
                                 title=ft.Text("Bloqueo de Aplicación (App Lock)", size=13, weight=ft.FontWeight.W_600),
                                 subtitle=ft.Text("Exigir PIN o Huella al reabrir la app", size=11, color=COLOR_TEXT_MUTED),
                                 trailing=switch_tile_lock,

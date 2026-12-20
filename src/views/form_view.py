@@ -1446,6 +1446,7 @@ def crear_formulario_registro(
         ],
         initial_value="pago_movil",
         on_change=lambda _v=None: al_cambiar_tipo_cobro(None),
+        margin=ft.Margin.only(left=12, right=12, top=10, bottom=4),
     )
 
     # --- CONFIRMAR Y GUARDAR COBRO MULTIDIVISA ---
@@ -1870,16 +1871,13 @@ def crear_formulario_registro(
         ),
     )
 
-    # --- RETORNO DE LA VISTA COMPLETA (Obsidian Cyber-Cyan Simplificado) ---
-    form_container = ft.ListView(
+    # --- RETORNO DE LA VISTA COMPLETA (misma arquitectura fija de dock superior que Facturas y Negocio) ---
+    lista_cobro = ft.ListView(
         expand=True,
         spacing=12,
-        padding=ft.Padding.symmetric(horizontal=16, vertical=12),
+        padding=ft.Padding.symmetric(horizontal=14, vertical=10),
         controls=[
-            # 1. Selector unificado de Tipo de Cobro Multimoneda
-            seg_tipo_cobro,
-
-            # 2. Barra compacta de Tasa Oficial BCV
+            # 1. Barra compacta de Tasa Oficial BCV
             ft.Container(
                 gradient=gradiente_glass(),
                 bgcolor=COLOR_SURFACE,
@@ -1907,13 +1905,13 @@ def crear_formulario_registro(
                 ),
             ),
 
-            # 3. Escáner OCR compacto (solo en Pago Móvil)
+            # 2. Escáner OCR compacto (solo en Pago Móvil)
             card_ocr,
 
-            # 4. Selección OBLIGATORIA de Factura o Nota de Entrega (en Ingresos)
+            # 3. Selección OBLIGATORIA de Factura o Nota de Entrega (en Ingresos)
             bloque_documento_fiscal,
 
-            # 5. Datos esenciales del cobro
+            # 4. Datos esenciales del cobro
             ft.Container(
                 gradient=gradiente_glass(),
                 bgcolor=COLOR_SURFACE,
@@ -1921,7 +1919,7 @@ def crear_formulario_registro(
                 border_radius=ft.BorderRadius.all(16),
                 border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
                 content=ft.Column(
-                    spacing=14,
+                    spacing=12,
                     controls=[
                         ft.Text(
                             "Datos del Cobro",
@@ -1937,13 +1935,22 @@ def crear_formulario_registro(
                 ),
             ),
 
-            # 6. Opciones avanzadas plegables
+            # 5. Opciones avanzadas plegables
             panel_opciones_avanzadas,
 
-            # 7. Botón de Confirmación luminoso
+            # 6. Botón de Confirmación luminoso
             ft.Container(height=2),
             btn_guardar,
             ft.Container(height=28),
+        ],
+    )
+
+    form_container = ft.Column(
+        expand=True,
+        spacing=0,
+        controls=[
+            seg_tipo_cobro,
+            lista_cobro,
         ],
     )
 
@@ -2060,7 +2067,7 @@ def crear_formulario_registro(
 
             dropdown_documento_fiscal.options = opciones
             if opciones:
-                _sincronizar_doc_para_modo_actual(preservar_si_existe=False)
+                _sincronizar_doc_para_modo_actual(preservar_si_existe=True)
             else:
                 dropdown_documento_fiscal.value = None
                 _refrescar_boton_selector_doc(actualizar_ui=True)
@@ -2117,7 +2124,7 @@ def crear_formulario_registro(
             from src.services.treasury_service import sincronizar_tesoreria_desde_nube
             ok_s = await asyncio.to_thread(sincronizar_tesoreria_desde_nube, 10)
             if ok_s:
-                _refrescar_dropdown_billeteras()
+                actualizar_dropdown_billeteras(estado_modo_cobro["modo"])
         except Exception:
             pass
 

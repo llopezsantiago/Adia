@@ -49,6 +49,21 @@ dark_color = "#05070D"
 icon_background = "#05070D"
 icon_dark_background = "#05070D"
 
+[tool.flet.boot_screen]
+name = "flet"
+
+[tool.flet.boot_screen.flet]
+theme_mode = "dark"
+bgcolor_light = "#05070D"
+bgcolor_dark = "#05070D"
+spinner_color_light = "#00F0FF"
+spinner_color_dark = "#00F0FF"
+spinner_size = 34
+text_color_light = "#8B9BB4"
+text_color_dark = "#8B9BB4"
+prepare_message = "Preparando Adia..."
+startup_message = "Iniciando Adia..."
+
 [tool.flet.android]
 adaptive_icon_background = "#05070D"
 split_per_abi = false
@@ -62,6 +77,7 @@ usesCleartextTraffic = false
 "android.permission.INTERNET" = true
 "android.permission.ACCESS_NETWORK_STATE" = true
 "android.permission.ACCESS_WIFI_STATE" = true
+"android.permission.USE_BIOMETRIC" = true
 "android.permission.READ_MEDIA_IMAGES" = true
 "android.permission.READ_EXTERNAL_STORAGE" = { maxSdkVersion = "32" }
 "android.permission.WRITE_EXTERNAL_STORAGE" = { maxSdkVersion = "32" }

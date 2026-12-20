@@ -1977,7 +1977,6 @@ def sincronizar_transacciones_remotas_a_local(negocio_id: int, codigo_negocio: s
     conn = obtener_conexion_bd(row_factory=True)
     cursor = conn.cursor()
     insertadas = 0
-    ajustes_billetera: list[tuple[str, float, str, str]] = []
 
     cond_neg_sync, params_neg_sync = _condicion_negocio_sql(negocio_id)
 
@@ -2038,37 +2037,20 @@ def sincronizar_transacciones_remotas_a_local(negocio_id: int, codigo_negocio: s
         )
         insertadas += 1
 
-        m_bs_val = float(t.get("monto_bs", 0.0) or 0.0)
-        m_usd_val = float(t.get("monto_usd", 0.0) or 0.0)
-        if w_id in ("cash_usd", "digital_usd") or moneda_t in ("USD", "EUR"):
-          if moneda_t == "EUR" and m_bs_val > 0:
-            from src.utils.bcv_module import obtener_tasas_bcv_cache
-            t_usd_bcv, _ = obtener_tasas_bcv_cache()
-            m_op = round(m_bs_val / t_usd_bcv, 2) if t_usd_bcv > 0 else m_usd_val
-          else:
-            m_op = m_usd_val
-        else:
-          m_op = m_bs_val
-        if m_op > 0:
-          ajustes_billetera.append((w_id, m_op, tipo_flujo, ref))
-
-    # 1. Confirmar y liberar el bloqueo de escritura SQLite ANTES de invocar treasury_service
+    # 1. Confirmar y liberar el bloqueo de escritura SQLite ANTES de sincronizar tesorería
     if insertadas > 0:
       conn.commit()
     conn.close()
     conn = None
 
-    # 2. Actualizar saldos de billeteras sin contención de bloqueo SQLite
-    if ajustes_billetera:
-      from src.services.treasury_service import deposit_funds, withdraw_funds
-      for w_id, m_op, tipo_flujo, ref in ajustes_billetera:
-        try:
-          if tipo_flujo == "Ingreso":
-            deposit_funds(w_id, m_op, notes=f"Sync remoto ref {ref}", negocio_id=negocio_id)
-          else:
-            withdraw_funds(w_id, m_op, notes=f"Sync remoto egreso ref {ref}", negocio_id=negocio_id)
-        except Exception as e_w:
-          print(f"⚠️ Aviso al ajustar billetera '{w_id}' en sync remoto (ref {ref}): {e_w}")
+    # 2. Nunca re-depositar movimientos históricos en la nube (evita duplicar saldos al abrir un dispositivo nuevo);
+    #    en su lugar, sincronizar los saldos autoritativos de tesorería desde Supabase.
+    if insertadas > 0:
+      try:
+        from src.services.treasury_service import sincronizar_tesoreria_desde_nube
+        sincronizar_tesoreria_desde_nube(negocio_id=negocio_id)
+      except Exception as e_w:
+        print(f"⚠️ Aviso al sincronizar tesorería desde la nube: {e_w}")
 
     return insertadas
   except Exception as e:

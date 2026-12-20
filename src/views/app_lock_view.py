@@ -9,7 +9,10 @@ import asyncio
 import flet as ft
 from src.core.session import SessionManager
 from src.services.auth_service import validar_pin_desbloqueo, cerrar_sesion_activa
-from src.services.biometrics_service import autenticar_biometria, es_biometria_soportada
+from src.services.biometrics_service import (
+    autenticar_biometria_async,
+    verificar_soporte_biometria_async,
+)
 from src.utils.feedback import mostrar_snackbar, abrir_dialogo, cerrar_dialogo
 from src.theme.colors import (
     COLOR_BG,
@@ -66,6 +69,13 @@ def crear_vista_app_lock(page: ft.Page, on_unlock=None, on_logout=None):
         spacing=18,
     )
 
+    def _actualizar_ui_bloqueo():
+        try:
+            fila_puntos.update()
+            lbl_mensaje.update()
+        except Exception:
+            pass
+
     def refrescar_puntos():
         cant = len(digitos)
         for i in range(4):
@@ -75,11 +85,13 @@ def crear_vista_app_lock(page: ft.Page, on_unlock=None, on_logout=None):
             else:
                 puntos_controles[i].bgcolor = ft.Colors.TRANSPARENT
                 puntos_controles[i].border = ft.Border.all(2, COLOR_BORDER_SUBTLE)
-        try:
-            fila_puntos.update()
-            lbl_mensaje.update()
-        except Exception:
-            pass
+        _actualizar_ui_bloqueo()
+
+    def pintar_puntos_estado(color_estado):
+        for p in puntos_controles:
+            p.bgcolor = color_estado
+            p.border = ft.Border.all(2, color_estado)
+        _actualizar_ui_bloqueo()
 
     async def verificar_pin_completo():
         nonlocal intentos_fallidos, bloqueado_temporal
@@ -87,28 +99,22 @@ def crear_vista_app_lock(page: ft.Page, on_unlock=None, on_logout=None):
         ok, msg = validar_pin_desbloqueo(pin_ingresado)
 
         if ok:
-            # Feedback visual de éxito
-            for p in puntos_controles:
-                p.bgcolor = COLOR_INCOME
-                p.border = ft.Border.all(2, COLOR_INCOME)
+            # Feedback visual de éxito (4 puntos verdes)
             lbl_mensaje.value = "✓ Desbloqueando..."
             lbl_mensaje.color = COLOR_INCOME
-            refrescar_puntos()
-            await asyncio.sleep(0.2)
+            pintar_puntos_estado(COLOR_INCOME)
+            await asyncio.sleep(0.22)
             if on_unlock:
                 on_unlock()
         else:
             intentos_fallidos += 1
             digitos.clear()
-            for p in puntos_controles:
-                p.bgcolor = COLOR_EXPENSE
-                p.border = ft.Border.all(2, COLOR_EXPENSE)
             lbl_mensaje.color = COLOR_EXPENSE
 
             # Si el operador fue suspendido o la sesión ya no es válida, expulsar de inmediato a la pantalla de login
             if not SessionManager.esta_autenticado() or "suspendid" in msg.lower() or "inactiv" in msg.lower():
                 lbl_mensaje.value = msg
-                refrescar_puntos()
+                pintar_puntos_estado(COLOR_EXPENSE)
                 await asyncio.sleep(1.2)
                 if on_logout:
                     on_logout()
@@ -117,16 +123,18 @@ def crear_vista_app_lock(page: ft.Page, on_unlock=None, on_logout=None):
             if intentos_fallidos >= 5:
                 bloqueado_temporal = True
                 lbl_mensaje.value = "⚠️ Demasiados intentos. Espera 10 segundos..."
-                refrescar_puntos()
+                pintar_puntos_estado(COLOR_EXPENSE)
                 await asyncio.sleep(10)
                 bloqueado_temporal = False
                 intentos_fallidos = 0
                 lbl_mensaje.value = "Ingresa tu PIN de 4 dígitos para acceder"
                 lbl_mensaje.color = COLOR_TEXT_MUTED
+                refrescar_puntos()
             else:
                 lbl_mensaje.value = f"{msg} (Intento {intentos_fallidos} de 5)"
-
-            refrescar_puntos()
+                pintar_puntos_estado(COLOR_EXPENSE)
+                await asyncio.sleep(0.35)
+                refrescar_puntos()
 
     def pulsar_digito(d: str):
         if bloqueado_temporal:
@@ -147,21 +155,37 @@ def crear_vista_app_lock(page: ft.Page, on_unlock=None, on_logout=None):
             digitos.pop()
             refrescar_puntos()
 
+    huella_en_curso = {"activo": False}
+
     async def intentar_huella(e=None):
-        if bloqueado_temporal:
+        if bloqueado_temporal or huella_en_curso["activo"]:
             return
-        ok, msg = autenticar_biometria()
-        if ok:
-            mostrar_snackbar(page, msg, es_exito=True)
-            if on_unlock:
-                on_unlock()
-        else:
-            lbl_mensaje.value = msg
-            lbl_mensaje.color = COLOR_EXPENSE
-            try:
-                lbl_mensaje.update()
-            except Exception:
-                pass
+        huella_en_curso["activo"] = True
+        try:
+            ok, msg = await autenticar_biometria_async(page)
+            if ok:
+                SessionManager.desbloquear()
+                lbl_mensaje.value = msg
+                lbl_mensaje.color = COLOR_INCOME
+                pintar_puntos_estado(COLOR_INCOME)
+                await asyncio.sleep(0.20)
+                if on_unlock:
+                    on_unlock()
+            else:
+                if not SessionManager.esta_autenticado() or "suspendid" in msg.lower():
+                    lbl_mensaje.value = msg
+                    lbl_mensaje.color = COLOR_EXPENSE
+                    pintar_puntos_estado(COLOR_EXPENSE)
+                    await asyncio.sleep(1.0)
+                    if on_logout:
+                        on_logout()
+                    return
+                es_cancelado = "pin" in msg.lower() and "bloqueado" not in msg.lower()
+                lbl_mensaje.value = msg
+                lbl_mensaje.color = COLOR_TEXT_MUTED if es_cancelado else COLOR_EXPENSE
+                _actualizar_ui_bloqueo()
+        finally:
+            huella_en_curso["activo"] = False
 
     # Botón circular táctil para el teclado numérico
     def crear_boton_teclado(valor: str):
@@ -177,22 +201,26 @@ def crear_vista_app_lock(page: ft.Page, on_unlock=None, on_logout=None):
             border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
         )
 
-    # Teclado en matriz 3x4 (solo muestra huella si el plugin biométrico nativo está disponible)
-    btn_huella = (
-        ft.Container(
-            content=ft.Icon(ft.Icons.FINGERPRINT_ROUNDED, size=32, color=COLOR_ACCENT),
-            width=72,
-            height=72,
-            border_radius=36,
-            bgcolor=COLOR_SURFACE,
-            alignment=ft.Alignment(0, 0),
-            ink=True,
-            on_click=intentar_huella,
-            border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
-            tooltip="Desbloquear con Huella Dactilar",
-        )
-        if es_biometria_soportada()
-        else ft.Container(width=72, height=72)
+    # Botón de huella (se activa dinámicamente tras consultar hardware nativo en Android/iOS)
+    btn_huella_activo = ft.Container(
+        content=ft.Icon(ft.Icons.FINGERPRINT_ROUNDED, size=32, color=COLOR_ACCENT),
+        width=72,
+        height=72,
+        border_radius=36,
+        bgcolor=ft.Colors.with_opacity(0.10, COLOR_ACCENT),
+        alignment=ft.Alignment(0, 0),
+        ink=True,
+        on_click=intentar_huella,
+        border=ft.Border.all(1.2, ft.Colors.with_opacity(0.50, COLOR_ACCENT)),
+        shadow=sombra_glow(COLOR_ACCENT, blur=12, opacity=0.18),
+        tooltip="Desbloquear con Huella Dactilar",
+        visible=False,
+    )
+    btn_huella_slot = ft.Container(
+        width=72,
+        height=72,
+        alignment=ft.Alignment(0, 0),
+        content=btn_huella_activo,
     )
 
     btn_borrar = ft.Container(
@@ -215,9 +243,30 @@ def crear_vista_app_lock(page: ft.Page, on_unlock=None, on_logout=None):
             ft.Row([crear_boton_teclado("1"), crear_boton_teclado("2"), crear_boton_teclado("3")], alignment=ft.MainAxisAlignment.CENTER, spacing=16),
             ft.Row([crear_boton_teclado("4"), crear_boton_teclado("5"), crear_boton_teclado("6")], alignment=ft.MainAxisAlignment.CENTER, spacing=16),
             ft.Row([crear_boton_teclado("7"), crear_boton_teclado("8"), crear_boton_teclado("9")], alignment=ft.MainAxisAlignment.CENTER, spacing=16),
-            ft.Row([btn_huella, crear_boton_teclado("0"), btn_borrar], alignment=ft.MainAxisAlignment.CENTER, spacing=16),
+            ft.Row([btn_huella_slot, crear_boton_teclado("0"), btn_borrar], alignment=ft.MainAxisAlignment.CENTER, spacing=16),
         ],
     )
+
+    async def _inicializar_biometria():
+        await asyncio.sleep(0.10)
+        if not SessionManager.es_huella_habilitada():
+            return
+        ok_soporte, _ = await verificar_soporte_biometria_async(page)
+        if not ok_soporte:
+            return
+        btn_huella_activo.visible = True
+        lbl_mensaje.value = "Usa tu huella o ingresa tu PIN de 4 dígitos"
+        lbl_mensaje.color = COLOR_TEXT_MUTED
+        try:
+            btn_huella_activo.update()
+            lbl_mensaje.update()
+        except Exception:
+            pass
+        await asyncio.sleep(0.22)
+        await intentar_huella()
+
+    if page and hasattr(page, "run_task"):
+        page.run_task(_inicializar_biometria)
 
     # Modal Fail-Safe: Olvido de PIN / Cerrar sesión
     def confirmar_escape_logout(e):

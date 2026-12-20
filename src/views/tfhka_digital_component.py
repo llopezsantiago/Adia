@@ -2343,22 +2343,29 @@ def crear_modales_tfhka(
         )
 
         def _fijar_plazo_dias(dias: int):
-            txt_fecha_venc.value = (datetime.now() + timedelta(days=dias)).strftime("%d/%m/%Y")
+            txt_fecha_venc.value = (datetime.now() + timedelta(days=int(dias))).strftime("%d/%m/%Y")
             _safe_update(txt_fecha_venc)
+            try:
+                _refrescar_validacion_y_preview()
+            except Exception:
+                pass
+
+        seg_plazo_credito = CyberSegmentedTabs(
+            items=[
+                (7, "7 días", None),
+                (15, "15 días", None),
+                (30, "30 días", None),
+            ],
+            initial_value=15,
+            on_change=lambda d: _fijar_plazo_dias(int(d)),
+        )
 
         wrap_credito = ft.Container(
             visible=False,
             content=ft.Column(
-                spacing=6,
+                spacing=12,
                 controls=[
-                    ft.Row(
-                        spacing=6,
-                        controls=[
-                            ft.OutlinedButton("7 días", expand=True, height=30, on_click=lambda _: _fijar_plazo_dias(7)),
-                            ft.OutlinedButton("15 días", expand=True, height=30, on_click=lambda _: _fijar_plazo_dias(15)),
-                            ft.OutlinedButton("30 días", expand=True, height=30, on_click=lambda _: _fijar_plazo_dias(30)),
-                        ],
-                    ),
+                    seg_plazo_credito,
                     txt_fecha_venc,
                 ],
             ),
@@ -2425,7 +2432,6 @@ def crear_modales_tfhka(
             on_valor_cambiado=lambda _v: _refrescar_validacion_y_preview(),
         )
         wrap_monto_usd_mix = ft.Container(
-            padding=ft.Padding.only(top=2),
             visible=False,
             content=txt_monto_usd_mix,
         )
@@ -2689,6 +2695,7 @@ def crear_modales_tfhka(
             _render_items()
 
         seg_condicion_pago.on_change = _refrescar_validacion_y_preview
+        txt_fecha_venc.on_change = _refrescar_validacion_y_preview
         seg_modo_pago.on_change = _refrescar_validacion_y_preview
         seg_moneda_doc.on_change = _al_cambiar_moneda
         dd_metodo_bs.on_select = _refrescar_validacion_y_preview
@@ -2850,7 +2857,7 @@ def crear_modales_tfhka(
                 res = await asyncio.to_thread(fiscal_service.emitir_documento_tfhka, payload)
                 if res.get("ok"):
                     doc_out = res["data"]
-                    _modo_emit = seg_pago.value or "VES"
+                    _modo_emit = seg_modo_pago.value or "VES"
                     _cod_bs_e = dd_metodo_bs.value or "02"
                     _cod_div_e = dd_metodo_div.value or "09"
                     if _modo_emit == "VES":
@@ -3032,12 +3039,12 @@ def crear_modales_tfhka(
                             border_radius=ft.BorderRadius.all(14),
                             border=ft.Border.all(1, COLOR_BORDER_SUBTLE),
                             content=ft.Column(
-                                spacing=14,
+                                spacing=12,
                                 controls=[
                                     ft.Text("CONDICIÓN, MÉTODO DE PAGO Y TASA BCV", size=10, weight=ft.FontWeight.W_700, color=COLOR_TEXT_MUTED),
                                     seg_condicion_pago,
                                     wrap_credito,
-                                    ft.Container(padding=ft.Padding.only(top=2), content=txt_tasa),
+                                    txt_tasa,
                                     seg_modo_pago,
                                     dd_metodo_bs,
                                     dd_metodo_div,
